@@ -73,8 +73,6 @@ class DepthObstacles(Node):
         self.settle_s = p('settle_s', 3.5).value            # s in 'nav' (commanded) before camera ON
         # extra buffer for camera obstacles only (inflation is shared with the walls): each marked
         # point is padded by this radius in the cloud itself
-        mz = p('mark_height', 0.17).value                   # m; <= 0: keep real heights
-        self.mark_z = mz if mz > 0 else None
         self.pad = p('obstacle_pad', 0.0).value   # 0: padding made real gaps unpassable
         # Measured with scripts/calib_camera_latency.py: TF at (stamp + 80 ms) matches the map best.
         self.time_offset = p('time_offset', 0.08).value
@@ -213,13 +211,6 @@ class DepthObstacles(Node):
                 pb = pb[~np.isfinite(dist) | (dist >= self.wall_margin)]
             except Exception as e:
                 self.get_logger().warn(f'wall filter skipped (TF map): {e}', throttle_duration_sec=10)
-        if self.mark_z is not None and len(pb):
-            # Put camera marks AT the lidar's scan height: the voxel layer only lets a sensor clear
-            # voxels its own rays cross, and the lidar's rays (z ~0.16) passed under camera marks at
-            # 20-50 cm. Stale camera marks then narrowed gaps the lidar could see were free. At this
-            # height the lidar clears them as soon as it looks there (obstacles are tall anyway).
-            pb = pb.copy()
-            pb[:, 2] = self.mark_z
         if self.pad > 0 and len(pb):
             # thin to one point per 3 cm cell (x, y, 10 cm height band), then add a ring at pad radius
             key = np.floor(pb / [0.03, 0.03, 0.10]).astype(np.int64)
