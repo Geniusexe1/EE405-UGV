@@ -40,6 +40,8 @@ public:
     getParam(deadband_, "deadband", 0.05);
     // obstacle within this distance on BOTH sides of the path = narrow gap (0 = off)
     getParam(narrow_half_width_, "narrow_half_width", 0.22);
+    getParam(side_penalty_, "side_penalty", 0.6);   // rad-equivalent extra cost for moving sideways
+    getParam(back_penalty_, "back_penalty", 0.6);   // ... for moving backward (camera side leading)
     RCLCPP_INFO(
       logger_, "AxisAlignCritic: power %d, weight %.2f, lookahead %.2f m, deadband %.3f rad, "
       "off within %.2f m of goal, narrow gap < %.2f m", power_, weight_, lookahead_, deadband_,
@@ -136,14 +138,23 @@ public:
     if (batch != data.costs.shape(0) || steps == 0) {
       return;
     }
-    const double quarter = narrow ? M_PI : M_PI_2;   // axis period: +-x only, or +-x and +-y
+    // Robot axis k (0 = +x lidar/front, 1 = +y, 2 = -x, 3 = -y) moving along the path: its error
+    // is the angle between (yaw + k*pi/2) and the path direction, plus a preference penalty, so
+    // the lidar side leads whenever it can (it is the only sensor that sees the front 210 deg).
+    // In a narrow gap the sideways axes are not allowed.
+    const double pen[4] = {0.0, side_penalty_, back_penalty_, side_penalty_};
     for (size_t b = 0; b < batch; ++b) {
       double sum = 0.0;
       for (size_t t = 0; t < steps; ++t) {
-        const double d = std::fabs(angles::shortest_angular_distance(ref, yaws(b, t)));  // [0, pi]
-        const double m = std::fmod(d, quarter);                                         // [0, pi/2)
-        const double e = std::min(m, quarter - m);                                      // [0, pi/4]
-        sum += std::max(0.0, e - deadband_);
+        double best = 1e9;
+        for (int k = 0; k < 4; ++k) {
+          if (narrow && (k == 1 || k == 3)) {
+            continue;
+          }
+          const double e = std::fabs(angles::shortest_angular_distance(ref, yaws(b, t) + k * M_PI_2));
+          best = std::min(best, std::max(0.0, e - deadband_) + pen[k]);
+        }
+        sum += best;
       }
       data.costs(b) += static_cast<float>(std::pow(sum / steps * weight_, power_));
     }
@@ -156,6 +167,8 @@ protected:
   float lookahead_{0.6f};
   double deadband_{0.05};
   double narrow_half_width_{0.22};
+  double side_penalty_{0.6};
+  double back_penalty_{0.6};
   bool last_narrow_{false};
 };
 

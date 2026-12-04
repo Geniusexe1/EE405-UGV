@@ -137,11 +137,11 @@ local_costmap:
       height: 3
       resolution: 0.025   # Team5: 2.5 cm so tight gaps (robot 25 cm wide) aren't lost to cell rounding
       footprint: "[[0.16, 0.125], [0.16, -0.125], [-0.16, -0.125], [-0.16, -0.04], [-0.225, -0.04], [-0.225, 0.04], [-0.16, 0.04], [-0.16, 0.125]]"   # 32x25 cm chassis + folded arm in nav pose (gripper tip x=-0.203, +2 cm)
-      plugins: ["voxel_layer", "inflation_layer"]
+      plugins: ["static_layer", "voxel_layer", "inflation_layer"]   # Team5: map walls are ground truth (lidar is blind at the rear)
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 20.0   # Team5: was 8; steep fall-off so a 35 cm gap's centre isn't scored ~170 (MPPI refused to enter)
-        inflation_radius: 0.08     # Team5: very tight soft margin; collisions are blocked by MPPI's full footprint check (inflation < circumradius 0.229 -> footprint checked every point; Nav2 warns at start)
+        inflation_radius: 0.18     # Team5: user choice (< circumradius 0.229 -> MPPI checks full footprint every point)
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: True
@@ -151,7 +151,7 @@ local_costmap:
         z_voxels: 16
         max_obstacle_height: 2.0
         mark_threshold: 0
-        observation_sources: scan   # TEST 2026-12-04: camera off (restore: scan depth_cam depth_clear)
+        observation_sources: scan depth_cam depth_clear
         depth_cam:   # Team5: depth camera (arm 'nav' pose looks backward) via demo_mission/depth_obstacles
           topic: /depth_obstacles/points
           data_type: "PointCloud2"
