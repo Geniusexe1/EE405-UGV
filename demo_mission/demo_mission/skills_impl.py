@@ -112,6 +112,7 @@ PARAMS = {
     # Tune with skill_server -p reach_dr:=...  (+ = reach further).
     'reach_dr': -0.020,
     'arm_calib_file': '~/ros2_ws/src/demo_mission/config/arm_calib.yaml',  # '' = none; replaces reach_dr when loaded
+    'calib_residual_weight': 0.5,  # 0 = pure affine calibration, 1 = pass exactly through every point
     'max_cube_range': 0.50,    # m from the robot centre: scan_zone ignores cubes further away (desk ends ~0.47)
 }
 
@@ -646,6 +647,9 @@ class Manipulation:
         else:
             base = xy + (C - A).mean(0)
             res = (C - A) - (C - A).mean(0)
+        # residuals of single points are mostly hand-centring + camera noise (~8 mm rms on the robot):
+        # follow them only partly, the affine part carries the real error
+        res = res * float(self.p['calib_residual_weight'])
         d = np.linalg.norm(A - xy, axis=1)
         if d.min() < 1e-6:
             return base + res[d.argmin()]

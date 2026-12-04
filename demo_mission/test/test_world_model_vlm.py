@@ -166,6 +166,7 @@ def test_arm_calibration_inverts_a_position_dependent_error():
             r = real((x, y))
             pts.append([x, y, float(r[0]), float(r[1])])
     m.calib = {'points': pts}
+    m.p = {'calib_residual_weight': 1.0}
     for want in ([0.25, 0.05], [0.30, -0.07], [0.22, 0.0], [0.33, 0.09]):
         got = real(m._calib_cmd(np.array(want)))
         assert np.linalg.norm(got - want) < 0.002, (want, got)
