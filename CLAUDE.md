@@ -119,6 +119,7 @@ cd manipulation_experiment && python3 run_iql.py
 Legend: ✅ done · 🟡 partial/untested · ⬜ stub exists · ⏳ not started · ❌ blocked
 
 ## Changelog (newest first)
+- 2026-12-04 A(+Claude): camera obstacles fixed: view slit −3..+6° (no floor), empty clouds when paused, drop points within 12 cm of map walls (lidar/map = wall truth; removed ghost walls), +80 ms stamp (measured). Global costmap now = static + inflation (40%) + ~3% live. Next: box test, then goto arm poses.
 - 2026-12-04 A(+Claude): arm `nav` pose saved (`config/arm_poses.yaml`, `scripts/arm_pose.py`); camera TF verified vs map. Lidar is physically blind at the rear (cage). Both costmaps now voxel layers with lidar + `depth_obstacles` (auto-started by nav launch). Next: live test, then goto arm poses.
 - 2026-12-04 A(+Claude): first commit + push. Driver crash when reading a servo past its end stop (negative position) → patched ros_robot_controller (clamp, warn), allowed vendor edit. record_arm_pose warns at end stops. Next: record nav pose.
 - 2026-12-02 A(+Claude): END OF DAY handoff. 5 sub-agents ran (ollama/qwen, skills, ASR, mission+planner, VLM+world model); skills agent finished, others asked to wrap up and report. Open items for tomorrow:

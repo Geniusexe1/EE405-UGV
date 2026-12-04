@@ -21,7 +21,11 @@ import math
 import os
 
 import yaml
+from nav_msgs.msg import OccupancyGrid
+from scipy.spatial import cKDTree
 from sensor_msgs.msg import CameraInfo, Image, JointState, PointCloud2, PointField
+
+from demo_mission.common import LATCHED
 from std_msgs.msg import Header
 from tf2_ros import Buffer, TransformListener
 
@@ -63,18 +67,36 @@ class DepthObstacles(Node):
         self.pose_tol = p('pose_tolerance_rad', 0.06).value      # ~14 servo pulses
         self.pose_q = self._load_pose_q(self.require_pose) if self.require_pose else None
         self.in_pose = self.pose_q is None
+        # Measured with scripts/calib_camera_latency.py: TF at (stamp + 80 ms) matches the map best.
+        self.time_offset = p('time_offset', 0.08).value
+        # The lidar + saved map are ground truth for the arena walls. The camera only reports NEW
+        # obstacles: points within wall_margin of an occupied cell on /map are dropped. Otherwise a
+        # few cm of camera error piles up into tilted "ghost walls" the lidar can't clear (they sit
+        # above its scan plane).
+        self.wall_margin = p('wall_margin', 0.12).value      # m; 0 = keep wall points
+        self.map_frame = p('map_frame', 'map').value
+        self.walls = None
         self.K = None
         self.grid = None
         self.last_pub = 0.0
         self.tf = Buffer()
         TransformListener(self.tf, self)
         self.pub = self.create_publisher(PointCloud2, '/depth_obstacles/points', 2)
+        if self.wall_margin > 0:
+            self.create_subscription(OccupancyGrid, '/map', self.map_cb, LATCHED)
         if self.pose_q is not None:
             self.create_subscription(JointState, '/controller_manager/joint_states', self.joints_cb, 10)
         self.create_subscription(CameraInfo, self.info_topic, self.info_cb, qos_profile_sensor_data)
         self.create_subscription(Image, self.depth_topic, self.depth_cb, qos_profile_sensor_data)
         self.n = 0
         self.get_logger().info(f'{self.depth_topic} -> /depth_obstacles/points (step {self.step}, {self.rate} Hz)')
+
+    def map_cb(self, m):
+        a = np.asarray(m.data, dtype=np.int16).reshape(m.info.height, m.info.width)
+        rows, cols = np.nonzero(a >= 65)
+        res, o = m.info.resolution, m.info.origin.position
+        self.walls = cKDTree(np.stack([o.x + (cols + 0.5) * res, o.y + (rows + 0.5) * res], 1))
+        self.get_logger().info(f'map: {len(rows)} wall cells; camera points within {self.wall_margin} m of them are dropped')
 
     def _load_pose_q(self, name):
         path = os.path.expanduser('~/ros2_ws/src/demo_mission/config/arm_poses.yaml')
@@ -149,7 +171,23 @@ class DepthObstacles(Node):
         body = (pb[:, 0] > x0) & (pb[:, 0] < x1) & (pb[:, 1] > y0) & (pb[:, 1] < y1) & (pb[:, 2] < self.body_top)
         keep = ~body & (pb[:, 2] < self.max_height)
         pb = pb[keep].astype(np.float32)
-        self._publish(pb, m.header.stamp)
+        # corrected capture time: the costmap looks up map<-base at the cloud stamp
+        stamp = (Time.from_msg(m.header.stamp) + Duration(seconds=self.time_offset)).to_msg()
+        if self.walls is not None and len(pb):
+            try:
+                try:
+                    mb = self.tf.lookup_transform(self.map_frame, self.base, Time.from_msg(stamp))
+                except Exception:
+                    # map->odom (AMCL) is often ~1 s behind; the newest pose is fine for a 12 cm margin
+                    mb = self.tf.lookup_transform(self.map_frame, self.base, Time())
+                Rm = quat_to_R(mb.transform.rotation)
+                tm = mb.transform.translation
+                pm = pb[:, :2] @ Rm[:2, :2].T + [tm.x, tm.y]
+                dist, _ = self.walls.query(pm, distance_upper_bound=self.wall_margin)
+                pb = pb[~np.isfinite(dist) | (dist >= self.wall_margin)]
+            except Exception as e:
+                self.get_logger().warn(f'wall filter skipped (TF map): {e}', throttle_duration_sec=10)
+        self._publish(pb, stamp)
         self.n += 1
         if self.n % 80 == 1:
             lo = float(pb[:, 2].min()) if len(pb) else float('nan')
