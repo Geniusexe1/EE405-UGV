@@ -86,7 +86,7 @@ class SkillServer(Node):
         p = self.declare_parameter
         p('zones_file', DEFAULT_ZONES_FILE)
         p('nav_timeout', 120.0)
-        self.hl = p('footprint_half_length', 0.165).value   # measured 33 x 25 cm
+        self.hl = p('footprint_half_length', 0.16).value    # measured 32 x 25 cm
         self.hw = p('footprint_half_width', 0.125).value
         self.stage_clearance = p('stage_clearance', 0.10).value  # m, body-to-obstacle for Nav2 goal
         # m, lidar buffer while docking. NOTE: lidar range_min 0.15 m -> blind < ~7.5 cm in front of

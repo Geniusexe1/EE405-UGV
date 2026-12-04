@@ -136,7 +136,7 @@ local_costmap:
       width: 3
       height: 3
       resolution: 0.025   # Team5: 2.5 cm so tight gaps (robot 25 cm wide) aren't lost to cell rounding
-      footprint: "[[0.165, 0.125], [0.165, -0.125], [-0.165, -0.125], [-0.165, -0.04], [-0.225, -0.04], [-0.225, 0.04], [-0.165, 0.04], [-0.165, 0.125]]"   # 33x25 cm chassis + folded arm in nav pose (gripper tip x=-0.203, +2 cm)
+      footprint: "[[0.16, 0.125], [0.16, -0.125], [-0.16, -0.125], [-0.16, -0.04], [-0.225, -0.04], [-0.225, 0.04], [-0.16, 0.04], [-0.16, 0.125]]"   # 32x25 cm chassis + folded arm in nav pose (gripper tip x=-0.203, +2 cm)
       plugins: ["voxel_layer", "inflation_layer"]
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
@@ -207,7 +207,7 @@ global_costmap:
       global_frame: map
       robot_base_frame: base_footprint
       use_sim_time: False
-      footprint: "[[0.165, 0.125], [0.165, -0.125], [-0.165, -0.125], [-0.165, -0.04], [-0.225, -0.04], [-0.225, 0.04], [-0.165, 0.04], [-0.165, 0.125]]"   # 33x25 cm chassis + folded arm in nav pose (gripper tip x=-0.203, +2 cm)
+      footprint: "[[0.16, 0.125], [0.16, -0.125], [-0.16, -0.125], [-0.16, -0.04], [-0.225, -0.04], [-0.225, 0.04], [-0.16, 0.04], [-0.16, 0.125]]"   # 32x25 cm chassis + folded arm in nav pose (gripper tip x=-0.203, +2 cm)
       resolution: 0.05
       track_unknown_space: true
       plugins: ["static_layer", "voxel_layer", "inflation_layer"]   # Team5: live lidar + camera obstacles
