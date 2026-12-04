@@ -201,15 +201,15 @@ class Manipulation:
         node.create_subscription(Pose, '/yolo_detector/cube_pose', self._pose_cb, 10, callback_group=cb)
         # registered depth (same pixels as RGB): measures each cube's real top-face height, so the
         # stack level is known even after a world-model reset (a mission re-scan erased tower heights)
-        self._depth, self._depth_K = None, None
+        self._depth_raw, self._depth_K, self._depth_cache = None, None, (None, None)
         node.create_subscription(Image, '/depth_cam/depth/image_raw', self._depth_cb,
-                                 qos_profile_sensor_data, callback_group=cb)
+                                 qos_profile_sensor_data, raw=True, callback_group=cb)
         node.create_subscription(CameraInfo, '/depth_cam/depth/camera_info', self._info_cb,
                                  qos_profile_sensor_data, callback_group=cb)
         # colour image for the cube yaw from the top face (YOLO keypoint PnP yaw is unreliable)
         self._rgb = None
         node.create_subscription(Image, '/depth_cam/rgb/image_raw', self._rgb_cb,
-                                 qos_profile_sensor_data, callback_group=cb)
+                                 qos_profile_sensor_data, callback_group=cb, raw=True)
         self.vlm = node.create_client(SetString, '/vlm/detect', callback_group=cb)
         self.wm_remove = node.create_client(SetString, '/world_model/remove', callback_group=cb)
 
@@ -220,12 +220,27 @@ class Manipulation:
         except ValueError:
             self.log.warn('bad /world_model/items JSON')
 
-    def _depth_cb(self, m):
-        if m.encoding in ('16UC1', 'mono16'):
-            self._depth = (np.frombuffer(m.data, dtype=np.uint16).reshape(m.height, m.width), _now())
+    # camera images arrive serialized (raw=True) and are decoded only when a skill needs one: decoding
+    # every 30 Hz frame in Python cost ~20 % CPU on the loaded Jetson (2026-12-05)
+    def _depth_cb(self, raw):
+        self._depth_raw = (raw, _now())
 
-    def _rgb_cb(self, m):
-        self._rgb = (m, _now())          # decoded only when needed
+    @property
+    def _depth(self):
+        """(uint16 HxW depth image in mm, receive time) of the latest frame, or None."""
+        r = self._depth_raw
+        if r is None:
+            return None
+        if self._depth_cache[0] is not r:
+            from rclpy.serialization import deserialize_message
+            m = deserialize_message(r[0], Image)
+            img = (np.frombuffer(m.data, dtype=np.uint16).reshape(m.height, m.width)
+                   if m.encoding in ('16UC1', 'mono16') else None)
+            self._depth_cache = (r, None if img is None else (img, r[1]))
+        return self._depth_cache[1]
+
+    def _rgb_cb(self, raw):
+        self._rgb = (raw, _now())        # decoded only when needed
 
     def _rgb_frame(self):
         if self._rgb is None or _now() - self._rgb[1] > 1.0:
@@ -234,7 +249,8 @@ class Manipulation:
             from cv_bridge import CvBridge
             if not hasattr(self, '_bridge'):
                 self._bridge = CvBridge()
-            return self._bridge.imgmsg_to_cv2(self._rgb[0], 'bgr8')
+            from rclpy.serialization import deserialize_message
+            return self._bridge.imgmsg_to_cv2(deserialize_message(self._rgb[0], Image), 'bgr8')
         except Exception as e:
             self.log.warn(f'rgb decode: {e}')
             return None

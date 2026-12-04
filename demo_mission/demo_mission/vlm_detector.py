@@ -256,15 +256,20 @@ def main():
             return out
 
         def _make_subs(self):
+            # raw=True: frames stay serialized (cheap); only the ones used for a request get decoded.
+            # Decoding every 30 Hz rgb + depth frame in Python cost ~40 % CPU (2026-12-05).
             self._bufs = None
             self._subs = [
                 self.create_subscription(Image, self.g('rgb_topic'), lambda m: self._on('rgb', m),
-                                         qos_profile_sensor_data, callback_group=self.sub_cb),
+                                         qos_profile_sensor_data, callback_group=self.sub_cb, raw=True),
                 self.create_subscription(Image, self.g('depth_topic'), lambda m: self._on('depth', m),
-                                         qos_profile_sensor_data, callback_group=self.sub_cb),
-                self.create_subscription(CameraInfo, self.g('info_topic'),
-                                         lambda m: setattr(self, 'K', list(m.k)),
+                                         qos_profile_sensor_data, callback_group=self.sub_cb, raw=True),
+                self.create_subscription(CameraInfo, self.g('info_topic'), self._on_info,
                                          qos_profile_sensor_data, callback_group=self.sub_cb)]
+
+        def _on_info(self, m):
+            if self.K is None:
+                self.K = list(m.k)
 
         def _on(self, kind, m):
             buf = self._bufs
@@ -275,6 +280,7 @@ def main():
             """Frames newer than the request (taken after the arm stopped). Returns (rgb, depth or None).
             The subscriptions are permanent: destroying them per request raced with the multithreaded
             executor (InvalidHandle crash on the robot, 2026-12-04). Between requests frames are dropped."""
+            from rclpy.serialization import deserialize_message
             rgbs, depths = collections.deque(maxlen=3), collections.deque(maxlen=6)
             self._bufs = {'rgb': rgbs, 'depth': depths}
             ns = lambda m: Time.from_msg(m.header.stamp).nanoseconds  # noqa: E731
@@ -284,13 +290,16 @@ def main():
                 while time.time() < deadline:
                     time.sleep(0.03)
                     if rgbs and depths and self.K is not None:
-                        r = rgbs[-1]
-                        d = min(list(depths), key=lambda m: abs(ns(m) - ns(r)))
+                        r = deserialize_message(rgbs[-1], Image)
+                        ds = [deserialize_message(x, Image) for x in list(depths)]
+                        d = min(ds, key=lambda m: abs(ns(m) - ns(r)))
                         best = (r, d)
                         if abs(ns(d) - ns(r)) < 0.05e9:
                             break
             finally:
                 self._bufs = None
+            if best is None and rgbs:
+                rgbs = collections.deque([deserialize_message(x, Image) for x in list(rgbs)])
             if best is None:
                 if rgbs:
                     self.get_logger().warn('no depth/camera_info -> detections without xyz')
