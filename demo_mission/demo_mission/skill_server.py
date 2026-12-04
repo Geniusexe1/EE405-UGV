@@ -175,7 +175,7 @@ class SkillServer(Node):
                                           'arm_calib_file': p('arm_calib_file', '~/ros2_ws/src/demo_mission/config/arm_calib.yaml').value,
                                           'z_sag_per_m': p('z_sag_per_m', 0.075).value,
                                           'button_height': p('button_height', 0.040).value,
-                                          'press_depth': p('press_depth', 0.010).value})
+                                          'press_depth': p('press_depth', 0.022).value})
 
         skills = {
             'goto': self.goto,
