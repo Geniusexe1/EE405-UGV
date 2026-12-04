@@ -31,9 +31,9 @@ These interfaces are **frozen**. If you change one, update this file and tell th
 | `world_model_node` | `/world_model/detections` | `/world_model/items` (latched) | `/world_model/reset` (Trigger) | – | B | ⬜ |
 | `vlm_detector` | `/depth_cam/rgb/image_raw`, `/depth_cam/depth/image_raw`, TF | `/world_model/detections` | `/vlm/detect` | Gemini Flash | B | ⬜ |
 | `llm_planner` | – | – | `/llm_planner/plan` | ollama HTTP / Gemini Flash | C | ⬜ |
-| `tts_node` | `/tts/say` | `/tts/done` (Bool) | – | piper | C | ⬜ |
+| `tts_node` | `/tts/say` | `/tts/done` (Bool, once per utterance, queued) | – | piper; HTTP GET :8766/tts/latest?after=N&wait=S (WAV for the PC client) | C | ✅ |
 | `wheel_limiter` (started by `navigation.launch.py`) | `/cmd_vel_nav_smoothed` (velocity_smoother out), `/plan`, TF | `/controller/cmd_vel` | – | – | A | 🟡 |
-| `asr_node` (TBD) | mic | `/mission/command` | – | whisper.cpp | C | ⏳ |
+| `asr_node` | USB mic (optional), HTTP POST :8765/transcribe (WAV from `scripts/pc_mic_client.py`), `/tts/say` + `/tts/done` (mute while speaking) | `/mission/command`, `/asr/text`, `/asr/result` (JSON) | `/asr/listen` (Trigger, local mic only) | whisper.cpp server (base.en GPU), Gemini Flash fallback | C | ✅ |
 
 ## Message formats
 **Skill args** (`/skill/<name>` `data`):

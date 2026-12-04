@@ -5,12 +5,13 @@ Does NOT start Nav2, the robot controller or the depth camera: those come from
 (and YOLO from `ros2 launch yolo_detector pose_estimation.launch.py`). See CLAUDE.md "How to run".
 
   ros2 launch demo_mission mission.launch.py                       # typed commands: /mission/command
-  ros2 launch demo_mission mission.launch.py asr:=true             # + asr_node; /mission/start listens
+  ros2 launch demo_mission mission.launch.py asr:=true             # + asr_node: PC mic via pc_mic_client.py -> /mission/command
   ros2 launch demo_mission mission.launch.py skill_server:=false   # skill_server runs in its own terminal
   ros2 launch demo_mission mission.launch.py backends:="[ollama,gemini]" dry_run:=true
 
 Args:
-  asr (false)           start asr_node and let mission_manager get the command via /asr/listen on /mission/start
+  asr (false)           start asr_node (HTTP :8765/transcribe for the PC mic client -> /mission/command)
+  local_mic (false)     a mic is plugged into the ROBOT: /mission/start then listens via /asr/listen (needs asr:=true)
   skill_server (true)   start skill_server here (false: run it separately, e.g. for debugging)
   backends ([gemini,ollama])  planner backend order (Gemini Flash first: same latency as local qwen2.5:3b,
                         no repairs needed, and no 2 GB RAM load next to Nav2/YOLO; ollama = offline fallback)
@@ -31,6 +32,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 def generate_launch_description():
     args = [
         DeclareLaunchArgument('asr', default_value='false'),
+        DeclareLaunchArgument('local_mic', default_value='false'),
         DeclareLaunchArgument('skill_server', default_value='true'),
         DeclareLaunchArgument('backends', default_value='[gemini,ollama]'),
         DeclareLaunchArgument('dry_run', default_value='false'),
@@ -60,7 +62,7 @@ def generate_launch_description():
              condition=IfCondition(LC('asr'))),
         node('mission_manager', [{
             'skill_prefix': '/skill',
-            'use_asr': ParameterValue(LC('asr'), value_type=bool),
+            'use_asr': ParameterValue(LC('local_mic'), value_type=bool),
             'dry_run': ParameterValue(LC('dry_run'), value_type=bool),
             'skip_explore': ParameterValue(LC('skip_explore'), value_type=bool),
             'return_home': ParameterValue(LC('return_home'), value_type=bool),

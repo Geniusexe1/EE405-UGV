@@ -55,6 +55,7 @@ Everything we changed vs stock Hiwonder behaviour (speed cap, driver fix, Nav2 v
 - **After building a NEW package, open a new terminal** (or `source ~/ros2_ws/install/setup.zsh`). Otherwise navigation can't find `team5_nav_plugins` and MPPI segfaults in `on_configure` (`onPluginDeletion`, "Magick: abort" is just GraphicsMagick's signal handler).
 - **Servo past its end stop reads NEGATIVE** → the vendor driver crashed (uint16 assert) and took the whole servo board down. Patched (clamp + warning). Poses must keep every servo in 0..1000: `/servo_controller` clamps commands to that range.
 - **Arm default pose = vendor startup 500/765/15/220/500** (skills_impl and skill_server share it). One skill at a time; `/skill/stop` never moves the arm (a move already sent finishes).
+- **Audio:** the robot has NO mic (commands come from the user's PC via `pc_mic_client.py` → asr_node HTTP). Default sink = APE analog, probably silent; HDMI sink exists. Robot IP changes with DHCP: check `hostname -I` (USB link 192.168.55.1).
 - Don't `pkill -f <pattern>` broadly (it has killed shells before); kill by PID.
 - Disk: cleaned on 2026-12-01 to 9.3 GB free; check `df -h` before installing models.
   - Removed: Open3D source/build, OpenCV build dir, ccache, pip cache, torch wheel.
@@ -78,7 +79,9 @@ ros2 run demo_mission zone_recorder                       # drive to each zone's
 ros2 launch navigation navigation.launch.py map:=arena   # also starts controller, lidar, DEPTH CAMERA, init arm pose
 ros2 launch yolo_detector pose_estimation.launch.py      # do NOT also launch peripherals depth_camera (device busy)
 ~/ros2_ws/src/demo_mission/scripts/start_ollama.sh --warm   # planner LLM (systemd `ollama`, :11434); model loads on demand, unloads after 2 min idle
-ros2 launch demo_mission mission.launch.py
+ros2 launch demo_mission mission.launch.py asr:=true    # whole demo layer (skill_server, world model, VLM, planner, TTS, ASR, mission_manager)
+# on YOUR PC (the robot has no mic):  pip install sounddevice numpy requests
+#   python3 pc_mic_client.py --robot <robot IP from `hostname -I`> --play-tts     (Enter = talk, Enter = send; plays the robot's speech)
 ros2 service call /skill/goto interfaces/srv/SetString "{data: zone_1}"         # test a skill
 ros2 topic pub --once /mission/command std_msgs/String "{data: 'stack blue on red'}"
 ```
@@ -113,13 +116,14 @@ cd manipulation_experiment && python3 run_iql.py
 | YOLO: publish colour + all cubes with header | Member B (+agent) | 🟡 `/yolo_detector/cubes` (JSON, camera frame, HSV colour override) in source; install NOT rebuilt; no real cubes tested | `colcon build --packages-select yolo_detector`, test blue cube | 2026-12-02 |
 | Skills `scan_zone` / `pick` / `place_on` / `press_button` | Member B (+agent) | 🟡 wired into skill_server + `/skill/stop` + `/skill/arm_default`; 3-cube towers (level from world z), refusals; dry-run (domain 77) passes at floor and 0.10 m tables; NOT on hardware | hardware test plan (in agent report / changelog), measure table height; build towers at x ≈ 0.22–0.30 m | 2026-12-04 |
 | `llm_planner` (Gemini Flash first, ollama qwen2.5:3b fallback) | Member C (+agent) | ✅ stacks (bottom-first parsing, stack-aware validator), signature cleanup, num_gpu 99 / keep_alive 2m / no warmup; Gemini 0.7–9 s all correct; qwen warm 6–9 s, needs repair; 23/23 tests | check qwen on stack commands when machine is quiet | 2026-12-04 |
-| ASR (whisper.cpp base.en local) | Member C (+agent) | 🟡 `asr_node.py` done (`/asr/listen` Trigger, VAD, TTS mute); Gemini path 8/8 exact on synthetic wavs (~2.5 s); whisper.cpp v1.9.6 CUDA build HALF-DONE; **NO MIC CONNECTED** | plug in mic (`arecord -l`); resume build `cd ~/third_party_ros2/whisper.cpp && cmake --build build -j4` (~30+ min, don't run with ollama loaded) | 2026-12-02 |
-| `tts_node` (piper) | Member C | ⬜ stub (prints) | install piper | 2026-12-01 |
+| ASR (whisper.cpp base.en local) | Member C (+agent) | ✅ whisper.cpp v1.9.6 CUDA; base.en GPU WER 0.007, ~0.5 s/clip; HTTP :8765/transcribe + `scripts/pc_mic_client.py` (robot has NO mic); silence gate, word fixes | real-voice test from the PC | 2026-12-04 |
+| `tts_node` (piper) | Member C (+agent) | ✅ piper 1.2.0 + en_US-lessac-medium, queued, ~0.3 s synth, `/tts/done` per utterance; GET :8766/tts/latest for the PC client | check if robot speaker/HDMI makes sound, else `--play-tts` on PC | 2026-12-04 |
 | `mission_manager` state machine | Member C (+agent) | ✅ tts queue, /skill/stop on cancel/timeout, /mission/start (+asr), mission.launch.py with whole demo layer; mock e2e passes incl. 4 stack phrasings | real-robot run | 2026-12-04 |
 
 Legend: ✅ done · 🟡 partial/untested · ⬜ stub exists · ⏳ not started · ❌ blocked
 
 ## Changelog (newest first)
+- 2026-12-04 A(+Claude): speech done: whisper CUDA (WER 0.007, 0.5 s), piper TTS queued, PC mic client + robot HTTP endpoints. mission.launch: `asr:=true` starts asr_node for the PC mic; new `local_mic:=true` only for a mic on the robot.
 - 2026-12-04 A(+Claude): skills wired into skill_server (+stop, arm state, towers, sim params); world model: one cube per colour = identity (no stacked duplicates), placed cubes keep z, `in_hole`. 11/11 world-model tests, skill dry-runs pass. Hardware test plan: run skill_server_dry_run first, then one skill at a time on the robot (see NODE_MAP + agent plan in this changelog's next entry when user is back).
 - 2026-12-04 A(+Claude): user away for hours, approved all decisions that don't move the robot. Mic is on the user's PC (asr_node HTTP endpoint + `scripts/pc_mic_client.py` in progress). 4th agent building a Python simulator (`team5_sim`, ROS_DOMAIN_ID=50): sim base/lidar/arm/camera/physics + real Nav2 and demo stack. Arena facts: pictures horse/apple/cat/bicycle/cow/bird/zebra/dog/airplane (1 per zone), 3 cubes RGB, 1 red button, 1 hole (takes a whole table), items on a table per zone. OPEN QUESTION: table height.
 - 2026-12-04 A(+Claude): user away; 3 agents started: (1) wire skills_impl into skill_server + /skill/stop, (2) llm_planner fixes + clean ollama benchmark + mission_manager TTS queue/stop + full mission.launch.py, (3) finish whisper.cpp + piper TTS. No robot motion without the user.
