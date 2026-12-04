@@ -32,6 +32,7 @@ import urllib.request
 ZONES = ['zone_1', 'zone_2', 'zone_3']
 GOTO_TARGETS = ZONES + ['home']
 COLORS = ['red', 'green', 'blue']
+PICTURE_NAMES = ('horse', 'apple', 'cat', 'bicycle', 'cow', 'bird', 'zebra', 'dog', 'airplane')   # the 9 arena pictures
 SKILLS = ['goto', 'scan_zone', 'pick', 'place_on', 'press_button', 'say', 'done']
 ACTING = {'pick', 'place_on', 'press_button'}
 
@@ -101,6 +102,24 @@ class WorldIndex:
                 b = min(below)[1]
                 if b not in self.on:
                     self.on[b] = c
+        # A cube under another one is often invisible to the camera (after a world-model reset the
+        # re-scan only sees the top). There is exactly one cube per colour, so if a cube sits >= one
+        # level above the lowest cube seen, nothing known is under it, and exactly ONE colour is
+        # unaccounted for, that colour must be under it (sim: "stack all cubes ..." became
+        # "infeasible" because red was hidden under blue).
+        self.inferred = []
+        if cube_xyz:
+            low = min(q[2] for _, _, q in cube_xyz)
+            supported = set(self.on.values())
+            missing = [c for c in COLORS if not self.cubes[c] and c not in self.in_hole]
+            for c, z, p in sorted(cube_xyz, key=lambda t: t[2][2]):
+                if len(missing) == 1 and p[2] - low > STACK_DZ[0] + 0.01 and c not in supported:
+                    m = missing.pop()
+                    self.cubes[m].append(z)
+                    cube_xyz.append((m, z, (p[0], p[1], p[2] - 0.03)))
+                    self.on[m] = c
+                    supported.add(c)
+                    self.inferred.append(f'{m} cube (hidden under {c} in {z})')
 
     def stacks(self):
         """Lists of colours bottom -> top for every stack of >= 2 cubes."""
@@ -135,6 +154,8 @@ class WorldIndex:
                          + f'hole={"yes" if z in self.holes else "no"}; '
                          f'button={"yes" if z in self.buttons else "no"}')
         missing = [c for c in COLORS if not self.cubes[c]]
+        if getattr(self, 'inferred', None):
+            lines.append('Inferred (not seen, but must be there): ' + ', '.join(self.inferred))
         if self.in_hole:
             lines.append(f'Already in the hole (cannot be used): {", ".join(c + " cube" for c in self.in_hole)}')
         if missing:
@@ -393,6 +414,17 @@ def validate_plan(plan, world, robot_zone=None, command=None):
     With `command`, also checks that stacks asked for in the command are built in the right order."""
     if not plan or all(s['skill'] in ('done', 'say') for s in plan):
         return 'The plan has no actions.'
+    # a picture named in the command must be the picture the plan uses: never substitute another one
+    # (sim: Gemini said "no horse", the fallback LLM then placed the cube next to the apple instead)
+    if command:
+        asked = {w for w in PICTURE_NAMES if re.search(r'\b' + w + r's?\b', command.lower())}
+        used = {_norm_pic(s['arg'][len('next_to:'):]) for s in plan
+                if s['skill'] == 'place_on' and str(s['arg']).startswith('next_to:')}
+        wrong = used - asked if asked else set()
+        if wrong:
+            return (f'The command asks for the {", ".join(sorted(asked))} picture, but the plan uses '
+                    f'{", ".join(sorted(wrong))}. Never substitute a different picture: if the asked '
+                    f'picture is not in WORLD, return {{"plan": [], "feasible": false}}.')
     cur = robot_zone if robot_zone in GOTO_TARGETS else None
     cube_zones = {c: list(z) for c, z in world.cubes.items()}
     covered = dict(world.on)   # colour -> colour stacked on top of it (stacks already in the world)

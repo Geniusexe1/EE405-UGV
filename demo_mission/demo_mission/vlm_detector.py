@@ -32,10 +32,10 @@ GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models/{model}:ge
 
 PROMPT = """You are the vision module of a small mobile robot in a demo arena. The image comes from the
 robot's arm camera, looking at one zone of the arena. Find these objects if they are clearly visible:
-1. "picture": a printed picture / photo / drawing of ONE thing (an animal, object, vehicle, fruit, ...),
-   e.g. on a card, paper or board. Put what it depicts in "name" as ONE lowercase English noun in singular
-   (e.g. "horse", "car", "apple", "dog"). Text-only signs, labels, posters with text, screens and
-   windows are NOT pictures.
+1. "picture": a printed picture / photo / drawing of ONE thing, e.g. on a card, paper or board.
+   It is ALWAYS one of: horse, apple, cat, bicycle, cow, bird, zebra, dog, airplane. Put the matching
+   word from that list in "name" (exactly as written). If it is clearly none of them, skip it.
+   Text-only signs, labels, posters with text, screens and windows are NOT pictures.
 2. "hole": a hole / opening / slot / cup / box opening on or near the floor where a small cube could be
    dropped in.
 3. "button": a push button (e.g. a big round button or a switch on a box).
@@ -44,6 +44,14 @@ Return ONLY a JSON list, one entry per object actually visible (an empty list []
 [{"label": "picture"|"hole"|"button", "name": "<noun for a picture, else empty>",
   "box_2d": [ymin, xmin, ymax, xmax], "confidence": 0.0-1.0}]
 box_2d is normalised to 0-1000. Be conservative: do not report anything you are not sure about."""
+
+# the 9 possible arena pictures (user, 2026-12-04); anything else is dropped, a few synonyms are mapped
+PICTURE_NAMES = ('horse', 'apple', 'cat', 'bicycle', 'cow', 'bird', 'zebra', 'dog', 'airplane')
+PICTURE_SYNONYMS = {'pony': 'horse', 'stallion': 'horse', 'mare': 'horse', 'foal': 'horse', 'bike': 'bicycle',
+                    'cycle': 'bicycle', 'plane': 'airplane', 'aeroplane': 'airplane', 'jet': 'airplane',
+                    'aircraft': 'airplane', 'puppy': 'dog', 'kitten': 'cat', 'kitty': 'cat', 'calf': 'cow',
+                    'cattle': 'cow', 'bull': 'cow', 'ox': 'cow', 'sparrow': 'bird', 'parrot': 'bird',
+                    'pigeon': 'bird', 'chick': 'bird'}
 
 # picture names that mean "not a real picture" (signs, paper, ...); such detections are dropped
 BAD_PICTURE_NAMES = {'paper', 'sign', 'text', 'label', 'document', 'poster', 'screen', 'window', 'unknown',
@@ -96,7 +104,10 @@ def parse_detections(text):
         m = re.search(r'\[.*\]', t, re.S)
         if not m:
             raise RuntimeError(f'unparseable response: {t[:120]}') from None
-        obj = json.loads(m.group(0))
+        try:
+            obj = json.loads(m.group(0))
+        except ValueError as e:   # same error type as other Gemini failures -> fallback model retries
+            raise RuntimeError(f'unparseable response ({e}): {t[:120]}') from None
     if isinstance(obj, dict):
         obj = obj.get('objects') or obj.get('detections') or [obj]
     out = []
@@ -114,8 +125,12 @@ def parse_detections(text):
         if box[2] <= box[0] or box[3] <= box[1]:
             continue
         name = re.sub(r'[^a-z_]', '', str(o.get('name', '')).lower().strip().replace(' ', '_'))
-        if label == 'picture' and (not name or name in BAD_PICTURE_NAMES):
-            continue
+        if label == 'picture':
+            name = PICTURE_SYNONYMS.get(name, name)
+            if name.endswith('s') and name[:-1] in PICTURE_NAMES:
+                name = name[:-1]
+            if not name or name in BAD_PICTURE_NAMES or name not in PICTURE_NAMES:
+                continue
         try:
             conf = float(o.get('confidence', 0.5))
         except (TypeError, ValueError):
