@@ -84,8 +84,8 @@ PARAMS = {
     'place_clearance': 0.008,  # m, held cube bottom above the support when released
     'hole_drop': 0.03,         # m, held cube bottom above the hole's z when released
     'release_pulse': 330,      # gripper pulse to release (not fully open: don't knock neighbours)
-    'press_depth': 0.008,      # m, tcp below the button's top surface at the bottom of the press (was 0.012)
-    'button_top_bias': 0.009,  # m added to the VLM button z: box-median depth includes the base (sim: 0.018 vs 0.027 true)
+    'press_depth': 0.006,      # m, tcp below the button's top surface at the bottom of the press (was 0.012); CHECK real button travel
+    'button_top_bias': 0.0,    # m added to the VLM button z if the depth-image top isn't available (VLM z is noisy +-9 mm)
     'button_default_h': 0.02,  # m above floor, if the world model has no button z
     'next_to_radius': (0.10, 0.12, 0.14),  # m from the picture centre
     'free_clearance': 0.06,    # m, placed cube centre to any other known item
@@ -208,6 +208,43 @@ class Manipulation:
         z = float(np.median(win)) * 1e-3
         p = np.array([(u - K[0, 2]) / K[0, 0] * z, (v - K[1, 2]) / K[1, 1] * z, z])
         return float(self._apply(C, p)[2])
+
+    def _depth_box_top(self, det):
+        """Top height (base frame) of the object in a VLM box_2d (0-1000, [ymin,xmin,ymax,xmax]) from the
+        registered depth image: 97th percentile of point heights in the central 60 % of the box."""
+        box = det.get('box_2d') if isinstance(det, dict) else None
+        log = self.node.get_logger()
+        if box is None or self._depth is None or self._depth_K is None:
+            log.warn(f'depth top: no box/depth/K (box {box is not None}, depth {self._depth is not None}, K {self._depth_K is not None})')
+            return None
+        img, t = self._depth
+        if _now() - t > 2.0:
+            log.warn(f'depth top: depth image {(_now() - t):.1f} s old')
+            return None
+        q = self.io.joints()
+        if q is None:
+            log.warn('depth top: no joint state')
+            return None
+        C = arm.fk(q, 'cam')
+        h, w = img.shape
+        y0, x0, y1, x1 = [float(b) / 1000.0 for b in box]
+        cy0, cy1 = y0 + 0.2 * (y1 - y0), y1 - 0.2 * (y1 - y0)
+        cx0, cx1 = x0 + 0.2 * (x1 - x0), x1 - 0.2 * (x1 - x0)
+        r0, r1 = int(cy0 * h), max(int(cy1 * h), int(cy0 * h) + 1)
+        c0, c1 = int(cx0 * w), max(int(cx1 * w), int(cx0 * w) + 1)
+        patch = img[r0:r1, c0:c1].astype(float) * 1e-3
+        vv, uu = np.mgrid[r0:r1, c0:c1]
+        ok = patch > 0
+        if ok.sum() < 10:
+            log.warn(f'depth top: only {int(ok.sum())} valid depth pixels in the box')
+            return None
+        K = self._depth_K
+        z = patch[ok]
+        pts = np.stack([(uu[ok] - K[0, 2]) / K[0, 0] * z, (vv[ok] - K[1, 2]) / K[1, 1] * z, z, np.ones_like(z)], 1)
+        zb = (pts @ C.T)[:, 2]
+        top = float(np.percentile(zb, 97))
+        log.info(f'depth top: {top * 1000:.1f} mm (box px r{r0}-{r1} c{c0}-{c1}, {len(zb)} pts, median {np.median(zb) * 1000:.1f} mm)')
+        return top
 
     def _cubes_cb(self, m):
         try:
@@ -816,6 +853,7 @@ class Manipulation:
             return False, f'no button in the world model ({zone}); scan_zone first'
         fz = self.p['floor_z']
         info = 'world model'
+        best_det = None
         if self.p['button_refine']:
             q = arm.closeup_pose(np.array([pb[0], pb[1], fz]))
             if q is not None:
@@ -829,12 +867,19 @@ class Manipulation:
                         dist = np.linalg.norm(b[:2] - pb[:2])
                         if dist < 0.10 and (best is None or dist < best[0]):
                             best = (dist, b)
+                            best_det = d
                 if best is not None:
                     info = f'refined {best[0] * 100:.1f} cm by close-up VLM'
                     pb = best[1]
                 else:
                     info = f'close-up VLM did not confirm ({m}); using world model'
         top = (pb[2] + self.p['button_top_bias']) if item.get('z') is not None else fz + self.p['button_default_h']
+        # better: measure the button top in the depth image (highest surface inside its box). The VLM's
+        # box-median z was 9 mm low in one sim run and 9 mm high in another, so a fixed bias can't work.
+        zt = self._depth_box_top(best_det) if best_det is not None else None
+        if zt is not None and fz + 0.005 < zt < fz + 0.10:
+            top = zt
+            info += f'; top {zt * 1000:.0f} mm from depth'
         top = float(np.clip(top, fz + 0.005, fz + 0.10))
         p_press = np.array([pb[0], pb[1], max(fz + 0.004, top - self.p['press_depth'])])
         plan, pmsg = self._plan_vertical(p_press, (top - p_press[2]) + 0.05, q5=0.0)

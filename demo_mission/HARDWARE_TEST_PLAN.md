@@ -58,7 +58,7 @@ Never call skills by hand while `mission_manager` is running.
 7. **place_on zone_1**, then pick the cube again.
 8. **Two-high stack.** Place red at about x = 0.25 m in front of the robot. Then `pick blue` → `place_on cube_red`. The release should happen about 8 mm above the red top, and blue's z in the world model should be about table + 0.045.
 9. **Three-high stack.** `pick green` → `place_on cube_blue` (z about table + 0.075). Then check the refusals: `pick red` and `place_on cube_red` must both refuse.
-10. **press_button.** Watch the close-up VLM refinement, then the press depth (12 mm below the button top).
+10. **press_button.** Watch the close-up VLM refinement. The reply should say `top NN mm from depth`, which is the button top measured from the depth image; compare it with a ruler. The press goes **6 mm** below that top (`press_depth`). If the real button needs more travel to click, raise it a little at a time (`Manipulation(node, params={'press_depth': 0.009})`); never go deeper than the button's travel.
 11. **Stop during pick.** The arm should freeze after its current move. Recover with `/skill/arm_default` or goto.
 
 ## Watch throughout
