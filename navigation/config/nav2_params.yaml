@@ -135,7 +135,7 @@ local_costmap:
       rolling_window: true
       width: 3
       height: 3
-      resolution: 0.05
+      resolution: 0.025   # Team5: 2.5 cm so tight gaps (robot 25 cm wide) aren't lost to cell rounding
       footprint: "[[0.165, 0.125], [0.165, -0.125], [-0.165, -0.125], [-0.165, -0.04], [-0.225, -0.04], [-0.225, 0.04], [-0.165, 0.04], [-0.165, 0.125]]"   # 33x25 cm chassis + folded arm in nav pose (gripper tip x=-0.203, +2 cm)
       plugins: ["voxel_layer", "inflation_layer"]
       inflation_layer:
@@ -220,7 +220,7 @@ global_costmap:
         z_voxels: 16
         max_obstacle_height: 2.0
         mark_threshold: 0
-        observation_sources: scan depth_cam depth_clear
+        observation_sources: scan   # Team5: camera only in the local costmap (rolling 3 m window): stale camera marks blocked gaps in the global plan
         depth_cam:   # Team5: depth camera (arm 'nav' pose looks backward) via demo_mission/depth_obstacles
           topic: /depth_obstacles/points
           data_type: "PointCloud2"
