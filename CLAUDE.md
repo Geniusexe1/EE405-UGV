@@ -35,7 +35,7 @@ Everything we changed vs stock Hiwonder behaviour (speed cap, driver fix, Nav2 v
   - The Jetson has 8 GB shared RAM, so 7B doesn't fit alongside Nav2 + YOLO.
 - **Cubes:** existing YOLO pose model `yolo_detector/checkpoints/best.pt` (classes Blue/Green/Red_Cube).
 - **Exploration is scripted**, not LLM-driven. The LLM only plans after the world model is complete.
-- **Code:** new code goes in `demo_mission/` (C++ Nav2 plugins in `team5_nav_plugins/`). Don't edit vendor (Hiwonder) packages except `navigation/config`, `slam/maps`, the `# Team5` cmd_vel remap + `wheel_limiter` node in `navigation/launch/include/navigation_base.launch.py`, and the `# Team5` end-stop clamp in `driver/ros_robot_controller/.../ros_robot_controller_node.py` (rebuild: `colcon build --packages-select ros_robot_controller`).
+- **Code:** new code goes in `demo_mission/` (C++ Nav2 plugins in `team5_nav_plugins/`). Don't edit vendor (Hiwonder) packages except `navigation/config`, `slam/maps`, the `# Team5` cmd_vel remap + `wheel_limiter` node in `navigation/launch/include/navigation_base.launch.py`, the `# Team5` end-stop clamp in `driver/ros_robot_controller/.../ros_robot_controller_node.py`, and `driver/controller/config/init_pose.yaml` (3 s startup move) (rebuild: `colcon build --packages-select ros_robot_controller`).
 
 ## Hardware gotchas (JetRover, Orin Nano 8 GB)
 - `ROS_DOMAIN_ID=11` (set in `~/.zshrc`).
@@ -119,6 +119,7 @@ cd manipulation_experiment && python3 run_iql.py
 Legend: ✅ done · 🟡 partial/untested · ⬜ stub exists · ⏳ not started · ❌ blocked
 
 ## Changelog (newest first)
+- 2026-12-04 A(+Claude): startup arm move 3 s (init_pose.yaml servo type). goto now: arm → `nav` before driving, → startup pose at staging, then dock. Next: test goto loop.
 - 2026-12-04 A(+Claude): camera obstacles fixed: view slit −3..+6° (no floor), empty clouds when paused, drop points within 12 cm of map walls (lidar/map = wall truth; removed ghost walls), +80 ms stamp (measured). Global costmap now = static + inflation (40%) + ~3% live. Next: box test, then goto arm poses.
 - 2026-12-04 A(+Claude): arm `nav` pose saved (`config/arm_poses.yaml`, `scripts/arm_pose.py`); camera TF verified vs map. Lidar is physically blind at the rear (cage). Both costmaps now voxel layers with lidar + `depth_obstacles` (auto-started by nav launch). Next: live test, then goto arm poses.
 - 2026-12-04 A(+Claude): first commit + push. Driver crash when reading a servo past its end stop (negative position) → patched ros_robot_controller (clamp, warn), allowed vendor edit. record_arm_pose warns at end stops. Next: record nav pose.

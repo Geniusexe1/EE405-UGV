@@ -45,7 +45,12 @@ from rclpy.time import Time
 from sensor_msgs.msg import LaserScan
 from tf2_ros import Buffer, TransformListener
 
+from servo_controller_msgs.msg import ServoPosition, ServosPosition
+
 from demo_mission.common import LATCHED, icp_2d, scan_to_points, voxel_downsample
+
+ARM_POSES_FILE = os.path.expanduser('~/ros2_ws/src/demo_mission/config/arm_poses.yaml')
+DEFAULT_ARM_POSE = {'id1': 500, 'id2': 765, 'id3': 15, 'id4': 220, 'id5': 500}  # vendor startup pose
 
 DEFAULT_ZONES_FILE = os.path.expanduser('~/ros2_ws/src/demo_mission/config/arena_zones.yaml')
 SCANS_DIR = os.path.join(os.path.dirname(DEFAULT_ZONES_FILE), 'zone_scans')
@@ -116,6 +121,11 @@ class SkillServer(Node):
         self.create_subscription(LaserScan, '/scan', self._scan_cb, qos_profile_sensor_data,
                                  callback_group=cb)
         self.cmd = self.create_publisher(Twist, '/controller/cmd_vel', 1)
+        self.arm_pub = self.create_publisher(ServosPosition, '/servo_controller', 1)
+        self.drive_pose = p('drive_arm_pose', 'nav').value    # from config/arm_poses.yaml
+        self.zone_pose = p('zone_arm_pose', 'default').value  # vendor startup pose
+        self.arm_move_s = p('arm_move_s', 2.5).value
+        self.arm_state = None  # unknown at start: the first goto always sends the pose
 
         skills = {
             'goto': self.goto,
@@ -358,12 +368,43 @@ class SkillServer(Node):
         with open(path) as f:
             return (yaml.safe_load(f) or {}).get('zones', {}) or {}
 
+    # ---------------- arm poses (through /servo_controller, so TF stays in sync) ----------------
+    def arm_to(self, name):
+        if name == self.arm_state:
+            return True, 'arm already in ' + name
+        if name == 'default':
+            servos = DEFAULT_ARM_POSE
+        else:
+            try:
+                servos = (yaml.safe_load(open(ARM_POSES_FILE)) or {})[name]['servos']
+            except Exception as e:
+                return False, f'arm pose {name!r} not found in {ARM_POSES_FILE}: {e}'
+        msg = ServosPosition()
+        msg.duration = float(self.arm_move_s)
+        msg.position_unit = 'pulse'
+        for i in range(1, 6):   # servos 1-5 only: never the gripper (a held cube stays held)
+            p = int(servos[f'id{i}'])
+            if not 0 <= p <= 1000:
+                return False, f'arm pose {name} servo {i}={p} outside 0..1000'
+            msg.position.append(ServoPosition(id=i, position=float(p)))
+        self.arm_pub.publish(msg)
+        self.get_logger().info(f'[arm] -> {name} ({self.arm_move_s:.1f} s)')
+        time.sleep(self.arm_move_s + 0.3)
+        self.arm_state = name
+        return True, 'arm ' + name
+
     def goto(self, zone):
         zones = self.load_zones()  # re-read each call so re-recorded zones apply immediately
         if zone not in zones:
             return False, f'unknown zone {zone!r}; known: {sorted(zones)}'
         t0 = time.time()
         steps = []
+
+        # arm to the driving pose: camera looks backward, covering the lidar's blind rear
+        # (sweep checked collision-free with arm.path_free; never > 3 mm past the front edge)
+        ok, msg = self.arm_to(self.drive_pose)
+        if not ok:
+            return False, msg
 
         # 0. undock from the zone we're in, so Nav2 doesn't start inside its buffer
         if self.docked_at and self.docked_at in zones and self.docked_at != zone:
@@ -385,6 +426,11 @@ class SkillServer(Node):
         if not ok:
             return False, f'nav to {"staging of " if staged else ""}{zone}: {msg}'
         steps.append(f'nav {time.time() - t0:.1f}s')
+
+        # arm back to the zone pose before docking (the zone reference scans were recorded with it)
+        ok, msg = self.arm_to(self.zone_pose)
+        if not ok:
+            return False, msg
 
         # 2. dock: final straight approach with a 1 cm lidar buffer
         if staged:
@@ -416,7 +462,10 @@ def main():
         ex.spin()
     except KeyboardInterrupt:
         pass
-    node.stop()
+    try:
+        node.stop()          # may fail if Ctrl+C already shut ROS down
+    except Exception:
+        pass
     node.destroy_node()
     rclpy.try_shutdown()
 
