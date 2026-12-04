@@ -82,8 +82,8 @@ controller_server:
       CostCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 1.5      # Team5: was 3.81; inflation cost outweighed goal/path pull at tight gaps
-        critical_cost: 20.0     # Team5: was 300; footprint collision check (collision_cost 1e6) still blocks real contact. 300 per point in the inscribed band made MPPI refuse 35 cm gaps
+        cost_weight: 3.81     # back to default 2026-12-04: 1.5 (gap work) let MPPI hug walls; sim clipped a divider with ~5 cm AMCL error
+        critical_cost: 300.0   # back to default 2026-12-04 (20 was for the reverted gap work)
         consider_footprint: true
         collision_cost: 1000000.0
         near_goal_distance: 1.0

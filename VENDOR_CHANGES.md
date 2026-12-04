@@ -47,8 +47,8 @@ updating, re-flashing or copying vendor packages, and before blaming the vendor 
 | Local costmap voxel sources | `scan` | `scan` + `depth_cam` (mark) + `depth_clear` (clear) | camera covers the lidar's blind rear |
 | Global costmap voxel sources | — | `scan` only | stale camera marks blocked gaps in the global plan; the rolling local map (3 m) forgets them |
 | Local costmap resolution | 0.05 m | 0.025 m | tight gaps (robot 25 cm wide) were lost to 5 cm cell rounding |
-| MPPI `CostCritic.cost_weight` | 3.81 | 1.5 | with scaling 8 a 35 cm gap's centre cost ~170 per point × 3.81 ≫ goal pull (~5/m): MPPI stood still in front of the gap, facing either way. Scaling 20 → ~93. |
-| MPPI `CostCritic.critical_cost` | 300 | 20 | 300 per trajectory point in the inscribed band made MPPI refuse a real 35 cm gap (robot 25 cm: a 10 cm wide corridor for its centre). Real contact is still blocked by the footprint check (`collision_cost` 1e6). |
+| MPPI `CostCritic.cost_weight` | 3.81 | 3.81 (was 1.5 during the reverted gap work) | 1.5 made MPPI hug walls; in the sim it clipped a divider end with ~5 cm AMCL error, and the open-loop odometry then lost localisation (2.8 m) |
+| MPPI `CostCritic.critical_cost` | 300 | 300 (was 20 during the reverted gap work) | see above |
 | Goal checker | default, 0.25 m | `general_goal_checker`, stateful, xy 0.03 m, yaw 0.25 rad | arrival precision |
 | Progress checker | default, 0.5 m in 10 s | 0.05 m in 10 s | the default aborted the slow final approach |
 
