@@ -73,7 +73,7 @@ class DepthObstacles(Node):
         self.settle_s = p('settle_s', 3.5).value            # s in 'nav' (commanded) before camera ON
         # extra buffer for camera obstacles only (inflation is shared with the walls): each marked
         # point is padded by this radius in the cloud itself
-        self.pad = p('obstacle_pad', 0.08).value
+        self.pad = p('obstacle_pad', 0.05).value
         # Measured with scripts/calib_camera_latency.py: TF at (stamp + 80 ms) matches the map best.
         self.time_offset = p('time_offset', 0.08).value
         # The lidar + saved map are ground truth for the arena walls. The camera only reports NEW
