@@ -43,7 +43,8 @@ PULSE_MIN, PULSE_MAX = 60, 940            # stay away from the +-120 deg hard en
 GRIPPER_ID = 10
 GRIPPER_OPEN = 120
 GRIPPER_CLOSE = 550
-GRIPPER_HELD_MAX = 531                    # read < this after closing = something is held
+GRIPPER_HELD_MAX = 524                    # read < this after closing = something is held
+# (hardware 2026-12-05: held 506-514, closed on nothing 530-533 -> 531 let a miss count as held)
 GRIPPER_EMPTY_MIN = 160                   # read > this = it actually closed (not stuck open)
 
 # Camera intrinsics (yolo_detector/checkpoints/camera_calibration.npz, 640x360 RGB)

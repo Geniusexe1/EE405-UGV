@@ -112,7 +112,12 @@ PARAMS = {
     # Tune with skill_server -p reach_dr:=...  (+ = reach further).
     'reach_dr': -0.020,
     'arm_calib_file': '~/ros2_ws/src/demo_mission/config/arm_calib.yaml',  # '' = none; replaces reach_dr when loaded
-    'calib_residual_weight': 0.5,  # 0 = pure affine calibration, 1 = pass exactly through every point
+    'calib_residual_weight': 0.5,
+    # arm sags when stretched: fingertips end lower the further out (real robot 2026-12-05, 16.5 cm desk:
+    # 0 mm at 0.20 m, ~5 mm at 0.27 m, ~10 mm at 0.34 m) -> command this much higher per m beyond r0
+    'z_sag_per_m': 0.075,
+    'z_sag_r0': 0.20,
+    'depth_min_range': 0.25,   # m: depth closer than this is invalid (Dabai); at the 16.5 cm desk the near looks are ~0.17 m  # 0 = pure affine calibration, 1 = pass exactly through every point
     'max_cube_range': 0.50,    # m from the robot centre: scan_zone ignores cubes further away (desk ends ~0.47)
 }
 
@@ -221,6 +226,8 @@ class Manipulation:
         if len(win) < 5:
             return None
         z = float(np.median(win)) * 1e-3
+        if z < self.p['depth_min_range']:
+            return None                   # too close for the depth camera: garbage (gave 'level 3' on hardware)
         p = np.array([(u - K[0, 2]) / K[0, 0] * z, (v - K[1, 2]) / K[1, 1] * z, z])
         return float(self._apply(C, p)[2])
 
@@ -249,7 +256,7 @@ class Manipulation:
         c0, c1 = int(cx0 * w), max(int(cx1 * w), int(cx0 * w) + 1)
         patch = img[r0:r1, c0:c1].astype(float) * 1e-3
         vv, uu = np.mgrid[r0:r1, c0:c1]
-        ok = patch > 0
+        ok = patch >= self.p['depth_min_range']
         if ok.sum() < 10:
             log.warn(f'depth top: only {int(ok.sum())} valid depth pixels in the box')
             return None
@@ -525,7 +532,7 @@ class Manipulation:
         if z is None:
             return 1
         fz, cs = self.p['floor_z'], self.p['cube_size']
-        return int(np.clip(round((float(z) - fz) / cs + 0.5), 1, 4))
+        return int(np.clip(round((float(z) - fz) / cs + 0.5), 1, 3))   # 3 cubes in the arena
 
     def _cubes_on_top(self, item):
         """World-model cubes sitting on ``item`` (xy within on_top_xy, centre >= half a cube higher)."""
@@ -573,7 +580,9 @@ class Manipulation:
         if raw:
             pass
         elif self.calib:
+            r_w = math.hypot(p_low[0], p_low[1])
             p_low[:2] = self._calib_cmd(p_low[:2])
+            p_low[2] += self.p['z_sag_per_m'] * max(0.0, r_w - self.p['z_sag_r0'])
         else:
             r = math.hypot(p_low[0], p_low[1])
             if r > 0.05 and self.p['reach_dr']:
@@ -593,7 +602,7 @@ class Manipulation:
 
     def _gripper_held(self):
         """(held, reading). The reading only means something after WE commanded the gripper closed:
-        an idle/half-open gripper (e.g. 500 after init) also reads < 531."""
+        an idle/half-open gripper (e.g. 500 after init) also reads < GRIPPER_HELD_MAX."""
         g = self.io.gripper_read()
         if self.io.grip_cmd is None or self.io.grip_cmd < arm.GRIPPER_CLOSE:
             return False, g
@@ -745,6 +754,30 @@ class Manipulation:
                 _, m = self._call_vlm(zone)
                 notes.append(f'{name}: {m}')
         cubes = self._cluster([d for d in dets if d['color'] in COLORS], self.p['min_hits'])
+        # one cube per colour: keep the best-supported cluster (looks from different poses disagreed by
+        # ~5 cm on the robot and made two 'cube_red's)
+        best = {}
+        for c in cubes:
+            if c['color'] not in best or c['n'] > best[c['color']]['n']:
+                best[c['color']] = c
+        cubes = list(best.values())
+        # a cube can only be at level k if k-1 other cubes are under it (this scan or the world model)
+        fz, cs = self.p['floor_z'], self.p['cube_size']
+        known = [(c['color'], c['p'][:2]) for c in cubes]
+        Tbm_ = np.linalg.inv(Tmb)
+        for it in self._items():
+            lab = str(it.get('label', ''))
+            if lab.startswith('cube_') and not it.get('in_hole'):
+                known.append((lab[5:], self._apply(Tbm_, [it['x'], it['y'], it.get('z') or fz])[:2]))
+        for c in cubes:
+            lv = self._level(c['p'][2])
+            if lv > 1:
+                under = {col for col, xy in known if col != c['color']
+                         and np.linalg.norm(np.asarray(xy) - c['p'][:2]) < 0.04}
+                if len(under) < lv - 1:
+                    notes.append(f'{c["color"]} looked like level {lv} with {len(under)} cube(s) under it: level {len(under) + 1}')
+                    c['p'] = c['p'].copy()
+                    c['p'][2] = fz + (len(under) + 0.5) * cs
         uncolored = sum(1 for d in dets if d['color'] not in COLORS)
         out = []
         # the YOLO model also fires on the RED BUTTON as Red_Cube (seen in the sim with the real model):
