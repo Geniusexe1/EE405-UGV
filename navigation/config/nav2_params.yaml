@@ -141,7 +141,7 @@ local_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 20.0   # Team5: was 8; steep fall-off so a 35 cm gap's centre isn't scored ~170 (MPPI refused to enter)
-        inflation_radius: 0.24     # small buffer; must stay >= footprint circumradius 0.229 (arm notch)
+        inflation_radius: 0.16     # Team5: tight aura (>= inscribed 0.125). < circumradius 0.229 -> MPPI checks full footprint every point (batch_size lowered)
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: True

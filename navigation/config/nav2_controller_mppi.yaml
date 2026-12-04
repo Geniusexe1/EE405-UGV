@@ -17,7 +17,7 @@ controller_server:
       plugin: "nav2_mppi_controller::MPPIController"
       time_steps: 56
       model_dt: 0.05
-      batch_size: 1000
+      batch_size: 700     # Team5: was 1000; local inflation < circumradius -> full footprint checks are costlier
       vx_std: 0.3
       vy_std: 0.3
       wz_std: 0.4
