@@ -81,7 +81,8 @@ class DepthObstacles(Node):
         self.last_pub = 0.0
         self.tf = Buffer()
         TransformListener(self.tf, self)
-        self.pub = self.create_publisher(PointCloud2, '/depth_obstacles/points', 2)
+        self.pub = self.create_publisher(PointCloud2, '/depth_obstacles/points', 2)        # marking
+        self.pub_clear = self.create_publisher(PointCloud2, '/depth_obstacles/clear', 2)   # clearing only
         if self.wall_margin > 0:
             self.create_subscription(OccupancyGrid, '/map', self.map_cb, LATCHED)
         if self.pose_q is not None:
@@ -129,6 +130,7 @@ class DepthObstacles(Node):
             # The costmap keeps re-applying the LAST cloud it got; send empty ones so stale marks stop.
             self.last_pub = now
             self._publish(np.zeros((0, 3), np.float32), m.header.stamp)
+            self._publish(np.zeros((0, 3), np.float32), m.header.stamp, self.pub_clear)
             return
         if m.encoding not in ('16UC1', 'mono16', '32FC1'):
             self.get_logger().warn(f'unsupported depth encoding {m.encoding}', throttle_duration_sec=10)
@@ -163,7 +165,13 @@ class DepthObstacles(Node):
         # The floor needs rays >25 deg down from 30 cm, so it can never enter, even with a few degrees
         # of TF error; anything taller than ~20 cm that crosses the slit is seen.
         elev = np.arcsin(np.clip((R[2, 0] * gx + R[2, 1] * gy + R[2, 2]) / np.sqrt(gx * gx + gy * gy + 1.0), -1, 1))
-        ok = (d > self.min_range) & (d < self.max_range) & (elev > self.slit_lo) & (elev < self.slit_hi)
+        slit = (d > self.min_range) & (elev > self.slit_lo) & (elev < self.slit_hi)
+        # clearing cloud: EVERY slit ray with a real return, walls included, capped at max_range
+        # (a ray that sees further than max_range still proves the cells up to max_range are free).
+        # Pixels with no depth (0) are NOT used: they can mean "closer than min_range".
+        zc = np.minimum(d[slit], self.max_range)
+        pcc = np.stack([gx[slit] * zc, gy[slit] * zc, zc], axis=1) @ R.T + [t.x, t.y, t.z]
+        ok = slit & (d < self.max_range)
         z = d[ok]
         pc = np.stack([gx[ok] * z, gy[ok] * z, z], axis=1)          # camera optical frame
         pb = pc @ R.T + [t.x, t.y, t.z]                                # base_footprint
@@ -188,12 +196,13 @@ class DepthObstacles(Node):
             except Exception as e:
                 self.get_logger().warn(f'wall filter skipped (TF map): {e}', throttle_duration_sec=10)
         self._publish(pb, stamp)
+        self._publish(pcc.astype(np.float32), stamp, self.pub_clear)
         self.n += 1
         if self.n % 80 == 1:
             lo = float(pb[:, 2].min()) if len(pb) else float('nan')
             self.get_logger().info(f'{len(pb)} pts, lowest {lo:.2f} m, camera at z {t.z:.2f} m')
 
-    def _publish(self, pb, stamp):
+    def _publish(self, pb, stamp, pub=None):
         msg = PointCloud2()
         msg.header = Header(stamp=stamp, frame_id=self.base)
         msg.height, msg.width = 1, len(pb)
@@ -202,7 +211,7 @@ class DepthObstacles(Node):
         msg.is_bigendian, msg.point_step, msg.row_step = False, 12, 12 * len(pb)
         msg.is_dense = True
         msg.data = pb.tobytes()
-        self.pub.publish(msg)
+        (pub or self.pub).publish(msg)
 
 
 def main():
