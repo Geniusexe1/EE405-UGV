@@ -85,6 +85,15 @@ ros2 launch demo_mission mission.launch.py asr:=true    # whole demo layer (skil
 ros2 service call /skill/goto interfaces/srv/SetString "{data: zone_1}"         # test a skill
 ros2 topic pub --once /mission/command std_msgs/String "{data: 'stack blue on red'}"
 ```
+**Simulation (no robot needed; ALWAYS on ROS_DOMAIN_ID=50, launch files refuse 11):**
+```
+export ROS_DOMAIN_ID=50
+ros2 launch team5_sim sim.launch.py seed:=3              # sim robot (base, lidar, arm, camera, physics) + real Nav2 on the arena map
+ros2 launch team5_sim sim_mission.launch.py              # real demo layer: skill_server (sim ICP scans), world model, VLM (Gemini), planner, tts, mission_manager
+ros2 topic pub --once /mission/command std_msgs/String "{data: 'stack all cubes red then blue then green'}"
+ros2 run team5_sim sim_state                             # ground truth: cubes, stacks, hole, button, collisions, localisation error
+ros2 service call /sim/reset interfaces/srv/SetString "{data: '{\"seed\": 7, \"robot\": true}'}"   # new arena; then re-send /initialpose (0,0,0)
+```
 **Old RL grasp (single taped spot):**
 ```
 ros2 launch ros_robot_controller ros_robot_controller.launch.py
@@ -95,6 +104,7 @@ cd manipulation_experiment && python3 run_iql.py
 | Path | What |
 |---|---|
 | `demo_mission/` | **final demo package**: skill_server, mission_manager, world_model_node, vlm_detector, llm_planner, tts_node, zone_recorder; `config/arena_zones.yaml` |
+| `team5_sim/` | Python simulator (no Gazebo): base/odom/lidar/arm/camera/physics + `sim_state`, `/sim/reset`; see its README |
 | `team5_nav_plugins/` | C++ MPPI critic `AxisAlignCritic` (line up nearest robot axis with path; built with `XTENSOR_USE_XSIMD` to match Humble MPPI) |
 | `yolo_detector/` | YOLOv8-pose cube detector → `/yolo_detector/cube_pose` (bare Pose, camera frame, first detection only, no colour) |
 | `manipulation_experiment/` | own IK/FK (`manipulation/kinematics.py`), ArUco+IK grasper (`manipulation/grasping.py`), IQL RL (`run_iql.py`); not a colcon pkg, run scripts directly |
@@ -117,12 +127,14 @@ cd manipulation_experiment && python3 run_iql.py
 | Skills `scan_zone` / `pick` / `place_on` / `press_button` | Member B (+agent) | 🟡 wired into skill_server + `/skill/stop` + `/skill/arm_default`; 3-cube towers (level from world z), refusals; dry-run (domain 77) passes at floor and 0.10 m tables; NOT on hardware | hardware test plan (in agent report / changelog), measure table height; build towers at x ≈ 0.22–0.30 m | 2026-12-04 |
 | `llm_planner` (Gemini Flash first, ollama qwen2.5:3b fallback) | Member C (+agent) | ✅ stacks (bottom-first parsing, stack-aware validator), signature cleanup, num_gpu 99 / keep_alive 2m / no warmup; Gemini 0.7–9 s all correct; qwen warm 6–9 s, needs repair; 23/23 tests | check qwen on stack commands when machine is quiet | 2026-12-04 |
 | ASR (whisper.cpp base.en local) | Member C (+agent) | ✅ whisper.cpp v1.9.6 CUDA; base.en GPU WER 0.007, ~0.5 s/clip; HTTP :8765/transcribe + `scripts/pc_mic_client.py` (robot has NO mic); silence gate, word fixes | real-voice test from the PC | 2026-12-04 |
+| Simulator (`team5_sim`) | Member A (+agent) | ✅ full missions run end to end (Nav2, skills, VLM, planner); sim found 9 bugs, fixed | keep in sync with hardware findings (table height!) | 2026-12-04 |
 | `tts_node` (piper) | Member C (+agent) | ✅ piper 1.2.0 + en_US-lessac-medium, queued, ~0.3 s synth, `/tts/done` per utterance; GET :8766/tts/latest for the PC client | check if robot speaker/HDMI makes sound, else `--play-tts` on PC | 2026-12-04 |
 | `mission_manager` state machine | Member C (+agent) | ✅ tts queue, /skill/stop on cancel/timeout, /mission/start (+asr), mission.launch.py with whole demo layer; mock e2e passes incl. 4 stack phrasings | real-robot run | 2026-12-04 |
 
 Legend: ✅ done · 🟡 partial/untested · ⬜ stub exists · ⏳ not started · ❌ blocked
 
 ## Changelog (newest first)
+- 2026-12-04 A(+Claude): SIM end-to-end: "stack all cubes red then blue then green" DONE (tower verified by ground truth); "put green in the hole and press the button" DONE after fixes. Fixed (found by sim): goto while docked at the same zone / after failed undock / after skill_server restart (dock inferred from pose); Nav2 stall 3–6 cm before staging (accept after 2 s still, <10 cm); arm→zone pose switch by real distance; skill_server waits for /map; `in_hole` from place_on; tower heights from the depth image (world-model reset erased them → pick went into the tower); button top from depth inside the VLM box (VLM z ±9 mm), press 6 mm; cube orientation (`quat`) in /yolo_detector/cubes. Open: table height (skills assume floor), real YOLO detects the red BUTTON as Red_Cube (sim), qwen not re-checked on stacks.
 - 2026-12-04 A(+Claude): speech done: whisper CUDA (WER 0.007, 0.5 s), piper TTS queued, PC mic client + robot HTTP endpoints. mission.launch: `asr:=true` starts asr_node for the PC mic; new `local_mic:=true` only for a mic on the robot.
 - 2026-12-04 A(+Claude): skills wired into skill_server (+stop, arm state, towers, sim params); world model: one cube per colour = identity (no stacked duplicates), placed cubes keep z, `in_hole`. 11/11 world-model tests, skill dry-runs pass. Hardware test plan: run skill_server_dry_run first, then one skill at a time on the robot (see NODE_MAP + agent plan in this changelog's next entry when user is back).
 - 2026-12-04 A(+Claude): user away for hours, approved all decisions that don't move the robot. Mic is on the user's PC (asr_node HTTP endpoint + `scripts/pc_mic_client.py` in progress). 4th agent building a Python simulator (`team5_sim`, ROS_DOMAIN_ID=50): sim base/lidar/arm/camera/physics + real Nav2 and demo stack. Arena facts: pictures horse/apple/cat/bicycle/cow/bird/zebra/dog/airplane (1 per zone), 3 cubes RGB, 1 red button, 1 hole (takes a whole table), items on a table per zone. OPEN QUESTION: table height.
