@@ -1,0 +1,73 @@
+# Hardware test plan: manipulation skills
+
+Written 2026-12-04. All of this has passed offline dry runs only (`test/skill_server_dry_run.py`, ROS_DOMAIN_ID=77). Run it on the robot **one skill at a time**, with a hand near the power switch and the robot docked at a zone.
+
+## 0. Before starting
+- **Measure the zone table height.** Pass it as `table_height` (metres). With items on the floor, it is 0.
+- **Rebuild yolo_detector** so that `/yolo_detector/cubes` exists:
+  ```
+  colcon build --packages-select yolo_detector
+  ```
+- **Re-run the offline test first.** It must print `ALL PASS`:
+  ```
+  cd ~/ros2_ws/src && ROS_DOMAIN_ID=77 PYTHONPATH=$PWD/demo_mission:$PYTHONPATH python3 demo_mission/test/skill_server_dry_run.py
+  ```
+
+## Terminals
+Open a new terminal for each command.
+```
+ros2 launch navigation navigation.launch.py map:=arena
+ros2 launch yolo_detector pose_estimation.launch.py
+ros2 run demo_mission world_model_node
+ros2 run demo_mission vlm_detector
+ros2 run demo_mission skill_server --ros-args -p table_height:=0.0      # set the measured height
+ros2 topic echo /world_model/items                                     # watch
+```
+Never call skills by hand while `mission_manager` is running.
+
+## Steps
+1. **Stop with nothing running**
+   ```
+   ros2 service call /skill/stop std_srvs/srv/Trigger {}
+   ```
+   Expect "nothing was running". Nothing moves.
+2. **goto**
+   ```
+   ros2 service call /skill/goto interfaces/srv/SetString "{data: zone_1}"
+   ```
+   Expect the same result as before. The arm should end in the startup pose (500/765/15/220).
+3. **Stop during goto.** Start `goto zone_2`, then call stop after about 2 s. The robot should halt within about 0.2 s, and goto should reply "stopped". Then run `goto zone_1` again.
+4. **arm_default**
+   ```
+   ros2 service call /skill/arm_default interfaces/srv/SetString "{data: ''}"
+   ```
+   Expect "already in default pose" and no motion.
+5. **scan_zone**, with one cube about 25 cm in front of the robot:
+   ```
+   ros2 service call /skill/scan_zone interfaces/srv/SetString "{data: ''}"
+   ```
+   - Watch the arm go through the look poses wide → far → near → near_left → near_right → default. It must not touch the body, the table or the floor.
+   - Compare the cube's map x/y in `/world_model/items` with reality. Aim for less than 2 cm.
+   - Repeat the scan and call stop in the middle of it. The arm should stop after its current move. Then run goto: the arm should return to default first.
+6. **pick red**
+   ```
+   ros2 service call /skill/pick interfaces/srv/SetString "{data: red}"
+   ```
+   - Watch the close-up look, then the vertical descent. The fingertips should end about 1 cm above the support.
+   - The gripper read should be about 514. If it misses (about 548), note the logged numbers.
+7. **place_on zone_1**, then pick the cube again.
+8. **Two-high stack.** Place red at about x = 0.25 m in front of the robot. Then `pick blue` → `place_on cube_red`. The release should happen about 8 mm above the red top, and blue's z in the world model should be about table + 0.045.
+9. **Three-high stack.** `pick green` → `place_on cube_blue` (z about table + 0.075). Then check the refusals: `pick red` and `place_on cube_red` must both refuse.
+10. **press_button.** Watch the close-up VLM refinement, then the press depth (12 mm below the button top).
+11. **Stop during pick.** The arm should freeze after its current move. Recover with `/skill/arm_default` or goto.
+
+## Watch throughout
+- **Servo end-stop warnings:** there should be none.
+- **RViz:** TF should follow the arm.
+- **CPU:** check it while YOLO and the VLM are running.
+- **Reach:** build towers at x ≈ 0.22–0.30 m from the robot centre. Beyond about 0.32 m the gripper tilts, which is risky for stacking.
+
+## Known gaps
+- The collision model knows only the floor and the robot body, not the table edge, the held cube or other items.
+- `holding` is kept in memory only, so it is lost if skill_server restarts.
+- The gripper "held" read has not been tried on the hardware yet.
