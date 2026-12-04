@@ -243,6 +243,7 @@ def main():
             if not self.api_key:
                 self.get_logger().error('env API_KEY not set -> /vlm/detect will fail')
             os.makedirs(self.g('debug_dir'), exist_ok=True)
+            self._make_subs()
             self.get_logger().info(f'vlm_detector ready (models {self.models()})')
 
         def models(self):
@@ -254,19 +255,28 @@ def main():
                     out.append(m)
             return out
 
+        def _make_subs(self):
+            self._bufs = None
+            self._subs = [
+                self.create_subscription(Image, self.g('rgb_topic'), lambda m: self._on('rgb', m),
+                                         qos_profile_sensor_data, callback_group=self.sub_cb),
+                self.create_subscription(Image, self.g('depth_topic'), lambda m: self._on('depth', m),
+                                         qos_profile_sensor_data, callback_group=self.sub_cb),
+                self.create_subscription(CameraInfo, self.g('info_topic'),
+                                         lambda m: setattr(self, 'K', list(m.k)),
+                                         qos_profile_sensor_data, callback_group=self.sub_cb)]
+
+        def _on(self, kind, m):
+            buf = self._bufs
+            if buf is not None:
+                buf[kind].append(m)
+
         def grab(self):
-            """Subscribe only while detecting (no idle CPU, and the frames are guaranteed to be newer than
-            the request, i.e. taken after the arm stopped). Returns (rgb, depth or None)."""
+            """Frames newer than the request (taken after the arm stopped). Returns (rgb, depth or None).
+            The subscriptions are permanent: destroying them per request raced with the multithreaded
+            executor (InvalidHandle crash on the robot, 2026-12-04). Between requests frames are dropped."""
             rgbs, depths = collections.deque(maxlen=3), collections.deque(maxlen=6)
-            subs = [
-                self.create_subscription(Image, self.g('rgb_topic'), rgbs.append, qos_profile_sensor_data,
-                                         callback_group=self.sub_cb),
-                self.create_subscription(Image, self.g('depth_topic'), depths.append, qos_profile_sensor_data,
-                                         callback_group=self.sub_cb)]
-            if self.K is None:
-                subs.append(self.create_subscription(CameraInfo, self.g('info_topic'),
-                                                     lambda m: setattr(self, 'K', list(m.k)),
-                                                     qos_profile_sensor_data, callback_group=self.sub_cb))
+            self._bufs = {'rgb': rgbs, 'depth': depths}
             ns = lambda m: Time.from_msg(m.header.stamp).nanoseconds  # noqa: E731
             best = None
             deadline = time.time() + self.g('frame_timeout_s')
@@ -275,13 +285,12 @@ def main():
                     time.sleep(0.03)
                     if rgbs and depths and self.K is not None:
                         r = rgbs[-1]
-                        d = min(depths, key=lambda m: abs(ns(m) - ns(r)))
+                        d = min(list(depths), key=lambda m: abs(ns(m) - ns(r)))
                         best = (r, d)
                         if abs(ns(d) - ns(r)) < 0.05e9:
                             break
             finally:
-                for s in subs:
-                    self.destroy_subscription(s)
+                self._bufs = None
             if best is None:
                 if rgbs:
                     self.get_logger().warn('no depth/camera_info -> detections without xyz')
