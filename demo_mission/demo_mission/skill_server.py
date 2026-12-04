@@ -50,7 +50,7 @@ import numpy as np
 import rclpy
 import yaml
 from action_msgs.msg import GoalStatus
-from geometry_msgs.msg import PoseStamped, Twist
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
 from interfaces.srv import SetString
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid
@@ -125,6 +125,11 @@ class SkillServer(Node):
         self.fine_yaw_tol = p('fine_yaw_tolerance', 0.01).value  # rad (~0.6 deg)
         self.fine_max_offset = p('fine_max_offset', 0.15).value  # refuse if scan match says further
         self.fine_iters = p('fine_max_iterations', 15).value
+        # after a good fine dock the robot IS at the recorded zone pose (scan match vs the walls, mm):
+        # tell AMCL, which can be off by 10-20 deg here (real robot 2026-12-04: AMCL 17 deg off while
+        # the lidar showed the robot square to the wall; the lidar passes under the 16.5 cm desks)
+        self.reanchor_amcl = p('reanchor_amcl', True).value
+        self.initpose_pub = self.create_publisher(PoseWithCovarianceStamped, '/initialpose', 1)
         # AMCL can be a few cm off and the lidar is blind < 7.5 cm in front: the coarse dock stops
         # this far short of the AMCL target and the scan-matched fine dock does the rest.
         self.coarse_standoff = p('coarse_standoff', 0.04).value
@@ -473,7 +478,7 @@ class SkillServer(Node):
             if d > self.fine_max_offset:
                 return False, f'fine dock: scan match says {d * 100:.0f} cm away (wrong spot?)'
             if d < self.fine_tol and abs(eyaw) < self.fine_yaw_tol:
-                return True, f'fine {d * 1000:.0f} mm, {math.degrees(eyaw):.1f} deg in {it} steps'
+                return True, f'fine {d * 1000:.0f} mm, {math.degrees(eyaw):.1f} deg in {it} steps' + self.reanchor(zone)
             # stall handling: if the last pulse barely moved us, go faster (same distance, shorter time)
             if last_d is not None and d > 0.9 * last_d:
                 gain = min(2.0, gain * 1.4)
@@ -494,6 +499,35 @@ class SkillServer(Node):
                 time.sleep(0.05)
             self.stop()
         return False, f'fine dock: not converged after {self.fine_iters} steps (last {last_d * 1000:.0f} mm)'
+
+    def reanchor(self, zone):
+        """Docked to the reference scan: publish the zone pose as /initialpose. Returns a log suffix."""
+        if not self.reanchor_amcl or self.dry_run:
+            return ''
+        z = self.load_zones().get(zone)
+        if z is None:
+            return ''
+        try:
+            rx, ry, ryaw = self.robot_pose()
+            err = (math.hypot(float(z['x']) - rx, float(z['y']) - ry),
+                   math.degrees(math.atan2(math.sin(float(z['yaw']) - ryaw), math.cos(float(z['yaw']) - ryaw))))
+        except Exception:
+            err = None
+        m = PoseWithCovarianceStamped()
+        m.header.frame_id = 'map'
+        m.header.stamp = self.get_clock().now().to_msg()
+        m.pose.pose.position.x, m.pose.pose.position.y = float(z['x']), float(z['y'])
+        m.pose.pose.orientation.z = math.sin(float(z['yaw']) / 2)
+        m.pose.pose.orientation.w = math.cos(float(z['yaw']) / 2)
+        cov = [0.0] * 36
+        cov[0] = cov[7] = 0.02 ** 2      # 2 cm
+        cov[35] = math.radians(2.0) ** 2  # 2 deg
+        m.pose.covariance = cov
+        self.initpose_pub.publish(m)
+        if err is None:
+            return '; AMCL re-anchored'
+        self.get_logger().info(f'[fine] AMCL re-anchored to {zone} (AMCL was {err[0] * 100:.1f} cm / {err[1]:.1f} deg off)')
+        return f'; AMCL re-anchored (was {err[0] * 100:.1f} cm / {err[1]:.1f} deg off)'
 
     # ---------------- goto ----------------
     def load_zones(self):
