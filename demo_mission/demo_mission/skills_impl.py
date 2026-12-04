@@ -95,7 +95,6 @@ PARAMS = {
     'button_default_h': 0.02,
     'button_height': 0.040,      # m, measured button TOP above the desk; > 0 overrides depth/VLM (the close-up is too
                                # close for depth at the 16.5 cm desk and the VLM z is +-9 mm)  # m above floor, if the world model has no button z
-    'next_to_radius': (0.10, 0.12, 0.14),  # m from the picture centre
     'free_clearance': 0.06,    # m, placed cube centre to any other known item
     'settle': 0.6,             # s, wait after a move before using camera frames
     'look_window': 1.2,        # s, detections collected per look
@@ -714,6 +713,13 @@ class Manipulation:
                 extra = f', yaw {math.degrees(yaw_use):.0f} deg from {src}'
         return best, f'close-up {best["n"]} hits' + extra
 
+    def _zone_spots(self):
+        """Candidate put-down spots on the zone desk (base frame), arm sweet spot first."""
+        fz = self.p['floor_z']
+        cands = [np.array([x, y, fz]) for x in np.arange(0.20, 0.34, 0.02) for y in np.arange(-0.16, 0.17, 0.04)]
+        cands.sort(key=lambda c: math.hypot(c[0] - 0.25, c[1]))
+        return cands
+
     def _level_offset(self, level):
         return np.asarray(self.p.get(f'grasp_offset_l{int(level)}', [0.0, 0.0, 0.0]), float)
 
@@ -1219,6 +1225,7 @@ class Manipulation:
             spot = np.array([pb[0], pb[1], hz])
             clearance = self.p['hole_drop']
         elif target.startswith('next_to:'):
+            # "next to the horse" = anywhere on the desk of the zone that has the horse picture (user, 2026-12-05)
             name = target.split(':', 1)[1].strip().lower()
             pics = [i for i in self._items() if str(i.get('label', '')).lower() in (f'pic_{name}', name)]
             if not pics:
@@ -1227,21 +1234,17 @@ class Manipulation:
             item, pb = self._nearest(pics, Tbm)
             if item is None:
                 return False, f'no picture {name!r} in the world model; scan zones first'
-            cands = []
-            for r in self.p['next_to_radius']:
-                for a in np.radians(np.arange(0, 360, 20)):
-                    cands.append(np.array([pb[0] + r * math.cos(a), pb[1] + r * math.sin(a), fz]))
-            # prefer spots close to the arm's sweet spot (in front of the picture, robot side)
-            cands.sort(key=lambda c: math.hypot(c[0] - 0.25, c[1]))
-            spot = self._free_spot(cands, Tbm)
+            pzone = item.get('zone')
+            if zone and pzone and pzone != zone:
+                return False, f'the {name} picture is in {pzone}, the robot is at {zone}; goto {pzone} first'
+            spot = self._free_spot(self._zone_spots(), Tbm)
             if spot is None:
-                return False, f'no free reachable spot next to {name} (picture at base ({pb[0]:.2f}, {pb[1]:.2f}))'
+                return False, f'no free reachable spot on the {name} desk'
+            info += f'{pzone or zone} desk ({name})'
         elif target.startswith('zone_'):
             if zone and zone != target:
                 return False, f'robot is at {zone}, not {target}; goto {target} first'
-            cands = [np.array([x, y, fz]) for x in np.arange(0.20, 0.34, 0.02) for y in np.arange(-0.16, 0.17, 0.04)]
-            cands.sort(key=lambda c: math.hypot(c[0] - 0.25, c[1]))
-            spot = self._free_spot(cands, Tbm)
+            spot = self._free_spot(self._zone_spots(), Tbm)
             if spot is None:
                 return False, f'no free reachable spot in {target}'
         else:

@@ -526,7 +526,8 @@ Skills (arg must be written exactly like this):
 - pick          arg: "red" | "green" | "blue"                    pick up that cube
 - place_on      arg: "cube_red" | "cube_green" | "cube_blue"     stack the held cube on that cube
                      "hole"                                       drop the held cube into the hole
-                     "next_to:<picture>"                          put the held cube next to that picture, e.g. "next_to:horse"
+                     "next_to:<picture>"                          put the held cube down in the zone of that picture
+                                                                  ("next to the horse" = on the horse's zone desk), e.g. "next_to:horse"
                      "zone_1" | "zone_2" | "zone_3"               put the held cube down in that zone
 - press_button  arg: ""                                           press the button
 - say           arg: "<text>"                                     speak to the user
