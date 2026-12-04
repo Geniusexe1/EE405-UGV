@@ -36,7 +36,7 @@ updating, re-flashing or copying vendor packages, and before blaming the vendor 
 |---|---|---|---|
 | Footprint, both costmaps | circle, r 0.16 local / 0.1 global | rectangle **32 × 25 cm**, centred, **plus an 8 cm wide notch to x = −0.225 for the folded arm** (nav pose gripper tip at −0.203) | measured; the gripper caught walls going sideways through a gap |
 | Inflation, local | 0.20 m / scaling 8 | 0.24 m / **20** | small; must be ≥ footprint circumradius 0.229 m (arm notch) |
-| Inflation, global | 0.25 m / scaling 10 | 0.26 m / 10 | small buffer |
+| Inflation, global | 0.25 m / scaling 10 | 0.18 m / 15 | hug obstacles; must stay ≥ 0.125 m (half robot width) |
 | MPPI `vx_max` / `vy_max` / `wz_max` | 0.8 / 0.6 / 1.9 | 0.5 / 0.5 / 1.0 | measured ceiling 0.54 m/s per axis, ~1.1 rad/s (`demo_mission/scripts/speed_test.py`) |
 | MPPI acceleration (`ax`, `ay`) | ±3.0 | ±1.2 | measured ~1.2 m/s² |
 | Velocity smoother max / min velocity | [0.8, 0.6, 1.9] / [-0.4, -0.6, -1.9] | [0.5, 0.5, 1.0] / [-0.4, -0.5, -1.0] | same as MPPI |
