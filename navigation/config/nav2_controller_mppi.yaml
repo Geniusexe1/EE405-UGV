@@ -82,7 +82,7 @@ controller_server:
       CostCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 3.81
+        cost_weight: 1.5      # Team5: was 3.81; inflation cost outweighed goal/path pull at tight gaps
         critical_cost: 20.0     # Team5: was 300; footprint collision check (collision_cost 1e6) still blocks real contact. 300 per point in the inscribed band made MPPI refuse 35 cm gaps
         consider_footprint: true
         collision_cost: 1000000.0
@@ -118,7 +118,7 @@ controller_server:
         lookahead_dist: 0.6           # m along the path for the reference direction
         deadband: 0.05                # rad (~3 deg) of misalignment that costs nothing
         threshold_to_consider: 0.5    # off within 0.5 m of goal; GoalAngleCritic sets final heading
-        narrow_cost: 60               # path within lookahead on cost >= this (gap < ~0.6 m): forward/backward only
+        narrow_cost: 20               # path within lookahead on cost >= this (local scaling 20: gap < ~0.48 m): forward/backward only
       # VelocityDeadbandCritic:
       #   enabled: true
       #   cost_power: 1
