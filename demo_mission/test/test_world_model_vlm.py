@@ -24,7 +24,7 @@ def test_merge_same_cube_weighted_average():
 
 
 def test_two_cubes_same_colour_far_apart():
-    w = WorldState()
+    w = WorldState(unique_cubes=False)   # general mode; the demo uses one cube per colour
     w.merge(det('cube_red', 1.0, 0.0))
     w.merge(det('cube_red', 1.2, 0.0))
     w.merge(det('cube_blue', 1.0, 0.0))
@@ -66,7 +66,7 @@ def test_detection_without_xyz():
 
 
 def test_remove_variants_and_rescan():
-    w = WorldState()
+    w = WorldState(unique_cubes=False)
     w.merge(det('cube_red', 1.0, 0.0))
     w.merge(det('cube_blue', 1.5, 0.0))
     w.merge(det('pic_cat', 1.2, 0.5, source='vlm'))
@@ -119,3 +119,23 @@ def test_depth_in_box_and_backprojection():
     K = [500.0, 0, 320, 0, 500.0, 180, 0, 0, 1]
     p = backproject(320 + 50, 180 - 25, 1.0, K)
     assert np.allclose(p, [0.1, -0.05, 1.0])
+
+
+def test_unique_cubes_colour_is_identity_and_stack_height_kept():
+    w = WorldState()   # demo default: one cube per colour
+    w.merge(det('cube_red', 0.5, 0.5))
+    w.merge(det('cube_blue', 1.5, 1.0))
+    w.merge(dict(det('cube_blue', 0.5, 0.5), z=0.045, source='place', conf=1.0))   # stacked on red
+    w.merge(dict(det('cube_blue', 0.505, 0.5), z=0.015))                           # YOLO, wrong height
+    items = {i['label']: i for i in w.snapshot()['items']}
+    assert sorted(items) == ['cube_blue', 'cube_red']
+    assert items['cube_blue']['placed'] and abs(items['cube_blue']['z'] - 0.045) < 1e-6
+    assert abs(items['cube_blue']['x'] - 0.5) < 0.01
+
+
+def test_place_into_hole_sets_in_hole():
+    w = WorldState()
+    w.merge(det('hole', 1.0, 1.0))
+    w.merge(dict(det('cube_green', 1.01, 1.0), source='place', conf=1.0))
+    items = {i['label']: i for i in w.snapshot()['items']}
+    assert items['cube_green']['in_hole'] is True

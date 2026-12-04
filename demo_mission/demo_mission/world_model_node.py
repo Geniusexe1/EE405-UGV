@@ -51,7 +51,8 @@ def _dist(a, b):
 class WorldState:
     """Pure-python world model (no ROS), used by the node and the unit test."""
 
-    def __init__(self, merge_dist=None, max_weight=3.0):
+    def __init__(self, merge_dist=None, max_weight=3.0, unique_cubes=True):
+        self.unique_cubes = unique_cubes   # one cube per colour (the demo): label = identity
         self.merge_dist = {'cube': 0.05, 'hole': 0.15, 'button': 0.15, 'pic': 0.30}
         self.merge_dist.update(merge_dist or {})
         self.max_weight = max_weight
@@ -70,6 +71,12 @@ class WorldState:
 
     def _match(self, d):
         k = self.kind(d['label'])
+        if k == 'cube' and self.unique_cubes:
+            # The demo has exactly one cube per colour: the colour IS the identity. Matching by 3D
+            # distance made duplicates when a stacked cube was seen with the wrong height, and a
+            # moved cube (pick + place) must replace its old entry wherever it was.
+            same = [i for i, it in sorted(self.items.items()) if it['label'] == d['label']]
+            return same[0] if same else None
         best, best_dist = None, None
         for i, it in sorted(self.items.items()):
             same = (self.kind(it['label']) == 'pic') if k == 'pic' else (it['label'] == d['label'])
@@ -195,10 +202,11 @@ class WorldModel(Node):
         self.declare_parameter('merge_dist_cube', 0.05)
         self.declare_parameter('merge_dist_hole_button', 0.15)
         self.declare_parameter('merge_dist_picture', 0.30)
+        self.declare_parameter('unique_cubes', True)   # one cube per colour: label = identity
         g = lambda n: self.get_parameter(n).value  # noqa: E731
         hb = g('merge_dist_hole_button')
         self.state = WorldState({'cube': g('merge_dist_cube'), 'hole': hb, 'button': hb,
-                                 'pic': g('merge_dist_picture')})
+                                 'pic': g('merge_dist_picture')}, unique_cubes=g('unique_cubes'))
         self.pub = self.create_publisher(String, '/world_model/items', LATCHED)
         self.create_subscription(String, '/world_model/detections', self.det_cb, 10)
         self.create_service(Trigger, '/world_model/reset', self.reset_cb)

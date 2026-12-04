@@ -25,7 +25,7 @@ These interfaces are **frozen**. If you change one, update this file and tell th
 ## demo_mission nodes (ours)
 | Node | Subscribes | Publishes | Services (server) | Calls | Owner | Status |
 |---|---|---|---|---|---|---|
-| `skill_server` | `/map`, `/scan`, TF | `/controller/cmd_vel` (only while docking/undocking) | `/skill/goto`, `/skill/scan_zone`, `/skill/pick`, `/skill/place_on`, `/skill/press_button` | action `navigate_to_pose`, `/vlm/detect` | A (goto), B (rest) | goto 🟡, rest ⬜ |
+| `skill_server` | `/map`, `/scan`, TF, `/yolo_detector/cubes`, `/yolo_detector/cube_pose`, `/world_model/items`, `/controller_manager/joint_states` | `/controller/cmd_vel` (docking only), `/servo_controller`, `/world_model/detections` (yolo/place cubes with z) | `/skill/goto`, `/skill/scan_zone`, `/skill/pick`, `/skill/place_on`, `/skill/press_button`, `/skill/arm_default` (SetString), `/skill/stop` (Trigger) | action `navigate_to_pose`, `/vlm/detect`, `/world_model/remove`, `/ros_robot_controller/bus_servo/get_state` (read only) | A (goto), B (manip) | goto ✅, manip 🟡 dry-run only |
 | `zone_recorder` (CLI) | `/amcl_pose`, `/scan`, TF | – | – | writes `demo_mission/config/arena_zones.yaml` + reference scans `config/zone_scans/<zone>.npy` | A | 🟡 |
 | `mission_manager` | `/mission/command`, `/world_model/items` | `/tts/say` | – | `/skill/*`, `/llm_planner/plan`, `/world_model/reset` | C | ⬜ |
 | `world_model_node` | `/world_model/detections` | `/world_model/items` (latched) | `/world_model/reset` (Trigger) | – | B | ⬜ |
@@ -81,7 +81,7 @@ These interfaces are **frozen**. If you change one, update this file and tell th
 - Speech: one `/tts/say` at a time, waits for `/tts/done` (std_msgs/Bool) up to the estimated duration + 4 s.
 - Params: `skill_prefix` (/skill), `use_asr`, `asr_timeout`, `asr_attempts`, `default_command`, `tts_timeout_s`, `stop_grace_s`, `dry_run`, `skip_explore`, `return_home`, per-skill `timeout_<skill>`.
 
-**`/skill/stop`** (std_srvs/Trigger, skill_server): cancel Nav2 goal, stop docking loops and manipulation, zero `/controller/cmd_vel`.
+**`/skill/stop`** (std_srvs/Trigger, skill_server): cancels the Nav2 goal, stops docking loops and manipulation at their next step (a servo move already sent finishes; stop never moves the arm), zeroes `/controller/cmd_vel`. **One skill at a time**: a second call waits `skill_wait_s` (10 s) then returns `busy`. skill_server params: `zones_file`, `scans_dir`, `arm_poses_file`, `table_height` (0 = items on the floor), `manip_dry_run`, `skill_wait_s`.
 
 **`/llm_planner/plan`**
 - request may add `"robot_zone"`.
