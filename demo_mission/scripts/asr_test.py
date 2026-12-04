@@ -18,6 +18,13 @@ from demo_mission.asr_node import (SR, EnergyVAD, Mic, clean_transcript, find_ca
 import numpy as np  # noqa: E402
 
 
+def mem_available_mb():
+    for ln in open('/proc/meminfo'):
+        if ln.startswith('MemAvailable'):
+            return int(ln.split()[1]) / 1024
+    return 0.0
+
+
 def wer(ref, hyp):
     import re
     r = re.findall(r"[a-z0-9']+", ref.lower())
@@ -44,6 +51,7 @@ def main():
     ap.add_argument('--refs', help='text file, one reference sentence per wav (same order)')
     a = ap.parse_args()
 
+    avail0 = mem_available_mb()
     t0 = time.monotonic()
     eng = make_transcriber(a.backend, a.model, threads=a.threads, use_gpu=not a.cpu, port=a.port)
     print(f'[{a.backend} {a.model} {"cpu" if a.cpu else "gpu"}] ready in {time.monotonic() - t0:.1f}s')
@@ -85,6 +93,11 @@ def main():
         if clips:
             print(f'TOTAL {tot_aud:.1f}s audio, {tot_lat:.2f}s compute (RTF {tot_lat / max(tot_aud, 1e-6):.3f})'
                   + (f', mean WER {np.mean(tot_w):.3f}' if tot_w else ''))
+        proc = getattr(eng, 'proc', None)
+        if proc:  # whisper-server child: peak RSS (CUDA buffers on Jetson are partly outside RSS)
+            hwm = [ln for ln in open(f'/proc/{proc.pid}/status') if ln.startswith(('VmHWM', 'VmRSS'))]
+            print('whisper-server ' + ', '.join(' '.join(ln.split()) for ln in hwm)
+                  + f'; system MemAvailable drop {avail0 - mem_available_mb():.0f} MB')
     finally:
         eng.close()
 

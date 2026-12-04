@@ -7,6 +7,13 @@ Interfaces (see NODE_MAP.md):
   pub  /asr/result       std_msgs/String  JSON {"text", "normalized", "backend", "audio_s", "latency_s"}
   srv  /asr/listen       std_srvs/Trigger record ONE utterance (VAD), transcribe, publish; message = text
   sub  /tts/say, /tts/done                 mic is muted while the robot itself is speaking
+  HTTP (param http_port, default 8765, 0 = off; binds http_host 0.0.0.0) for a mic on another PC:
+    POST /transcribe   body = a WAV file (raw body, or multipart field 'file'); any rate / channels /
+                       16-bit, 24-bit, 32-bit or float (resampled to 16 kHz mono). Query ?publish=0 = only
+                       transcribe. Same pipeline + topics as a local utterance. Returns JSON
+                       {"text", "normalized", "backend", "audio_s", "latency_s", "published", "error"?}
+    GET  /health       {"ok": true, "backend": ...}
+    Client: scripts/pc_mic_client.py (sounddevice + numpy + requests; Windows/macOS/Linux, no ROS).
 
 Backends (param `backend`):
   whisper_server (default) - whisper.cpp `whisper-server` child process, model stays loaded (GPU)
@@ -14,8 +21,10 @@ Backends (param `backend`):
   gemini                   - Gemini Flash audio transcription (online; key from env API_KEY)
 `gemini_fallback:=true` re-tries with Gemini when the local result is empty / has no domain word.
 
-Audio comes from `arecord` (ALSA). `audio_device:=auto` picks the first USB / mic-array capture card
-from `arecord -l` (iFlytek / WonderEcho / any USB mic), else `default` (PulseAudio).
+Local audio comes from `arecord` (ALSA). `audio_device:=auto` picks the first USB / mic-array capture
+card from `arecord -l` (iFlytek / WonderEcho / any USB mic); if there is none the local mic is disabled
+(the robot has no mic: use the HTTP path) and /asr/listen fails with "no local mic". `default` forces
+PulseAudio's default source.
 
 Run (without colcon build):
   PYTHONPATH=~/ros2_ws/src/demo_mission:$PYTHONPATH python3 ~/ros2_ws/src/demo_mission/demo_mission/asr_node.py
@@ -120,19 +129,36 @@ def read_wav(path):
     return np.frombuffer(out, dtype=np.int16)
 
 
+def wav_bytes_to_pcm(data):
+    """WAV file bytes (any rate/channels/format) -> int16 mono 16 kHz numpy. Raises ValueError."""
+    if len(data) < 44 or data[:4] not in (b'RIFF', b'RF64') or data[8:12] != b'WAVE':
+        raise ValueError('not a WAV file')
+    try:
+        with wave.open(io.BytesIO(data), 'rb') as w:
+            if w.getframerate() == SR and w.getnchannels() == 1 and w.getsampwidth() == 2:
+                return np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+    except (wave.Error, EOFError):
+        pass  # e.g. float / extensible format: let sox handle it
+    r = subprocess.run(['sox', '-t', 'wav', '-', '-t', 'raw', '-r', str(SR), '-c', '1', '-b', '16',
+                        '-e', 'signed', '-'], input=data, capture_output=True, timeout=30)
+    if r.returncode != 0:
+        raise ValueError('cannot decode WAV: ' + r.stderr.decode(errors='ignore').strip()[-200:])
+    return np.frombuffer(r.stdout[:len(r.stdout) // 2 * 2], dtype=np.int16)
+
+
 # ----------------------------------------------------------------------------- audio input
-def find_capture_device():
-    """First non-Jetson capture card from `arecord -l` (USB mic / mic array), else 'default'."""
+def find_capture_device(fallback='default'):
+    """First non-Jetson capture card from `arecord -l` (USB mic / mic array), else `fallback`."""
     try:
         out = subprocess.run(['arecord', '-l'], capture_output=True, text=True, timeout=5).stdout
     except Exception:
-        return 'default'
+        return fallback
     for m in re.finditer(r'^card (\d+): (\S+) \[([^\]]*)\], device (\d+):', out, re.M):
         card, cid, name, dev = m.groups()
         if cid in ('APE', 'HDA') or 'tegra' in name.lower():
             continue
         return f'plughw:CARD={cid},DEV={dev}'
-    return 'default'
+    return fallback
 
 
 class Mic:
@@ -383,6 +409,80 @@ def make_transcriber(backend, model='base.en', whisper_dir=WHISPER_DIR, threads=
     raise ValueError(f'unknown backend {backend}')
 
 
+# ----------------------------------------------------------------------------- HTTP (remote mic)
+MAX_UPLOAD = 20 * 1024 * 1024  # bytes (~10 min of 16 kHz mono)
+MIN_AUDIO_S = 0.3
+
+
+def extract_upload(body, content_type):
+    """Raw WAV body, or the first file part of a multipart/form-data body (curl -F file=@a.wav)."""
+    if content_type.startswith('multipart/'):
+        from email.parser import BytesParser
+        from email.policy import HTTP
+        msg = BytesParser(policy=HTTP).parsebytes(
+            b'Content-Type: ' + content_type.encode() + b'\r\n\r\n' + body)
+        for part in msg.iter_parts():
+            data = part.get_payload(decode=True)
+            if data:
+                return data
+        return b''
+    return body
+
+
+def make_http_server(host, port, node):
+    """ThreadingHTTPServer: POST /transcribe (WAV) -> node.process(); GET /health."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import parse_qs, urlparse
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def log_message(self, fmt, *args):  # quiet: the node logs each transcript itself
+            pass
+
+        def reply(self, code, obj):
+            data = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            if urlparse(self.path).path == '/health':
+                self.reply(200, {'ok': True, 'backend': node.backend})
+            else:
+                self.reply(404, {'error': 'use POST /transcribe or GET /health'})
+
+        def do_POST(self):
+            url = urlparse(self.path)
+            if url.path != '/transcribe':
+                return self.reply(404, {'error': 'use POST /transcribe'})
+            n = int(self.headers.get('Content-Length') or 0)
+            if n <= 0:
+                return self.reply(400, {'error': 'empty body: send a WAV file'})
+            if n > MAX_UPLOAD:
+                return self.reply(413, {'error': f'upload > {MAX_UPLOAD} bytes'})
+            body = self.rfile.read(n)
+            try:
+                pcm = wav_bytes_to_pcm(extract_upload(body, self.headers.get('Content-Type', '')))
+            except Exception as e:
+                return self.reply(400, {'error': str(e)})
+            if len(pcm) < MIN_AUDIO_S * SR:
+                return self.reply(422, {'error': f'audio too short ({len(pcm) / SR:.2f}s)', 'text': ''})
+            publish = parse_qs(url.query).get('publish', ['1'])[0] not in ('0', 'false', 'no')
+            info = {}
+            try:
+                node.process(pcm, publish=publish, source=f'http {self.client_address[0]}', info=info)
+            except Exception as e:
+                return self.reply(500, {'error': f'{type(e).__name__}: {e}'})
+            self.reply(200, info)
+
+    srv = ThreadingHTTPServer((host, port), Handler)
+    srv.daemon_threads = True
+    return srv
+
+
 # ----------------------------------------------------------------------------- ROS node
 def main():
     import rclpy
@@ -421,13 +521,24 @@ def main():
                                  end_silence_s=p('vad_end_silence', 0.8).value,
                                  max_utt_s=p('max_utterance', 12.0).value)
 
-            self.device = find_capture_device() if dev == 'auto' else dev
-            self.mic = Mic(self.device, gain)
-            if self.keep_mic_open or self.continuous:
+            http_port = int(p('http_port', 8765).value)             # remote mic (PC client); 0 = off
+            http_host = p('http_host', '0.0.0.0').value
+
+            self.device = find_capture_device(fallback=None) if dev == 'auto' else dev
+            self.mic = Mic(self.device, gain) if self.device else None
+            if self.mic and (self.keep_mic_open or self.continuous):
                 self.mic.start()
-            self.get_logger().info(f'audio device: {self.device}')
-            self.engine = make_transcriber(self.backend, model, whisper_dir, threads, use_gpu, port,
-                                           self.pictures, gemini_model, log=self.get_logger().info)
+            self.get_logger().info(f'local audio device: {self.device or "NONE (no USB mic found)"}')
+            try:
+                self.engine = make_transcriber(self.backend, model, whisper_dir, threads, use_gpu, port,
+                                               self.pictures, gemini_model, log=self.get_logger().info)
+            except Exception as e:
+                if self.backend == 'gemini':
+                    raise
+                self.get_logger().error(f'{self.backend} unavailable ({e}); falling back to gemini')
+                self.backend = 'gemini'
+                self.engine = make_transcriber('gemini', gemini_model=gemini_model, pictures=self.pictures)
+            self.engine_lock = threading.Lock()  # one transcription at a time (local mic + HTTP)
             self.gemini = None
             if self.gemini_fallback and self.backend != 'gemini':
                 try:
@@ -446,8 +557,13 @@ def main():
             self.create_service(Trigger, '/asr/listen', self.listen_srv,
                                 callback_group=MutuallyExclusiveCallbackGroup())
             self.stop = False
-            if self.continuous:
+            if self.continuous and self.mic:
                 threading.Thread(target=self._loop, daemon=True).start()
+            self.httpd = None
+            if http_port:
+                self.httpd = make_http_server(http_host, http_port, self)
+                threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+                self.get_logger().info(f'HTTP: POST http://{http_host}:{http_port}/transcribe (WAV)')
             self.get_logger().info(f'asr_node ready: backend={self.backend} model={model} '
                                    f'continuous={self.continuous}  (call /asr/listen to record one command)')
 
@@ -475,26 +591,32 @@ def main():
                 self.get_logger().error(f'arecord on {self.device} died: {err[-300:]}')
             return pcm
 
-        def process(self, pcm, publish=True):
+        def process(self, pcm, publish=True, source='mic', info=None):
+            """Transcribe + publish. `info` (dict) gets backend/latency/normalized/published."""
+            info = {} if info is None else info
             t0 = time.monotonic()
             backend = self.backend
-            try:
-                raw = clean_transcript(self.engine.transcribe(pcm))
-            except Exception as e:
-                self.get_logger().error(f'{self.backend} failed: {e}')
-                raw = ''
-            if self.gemini and (not raw or is_hallucination(raw) or not has_domain_word(raw, self.pictures)):
+            with self.engine_lock:
                 try:
-                    g = clean_transcript(self.gemini.transcribe(pcm))
-                    if g:
-                        raw, backend = g, 'gemini'
+                    raw = clean_transcript(self.engine.transcribe(pcm))
                 except Exception as e:
-                    self.get_logger().warn(f'gemini fallback failed: {type(e).__name__}')
+                    self.get_logger().error(f'{self.backend} failed: {e}')
+                    raw = ''
+                if self.gemini and (not raw or is_hallucination(raw)
+                                    or not has_domain_word(raw, self.pictures)):
+                    try:
+                        g = clean_transcript(self.gemini.transcribe(pcm))
+                        if g:
+                            raw, backend = g, 'gemini'
+                    except Exception as e:
+                        self.get_logger().warn(f'gemini fallback failed: {type(e).__name__}')
             dt = time.monotonic() - t0
             if is_hallucination(raw):
                 raw = ''
             norm = normalize(raw)
-            self.get_logger().info(f'ASR [{backend} {len(pcm) / SR:.1f}s audio, {dt:.2f}s]: "{raw}"')
+            info.update(text=raw, normalized=norm, backend=backend, audio_s=round(len(pcm) / SR, 2),
+                        latency_s=round(dt, 2), published=False)
+            self.get_logger().info(f'ASR [{source}, {backend} {len(pcm) / SR:.1f}s audio, {dt:.2f}s]: "{raw}"')
             if self.save_dir:
                 os.makedirs(self.save_dir, exist_ok=True)
                 with open(os.path.join(self.save_dir, time.strftime('%H%M%S') + '.wav'), 'wb') as f:
@@ -514,12 +636,17 @@ def main():
                     self.get_logger().info('no domain word -> not published to /mission/command')
                     return raw
                 self.cmd_pub.publish(String(data=cmd))
+                info['published'] = True
                 self.get_logger().info(f'/mission/command <- "{cmd}"')
             return raw
 
         def listen_srv(self, _req, res):
             if not self.lock.acquire(blocking=False):
                 res.success, res.message = False, 'busy (continuous mode or another listen)'
+                return res
+            if not self.mic:
+                self.lock.release()
+                res.success, res.message = False, 'no local mic (use the HTTP client)'
                 return res
             try:
                 self.get_logger().info('listening...')
@@ -549,7 +676,10 @@ def main():
 
         def shutdown(self):
             self.stop = True
-            self.mic.stop()
+            if self.httpd:
+                self.httpd.shutdown()
+            if self.mic:
+                self.mic.stop()
             self.engine.close()
 
     rclpy.init()
