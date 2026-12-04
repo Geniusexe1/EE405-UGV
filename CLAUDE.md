@@ -119,6 +119,7 @@ cd manipulation_experiment && python3 run_iql.py
 Legend: ✅ done · 🟡 partial/untested · ⬜ stub exists · ⏳ not started · ❌ blocked
 
 ## Changelog (newest first)
+- 2026-12-04 A(+Claude): tight gap: global plan went through, MPPI refused (inscribed-band penalty 300/pt). CostCritic critical_cost 300→20; local costmap 2.5 cm; camera pad 0; camera only in local costmap. Next: retest gap.
 - 2026-12-04 A(+Claude): gripper caught walls going sideways through a gap → footprint includes folded-arm notch (x −0.225); AxisAlignCritic forward/backward-only when path ahead is narrow (cost ≥ 60). Next: test gaps + goto loop.
 - 2026-12-04 A(+Claude): startup arm move 3 s (init_pose.yaml servo type). goto now: arm → `nav` before driving, → startup pose at staging, then dock. Next: test goto loop.
 - 2026-12-04 A(+Claude): camera obstacles fixed: view slit −3..+6° (no floor), empty clouds when paused, drop points within 12 cm of map walls (lidar/map = wall truth; removed ghost walls), +80 ms stamp (measured). Global costmap now = static + inflation (40%) + ~3% live. Next: box test, then goto arm poses.

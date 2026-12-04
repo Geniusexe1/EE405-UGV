@@ -83,7 +83,7 @@ controller_server:
         enabled: true
         cost_power: 1
         cost_weight: 3.81
-        critical_cost: 300.0
+        critical_cost: 20.0     # Team5: was 300; footprint collision check (collision_cost 1e6) still blocks real contact. 300 per point in the inscribed band made MPPI refuse 35 cm gaps
         consider_footprint: true
         collision_cost: 1000000.0
         near_goal_distance: 1.0
