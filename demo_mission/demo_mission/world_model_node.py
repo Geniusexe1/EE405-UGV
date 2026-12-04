@@ -126,9 +126,18 @@ class WorldState:
             it, w = self.items[i], self.weights[i]
             placed = d['source'] == 'place'
             if d['x'] is not None:
-                if it['x'] is None or placed:
-                    # our own place_on knows exactly where it put the cube: take it as is
+                jumped = (self.unique_cubes and self.kind(d['label']) == 'cube' and it['x'] is not None
+                          and math.hypot(d['x'] - it['x'], d['y'] - it['y']) >= self.merge_dist['cube'])
+                if it['x'] is None or placed or jumped:
+                    # our own place_on knows exactly where it put the cube: take it as is.
+                    # jumped: the one cube of this colour is seen far from its stored spot -> it moved
+                    # (by hand, knocked over, or the old fix was bad): replace, don't average (real robot
+                    # 2026-12-04: averaging put the grasp 5 cm off)
                     it['x'], it['y'], it['z'] = d['x'], d['y'], d['z']
+                    if jumped:
+                        it['placed'] = False
+                        it.pop('in_hole', None)
+                        w = 0.0
                 else:
                     # a cube we placed keeps its z (stack height): YOLO may only nudge x/y
                     coords = ('x', 'y') if it.get('placed') else ('x', 'y', 'z')

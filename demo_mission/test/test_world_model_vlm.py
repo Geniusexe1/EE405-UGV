@@ -139,3 +139,15 @@ def test_place_into_hole_sets_in_hole():
     w.merge(dict(det('cube_green', 1.01, 1.0), source='place', conf=1.0))
     items = {i['label']: i for i in w.snapshot()['items']}
     assert items['cube_green']['in_hole'] is True
+
+
+def test_moved_cube_replaces_instead_of_averaging():
+    from demo_mission.world_model_node import WorldState
+    ws = WorldState(unique_cubes=True)
+    for _ in range(3):
+        ws.merge({'label': 'cube_green', 'x': 0.0, 'y': 1.30, 'z': 0.18, 'conf': 0.9, 'source': 'yolo'})
+    ws.merge({'label': 'cube_green', 'x': 0.03, 'y': 1.24, 'z': 0.18, 'conf': 0.9, 'source': 'yolo'})  # moved 6.7 cm
+    it = [v for v in ws.items.values() if v['label'] == 'cube_green']
+    assert len(it) == 1 and abs(it[0]['x'] - 0.03) < 1e-9 and abs(it[0]['y'] - 1.24) < 1e-9
+    ws.merge({'label': 'cube_green', 'x': 0.04, 'y': 1.24, 'z': 0.18, 'conf': 0.9, 'source': 'yolo'})  # small: average
+    assert 0.03 < it[0]['x'] < 0.04
