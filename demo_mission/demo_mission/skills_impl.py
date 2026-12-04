@@ -128,6 +128,7 @@ PARAMS = {
     'z_sag_per_m': 0.075,
     'z_sag_r0': 0.20,
     'depth_min_range': 0.25,   # m: depth closer than this is invalid (Dabai); at the 16.5 cm desk the near looks are ~0.17 m  # 0 = pure affine calibration, 1 = pass exactly through every point
+    'cv_yaw': True,            # cube yaw from the top-face colour blob in the close-up image (fallback: YOLO PnP)
     'max_cube_range': 0.50,    # m from the robot centre: scan_zone ignores cubes further away (desk ends ~0.47)
 }
 
@@ -205,6 +206,10 @@ class Manipulation:
                                  qos_profile_sensor_data, callback_group=cb)
         node.create_subscription(CameraInfo, '/depth_cam/depth/camera_info', self._info_cb,
                                  qos_profile_sensor_data, callback_group=cb)
+        # colour image for the cube yaw from the top face (YOLO keypoint PnP yaw is unreliable)
+        self._rgb = None
+        node.create_subscription(Image, '/depth_cam/rgb/image_raw', self._rgb_cb,
+                                 qos_profile_sensor_data, callback_group=cb)
         self.vlm = node.create_client(SetString, '/vlm/detect', callback_group=cb)
         self.wm_remove = node.create_client(SetString, '/world_model/remove', callback_group=cb)
 
@@ -218,6 +223,74 @@ class Manipulation:
     def _depth_cb(self, m):
         if m.encoding in ('16UC1', 'mono16'):
             self._depth = (np.frombuffer(m.data, dtype=np.uint16).reshape(m.height, m.width), _now())
+
+    def _rgb_cb(self, m):
+        self._rgb = (m, _now())          # decoded only when needed
+
+    def _rgb_frame(self):
+        if self._rgb is None or _now() - self._rgb[1] > 1.0:
+            return None
+        try:
+            from cv_bridge import CvBridge
+            if not hasattr(self, '_bridge'):
+                self._bridge = CvBridge()
+            return self._bridge.imgmsg_to_cv2(self._rgb[0], 'bgr8')
+        except Exception as e:
+            self.log.warn(f'rgb decode: {e}')
+            return None
+
+    def _cv_yaw(self, p_base, color, level, frame=None, q=None):
+        """Cube yaw (base frame, rad, in [-45, 45) deg) from the colour blob of its top face in the current
+        close-up image, or (None, why). The blob's rotated rectangle corners are projected onto the cube's
+        top plane, so the camera tilt is accounted for."""
+        import cv2
+        frame = self._rgb_frame() if frame is None else frame
+        q = self.io.joints() if q is None else q
+        if frame is None or q is None or color not in COLORS:
+            return None, 'no image'
+        fz, cs = self.p['floor_z'], self.p['cube_size']
+        top = fz + level * cs
+        C = arm.fk(q, 'cam')
+        pr = arm.project(q, [p_base[0], p_base[1], top])
+        if pr is None:
+            return None, 'behind camera'
+        u, v, d = pr
+        side = arm.CAM_K[0, 0] * cs / d
+        h, w = frame.shape[:2]
+        r = int(1.6 * side)
+        x0, x1, y0, y1 = max(0, int(u) - r), min(w, int(u) + r), max(0, int(v) - r), min(h, int(v) + r)
+        if x1 - x0 < 10 or y1 - y0 < 10:
+            return None, 'off image'
+        hsv = cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+        H, S, V = hsv[..., 0].astype(int), hsv[..., 1], hsv[..., 2]
+        ok = (S >= 90) & (V >= 50)
+        hue = {'red': (H < 10) | (H > 165), 'green': (H > 40) & (H < 90), 'blue': (H > 95) & (H < 135)}[color]
+        mask = (ok & hue).astype(np.uint8) * 255
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        cnts = [c for c in cnts if cv2.contourArea(c) > 0.3 * side * side]
+        if not cnts:
+            return None, 'no colour blob'
+        cu, cv_ = u - x0, v - y0
+        best = min(cnts, key=lambda c: abs(cv2.pointPolygonTest(c, (float(cu), float(cv_)), True)))
+        box = cv2.boxPoints(cv2.minAreaRect(best)) + [x0, y0]
+        Kinv = np.linalg.inv(arm.CAM_K)
+        pts = []
+        for bu, bv in box:
+            hit = arm.ray_floor_hit(C, Kinv @ np.array([bu, bv, 1.0]), top)
+            if hit is None:
+                return None, 'ray miss'
+            pts.append(np.asarray(hit)[:2])
+        e1, e2 = pts[1] - pts[0], pts[2] - pts[1]
+        l1, l2 = np.linalg.norm(e1), np.linalg.norm(e2)
+        if not (0.5 * cs < min(l1, l2) and max(l1, l2) < 2.0 * cs):
+            return None, f'blob {l1 * 1000:.0f}x{l2 * 1000:.0f} mm is not a cube top'
+        # side faces seen at an angle stretch the blob along the view direction: use the shorter edge's
+        # direction unless the blob is square-ish (then both edges agree mod 90)
+        e = e1 if l1 <= l2 else e2
+        yaw = math.atan2(e[1], e[0])
+        yaw = (yaw + math.pi / 4) % (math.pi / 2) - math.pi / 4
+        return yaw, f'{l1 * 1000:.0f}x{l2 * 1000:.0f} mm'
 
     def _info_cb(self, m):
         if self._depth_K is None:
@@ -601,7 +674,17 @@ class Manipulation:
         # prefer coloured detections of the right colour, then the median of the nearest cluster
         cl = self._cluster(cand, 1)
         cl.sort(key=lambda c: (-c['n'], np.linalg.norm(c['p'][:2] - p_base[:2])))
-        return cl[0], f'close-up {cl[0]["n"]} hits'
+        best, extra = cl[0], ''
+        col = color or best.get('color')
+        if self.p['cv_yaw'] and col in COLORS:
+            yaw_cv, why = self._cv_yaw(best['p'], col, level)
+            y_yolo = best.get('yaw')
+            self.log.info(f'[yaw] {col}: image {None if yaw_cv is None else round(math.degrees(yaw_cv))} deg ({why}), '
+                          f'yolo {None if y_yolo is None else round(math.degrees(y_yolo))} deg')
+            if yaw_cv is not None:
+                best = dict(best, yaw=yaw_cv)
+                extra = f', yaw {math.degrees(yaw_cv):.0f} deg from image'
+        return best, f'close-up {best["n"]} hits' + extra
 
     def _plan_vertical(self, p_low, up, yaw=None, q5=None, raw=False):
         """(q_pre, q_low) with the same tilt, tool down; or (None, reason)."""
