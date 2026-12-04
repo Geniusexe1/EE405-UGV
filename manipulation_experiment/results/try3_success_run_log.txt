@@ -1,0 +1,89 @@
+[32m----------------------------------------------
+当前环境是ROS2|The current environment is ROS2
+----------------------------------------------[0m
+|LIDAR|CAMERA|MIC|ASR|: [32m|A1|Dabai|xf|English|[0m
+MACHINE: [32mJetRover_Mecanum[0m
+HOST:    [32m/[0m
+MASTER:  [32m/[0m
+ROS_DOMAIN_ID: [32m0[0m
+VERSION: [32m|V1.1.1|App_ROS2_1.0|2025-06-21|[0m
+/home/ubuntu/.local/lib/python3.10/site-packages/numpy/core/getlimits.py:549: UserWarning: The value of the smallest subnormal for <class 'numpy.float64'> type is zero.
+  setattr(self, word, getattr(machar, word).flat[0])
+/home/ubuntu/.local/lib/python3.10/site-packages/numpy/core/getlimits.py:89: UserWarning: The value of the smallest subnormal for <class 'numpy.float64'> type is zero.
+  return self._float_to_str(self.smallest_subnormal)
+/home/ubuntu/.local/lib/python3.10/site-packages/numpy/core/getlimits.py:549: UserWarning: The value of the smallest subnormal for <class 'numpy.float32'> type is zero.
+  setattr(self, word, getattr(machar, word).flat[0])
+/home/ubuntu/.local/lib/python3.10/site-packages/numpy/core/getlimits.py:89: UserWarning: The value of the smallest subnormal for <class 'numpy.float32'> type is zero.
+  return self._float_to_str(self.smallest_subnormal)
+Camera intrinsic:
+ [[364.90329832   0.         319.55983616]
+ [  0.         365.01278044 180.16544803]
+ [  0.           0.           1.        ]]
+Distortion coeffs: 
+ [ 0.00236793 -0.05815503 -0.00076012 -0.00030809  0.04628578]
+An NVIDIA GPU may be present on this machine, but a CUDA-enabled jaxlib is not installed. Falling back to cpu.
+/home/ubuntu/.local/lib/python3.10/site-packages/numpy/core/getlimits.py:549: UserWarning: The value of the smallest subnormal for <class 'numpy.float32'> type is zero.
+  setattr(self, word, getattr(machar, word).flat[0])
+/home/ubuntu/.local/lib/python3.10/site-packages/numpy/core/getlimits.py:89: UserWarning: The value of the smallest subnormal for <class 'numpy.float32'> type is zero.
+  return self._float_to_str(self.smallest_subnormal)
+/home/ubuntu/ros2_ws/src/manipulation_experiment/run_iql.py:37: FutureWarning: You are using `torch.load` with `weights_only=False` (the current default value), which uses the default pickle module implicitly. It is possible to construct malicious pickle data which will execute arbitrary code during unpickling (See https://github.com/pytorch/pytorch/blob/main/SECURITY.md#untrusted-models for more details). In a future release, the default value for `weights_only` will be flipped to `True`. This limits the functions that could be executed during unpickling. Arbitrary objects will no longer be allowed to be loaded via this mode unless they are explicitly allowlisted by the user via `torch.serialization.add_safe_globals`. We recommend you start setting `weights_only=True` for any use case where you don't have full control of the loaded file. Please open an issue on GitHub for any issues related to this experimental feature.
+  policy.actor.load_state_dict(torch.load(MODEL_PATH))
+ACTION: [-3.4582429e-04 -2.7928501e-05 -3.9805192e-01 -2.6773708e-04
+  2.5396498e-03]
+ACTION: [ 2.0823628e-04 -1.7517433e-04 -3.9818612e-01 -8.1368256e-05
+  5.1565366e-03]
+ACTION: [-1.4372356e-04  7.4185431e-05 -3.9966196e-01 -1.1443393e-04
+  2.5173835e-04]
+ACTION: [ 3.9388982e-04 -2.0794570e-04 -4.0014762e-01 -6.2466133e-05
+ -9.6603640e-04]
+ACTION: [-6.4017612e-04  1.4688447e-04 -3.9996096e-01 -9.4075222e-05
+ -1.5511742e-03]
+ACTION: [-3.4780055e-04  1.5513599e-04 -4.0056896e-01 -1.5277462e-04
+ -1.4935888e-03]
+ACTION: [ 7.5522612e-04 -6.5546844e-04 -3.9205977e-01 -3.5416192e-04
+  8.4451418e-03]
+ACTION: [ 0.00067289 -0.0053226  -0.3986341  -0.00204358  0.05516789]
+ACTION: [ 0.00759268 -0.00093902 -0.27342716 -0.00228225  0.9095241 ]
+ACTION: [-3.8614939e-03 -2.6583299e-04  3.8545719e-01  3.2570914e-03
+  1.0000000e+00]
+ACTION: [-3.9484706e-03 -1.6877428e-04  3.8169366e-01  4.0069004e-03
+  1.0000000e+00]
+ACTION: [-3.7016326e-03 -4.7512722e-04  3.7531167e-01  3.8552238e-03
+  1.0000000e+00]
+ACTION: [-3.5074023e-03 -7.6340494e-04  3.6666539e-01  3.7454709e-03
+  1.0000000e+00]
+ACTION: [-3.9598476e-03 -8.5226796e-04  3.5906416e-01  3.5290604e-03
+  1.0000000e+00]
+ACTION: [-0.00415866 -0.00113328  0.35601255  0.00297193  1.        ]
+ACTION: [-0.00279815 -0.00205686  0.3657667   0.00115434  1.        ]
+ACTION: [-2.5211705e-03 -2.3721599e-03  3.6678168e-01  3.8500453e-04
+  1.0000000e+00]
+ACTION: [-2.5060179e-03 -2.6571353e-03  3.6835507e-01 -5.6185294e-05
+  1.0000000e+00]
+ACTION: [-2.4183048e-03 -2.9831850e-03  3.7233028e-01 -8.0418988e-04
+  1.0000000e+00]
+ACTION: [-0.0023644  -0.00331267  0.3747192  -0.00137383  0.99999994]
+ACTION: [-0.00246251 -0.00340147  0.38072798 -0.00268243  0.99999994]
+ACTION: [-0.0026896  -0.00350207  0.3846793  -0.00346115  0.99999994]
+ACTION: [-0.00281805 -0.00345552  0.39214638 -0.00429083  1.        ]
+ACTION: [-0.00316794 -0.00303242  0.39717856 -0.0043858   1.        ]
+ACTION: [-4.1688737e-03 -9.1573200e-04  4.0542522e-01 -5.2686818e-03
+  1.0000000e+00]
+ACTION: [-5.8936984e-03  8.2275626e-04  4.1526890e-01 -5.7673045e-03
+  1.0000000e+00]
+ACTION: [-0.00931823  0.00216088  0.4235598  -0.00712179  1.        ]
+ACTION: [-0.01030193  0.0027396   0.425689   -0.00778228  1.        ]
+ACTION: [-0.00980001  0.00293469  0.42478934 -0.00760438  1.        ]
+ACTION: [-0.00979793  0.00293485  0.42524093 -0.00766642  1.        ]
+ACTION: [-0.00965771  0.00302676  0.42473444 -0.00749912  1.        ]
+ACTION: [-0.00964048  0.00309111  0.4247184  -0.00754461  1.        ]
+Traceback (most recent call last):
+  File "/home/ubuntu/ros2_ws/src/manipulation_experiment/run_iql.py", line 59, in <module>
+    main()
+  File "/home/ubuntu/ros2_ws/src/manipulation_experiment/run_iql.py", line 54, in main
+    obs, _, _, _, _ = env.step(action)
+  File "/home/ubuntu/ros2_ws/src/manipulation_experiment/jetrover_gym/manipulation_env.py", line 484, in step
+    action_success = self._control(action)
+  File "/home/ubuntu/ros2_ws/src/manipulation_experiment/jetrover_gym/manipulation_env.py", line 438, in _control
+    sleep(self._control_duration + self._sleep_duration)
+KeyboardInterrupt

@@ -1,0 +1,142 @@
+# EE405 Team 5 — Final Demo (shared project memory)
+
+> **Every Claude/human session MUST, before finishing:**
+> 1. update the **Team board** row(s) it touched (status + date),
+> 2. add one line to the **Changelog** (newest first): `YYYY-MM-DD who: what changed / what's next`,
+> 3. update `NODE_MAP.md` if any topic/service/node changed.
+> Then `git pull --rebase && git commit && git push`. Keep this file short; details go in package READMEs.
+
+## Demo
+The robot is placed in an arena with 3 zones. Each zone has one picture (1 of 9 possible) and some items: R/G/B cubes, a hole and a button. Placement is random.
+
+The robot gets a voice command, e.g. *"Stack blue on red, then place green cube next to the horse"*. It then:
+1. **listens** to the command;
+2. **explores** all 3 zones (`goto` + `scan_zone`) and builds a world model;
+3. **plans**: the LLM turns the command plus the world model into skill calls;
+4. **executes** the plan and speaks its progress.
+
+Skill API given to the LLM:
+- `goto(zone)`
+- `scan_zone()`
+- `pick(cube_color)`
+- `place_on(target)`, where target is `cube_<c>`, `hole`, `next_to:<pic>` or `zone_N`
+- `press_button()`
+- `say(text)`
+- `done()`
+
+Interfaces are defined in **[NODE_MAP.md](NODE_MAP.md)**; build against them so we can work in parallel.
+
+## Rules / decisions
+- **Online models: only Gemini Flash** (flash / flash-lite) is allowed.
+  - It is used for picture/hole/button recognition (VLM) and as the fallback planner.
+  - Key: env `API_KEY` (in `~/.zshrc`). **Never commit keys.**
+- **Planner:** local LLM via ollama v0.40.18 (`qwen2.5:3b`, Q4, 1.95 GiB, ~15 tok/s on GPU). Requests MUST send `"options":{"num_gpu":99,"num_ctx":4096,"temperature":0}` + `"format":"json"`: with low RAM ollama otherwise puts half the layers on the CPU (260% CPU, servo services time out). `sudo systemctl stop ollama` frees ~2 GB.
+  - The Jetson has 8 GB shared RAM, so 7B doesn't fit alongside Nav2 + YOLO.
+- **Cubes:** existing YOLO pose model `yolo_detector/checkpoints/best.pt` (classes Blue/Green/Red_Cube).
+- **Exploration is scripted**, not LLM-driven. The LLM only plans after the world model is complete.
+- **Code:** new code goes in `demo_mission/` (C++ Nav2 plugins in `team5_nav_plugins/`). Don't edit vendor (Hiwonder) packages except `navigation/config`, `slam/maps`, and the `# Team5` cmd_vel remap + `wheel_limiter` node in `navigation/launch/include/navigation_base.launch.py`.
+
+## Hardware gotchas (JetRover, Orin Nano 8 GB)
+- `ROS_DOMAIN_ID=11` (set in `~/.zshrc`).
+- **Servo torque is inverted:** `/ros_robot_controller/bus_servo/set_state` `enable_torque` **1 = release, 0 = lock**.
+- **Arm:** servos 1–5, **gripper = servo 10**.
+  - Gripper pulses: open 120, close 550.
+  - Read value < 531 means a cube is held (~514 with a cube, ~548 when closed on nothing).
+- **The depth camera (Orbbec Dabai, `/depth_cam/*`) IS the arm camera**, on link4.
+  - Its TF follows the arm: `joint_state_publisher` reads `/controller_manager/joint_states`.
+  - Launching it twice → `uvc_open res-6` (device busy).
+  - `slam.launch.py` and `navigation.launch.py` already start it through `slam/launch/include/robot.launch.py`, which also starts the controller, the lidar and `init_pose`.
+- **Odometry is open-loop**: `odom_publisher_node` integrates *commanded* cmd_vel (no encoders). Speed/accel limits above what the motors can do → odom drifts. Measured: linear ceiling 0.54 m/s per wheel (x and y equal; diagonal only ~0.38), accel ~1.2 m/s², turn ~1.1 rad/s.
+- **`/cmd_vel` is capped at 0.2 m/s / 0.5 rad/s by the driver** (it's the app topic). Nav2 now goes through `wheel_limiter` → `/controller/cmd_vel` (uncapped). IMU is mounted upside down (TF handles it; raw gyro z is negated).
+- **Camera TF pitch may be ~7.7° off** (VLM agent: floor fits z = 0.134·x in base_footprint, 3.6 mm residual → 6 cm z error at 0.35 m). May have been measured while the wrist was hand-posed (TF follows COMMANDED joints). Re-check with the arm commanded to a known pose before fixing URDF/offsets.
+- **Lidar:** mounted 180° (front = scan angle π), range_min 0.15 m → **blind within ~7.5 cm of the front of the body** (~2.5 cm at the sides). Close-range checks need the depth camera. `/scan`. The base is omni (AMCL `OmniMotionModel`, MPPI controller).
+- **After building a NEW package, open a new terminal** (or `source ~/ros2_ws/install/setup.zsh`). Otherwise navigation can't find `team5_nav_plugins` and MPPI segfaults in `on_configure` (`onPluginDeletion`, "Magick: abort" is just GraphicsMagick's signal handler).
+- Don't `pkill -f <pattern>` broadly (it has killed shells before); kill by PID.
+- Disk: cleaned on 2026-12-01 to 9.3 GB free; check `df -h` before installing models.
+  - Removed: Open3D source/build, OpenCV build dir, ccache, pip cache, torch wheel.
+  - About 230 MB of root-owned files in `~/third_party_ros2/Open3D` needs `sudo rm`.
+  - The Open3D `LD_PRELOAD` in `~/ros2_ws/.robotrc` is commented out (backup: `.robotrc.bak`). Its stderr warning made every `xacro` launch fail.
+
+## How to run (each line in its own terminal; `source ~/ros2_ws/install/setup.zsh`)
+**Mapping (once per arena):**
+```
+ros2 launch slam slam.launch.py                      # drive around with the app/joystick
+ros2 run nav2_map_server map_saver_cli -f ~/ros2_ws/src/slam/maps/arena --ros-args -p map_subscribe_transient_local:=true
+```
+**Record zone poses (once per arena):**
+```
+ros2 launch navigation navigation.launch.py map:=arena    # give a 2D Pose Estimate in RViz
+ros2 launch navigation rviz_navigation.launch.py          # NOT slam's rviz: its /map is Volatile, so the map_server map never shows
+ros2 run demo_mission zone_recorder                       # drive to each zone's viewing pose, type 1/2/3/h, HOLD STILL ~1 s (saves reference scan for mm docking)
+```
+**Demo stack:**
+```
+ros2 launch navigation navigation.launch.py map:=arena   # also starts controller, lidar, DEPTH CAMERA, init arm pose
+ros2 launch yolo_detector pose_estimation.launch.py      # do NOT also launch peripherals depth_camera (device busy)
+~/ros2_ws/src/demo_mission/scripts/start_ollama.sh --warm   # planner LLM (systemd `ollama`, :11434); model loads on demand, unloads after 2 min idle
+ros2 launch demo_mission mission.launch.py
+ros2 service call /skill/goto interfaces/srv/SetString "{data: zone_1}"         # test a skill
+ros2 topic pub --once /mission/command std_msgs/String "{data: 'stack blue on red'}"
+```
+**Old RL grasp (single taped spot):**
+```
+ros2 launch ros_robot_controller ros_robot_controller.launch.py
+cd manipulation_experiment && python3 run_iql.py
+```
+
+## Repo layout (git repo = `~/ros2_ws/src`, whitelist `.gitignore`)
+| Path | What |
+|---|---|
+| `demo_mission/` | **final demo package**: skill_server, mission_manager, world_model_node, vlm_detector, llm_planner, tts_node, zone_recorder; `config/arena_zones.yaml` |
+| `team5_nav_plugins/` | C++ MPPI critic `AxisAlignCritic` (line up nearest robot axis with path; built with `XTENSOR_USE_XSIMD` to match Humble MPPI) |
+| `yolo_detector/` | YOLOv8-pose cube detector → `/yolo_detector/cube_pose` (bare Pose, camera frame, first detection only, no colour) |
+| `manipulation_experiment/` | own IK/FK (`manipulation/kinematics.py`), ArUco+IK grasper (`manipulation/grasping.py`), IQL RL (`run_iql.py`); not a colcon pkg, run scripts directly |
+| `LLM_Planning/` | Gemini planner lab: reusable `parse_action_list` / `validate_plan` / retry loop |
+| `navigation/config/` | tuned Nav2 params (vendor package, our edits) |
+| `slam/maps/` | saved maps (`arena.*` for the demo) |
+
+## Team board
+| Area | Owner | Status | Next step | Updated |
+|---|---|---|---|---|
+| Repo, CLAUDE.md, NODE_MAP, demo_mission skeleton | Member A | ✅ done | keep up to date | 2026-12-01 |
+| Arena map (`slam/maps/arena`) | Member A | ✅ done (2.5×3.9 m) | remap if arena changes | 2026-12-01 |
+| Zone waypoints (`zone_recorder` → `arena_zones.yaml`) | Member A | ✅ recorded (home, zone_1..3) | re-record if arena changes | 2026-12-02 |
+| `goto(zone)` skill (Nav2 NavigateToPose) | Member A | ✅ done: Nav2 → staging → AMCL dock (4 cm standoff) → scan-match fine dock (~5 mm) | re-record zones if arena changes | 2026-12-02 |
+| Footprint + MPPI forward bias | Member A | ✅ done | footprint 33×25 cm rectangle (both costmaps); inflation local 0.28/8, global 0.32/10 (zones reached by docking); Speed: vx/vy 0.5, wz 1.0, accel 1.2 (measured); Nav2 → `wheel_limiter` → `/controller/cmd_vel`. AxisAlignCritic replaces PathAngleCritic. Goal: 3 cm, 0.08 m/s inside 10 cm. | 2026-12-02 |
+| Camera + lidar costmap (arm "nav pose", depth cloud in voxel_layer) | Member A | 🟡 `depth_obstacles.py` written (untested: CPU overload); arm nav pose = camera facing BACKWARD (upside down), set by hand, NOT saved yet | read+save pose (`scripts/record_arm_pose.py nav --save-only`), command it via /servo_controller so TF matches, then voxel layers in both costmaps | 2026-12-02 |
+| `vlm_detector` (Gemini Flash → box → depth → map) | Member B (+agent) | 🟡 done; `gemini-3.5-flash-lite` 12/12 labels on synthetic scenes, ~2.3 s; NOT tested on real arena pictures; hit 429 quota once | test at real look poses, tune prompt/min_conf | 2026-12-02 |
+| `world_model_node` | Member B (+agent) | ✅ merge by label+distance, picture votes, `/world_model/remove` (zone_N / cube_c / id:N), tests pass | — | 2026-12-02 |
+| YOLO: publish colour + all cubes with header | Member B (+agent) | 🟡 `/yolo_detector/cubes` (JSON, camera frame, HSV colour override) in source; install NOT rebuilt; no real cubes tested | `colcon build --packages-select yolo_detector`, test blue cube | 2026-12-02 |
+| Skills `scan_zone` / `pick` / `place_on` / `press_button` | Member B (+agent) | 🟡 `skills_impl.py` + `arm.py` written, dry-run passes (17 calls), NOT on hardware, NOT wired into skill_server | wire into skill_server, hardware test plan (one skill at a time) | 2026-12-02 |
+| `llm_planner` (ollama qwen2.5:3b, Gemini Flash fallback) | Member C (+agent) | 🟡 done; repair + validator (simulates plan); Gemini plans correct in 0.7–2.6 s; ollama unmeasured (machine overloaded) | add `num_gpu:99`, keep_alive 2m, no warmup at start; measure ollama on quiet machine, else `backends:=[gemini,ollama]` | 2026-12-02 |
+| ASR (whisper.cpp base.en local) | Member C (+agent) | 🟡 `asr_node.py` done (`/asr/listen` Trigger, VAD, TTS mute); Gemini path 8/8 exact on synthetic wavs (~2.5 s); whisper.cpp v1.9.6 CUDA build HALF-DONE; **NO MIC CONNECTED** | plug in mic (`arecord -l`); resume build `cd ~/third_party_ros2/whisper.cpp && cmake --build build -j4` (~30+ min, don't run with ollama loaded) | 2026-12-02 |
+| `tts_node` (piper) | Member C | ⬜ stub (prints) | install piper | 2026-12-01 |
+| `mission_manager` state machine | Member C (+agent) | 🟡 done, e2e on mock (domain 42) passes incl. retries/cancel/infeasible | tts queueing; `/skill/stop` so cancel/timeouts stop the robot | 2026-12-02 |
+
+Legend: ✅ done · 🟡 partial/untested · ⬜ stub exists · ⏳ not started · ❌ blocked
+
+## Changelog (newest first)
+- 2026-12-02 A(+Claude): END OF DAY handoff. 5 sub-agents ran (ollama/qwen, skills, ASR, mission+planner, VLM+world model); skills agent finished, others asked to wrap up and report. Open items for tomorrow:
+  1. Arm "nav" pose: camera faces BACKWARD (upside down), set by hand; pose NOT saved (servo reads timed out under load ~30). Re-pose, `python3 demo_mission/scripts/record_arm_pose.py nav --save-only`, then command it via `/servo_controller` (TF follows COMMANDED joints only).
+  2. goto: nav pose while driving, arm default at zones. Default = vendor startup pose 500/765/15/220 (init_pose.yaml 500/750/0/375 is the "horizontal" preset). Confirm.
+  3. `depth_obstacles.py` → voxel layers (lidar + camera mark/clear) in BOTH costmaps; sensor_frame `depth_cam_color_optical_frame` (640x360 16UC1, fx 362).
+  4. Wire `skills_impl.Manipulation` into skill_server; colcon build demo_mission (setup.py has new entry points: depth_obstacles, asr_node?).
+  5. ollama: installed (systemd, GPU OK with num_gpu 99). CPU spill was RAM pressure. Clean benchmark on idle system: `python3 demo_mission/scripts/ollama_bench.py -n 2 --num-gpu 99`. qwen 3B copies signatures into `skill` and botches stacking logic → planner must sanitize + validate + Gemini fallback. Disk free 5.3 GB.
+  6. Planner/mission: test with `demo_mission/scripts/mock_skills.py` on ROS_DOMAIN_ID=42 (refuses 11). NODE_MAP additions pending: `/mission/state`, `/mission/cancel`, planner `robot_zone`/error fields, `/yolo_detector/cubes`, `/world_model/remove`, `/skill/stop`.
+  7. Verify camera TF pitch (see gotchas), rebuild yolo_detector, real-arena VLM test. Use ROS_DOMAIN_ID 87+ for tests (42 used by mock).
+  8. Nothing committed yet: set repo-local git identity, first commit.
+- 2026-12-02 A(+Claude): goto confirmed working on robot (no more bumping). Next for A: commit repo; camera+lidar costmap.
+- 2026-12-02 A(+Claude): zones re-recorded with ref scans; fine dock works but bumped items at the end. Coarse (AMCL) dock now stops `coarse_standoff` 4 cm short; fine-dock pulses ≤ min(error, 2 cm) at 0.04 m/s (stall boost ≤2× keeps distance). Next: test.
+- 2026-12-02 A(+Claude): zones ended 1 mm–4 cm off = AMCL error (at record + at replay). Added scan-matching fine dock: zone_recorder saves `config/zone_scans/<zone>.npy`, skill_server ICPs live scan vs ref and nudges to <5 mm / 0.6°. Next: re-record all zones, test.
+- 2026-12-02 A(+Claude): dock stopped ~3 cm early (tolerance 3 cm, approaching from behind) → dock tolerance 1 cm, min creep 0.05 m/s. Found lidar blind < 7.5 cm in front. Next: test; if still short, measure low-speed tracking or dock with depth camera.
+- 2026-12-02 A(+Claude): zone poses are 0–4 cm from zone items, so Nav2 never reached them. `goto` is now two-stage (staging pose from static map, ≥10 cm body clearance → straight-line dock in skill_server with footprint+1 cm lidar check; undock first on next goto). Inflation +5 cm (local 0.28, global 0.32). Next: test.
+- 2026-12-02 A(+Claude): nav crash on launch = stale terminal env without `team5_nav_plugins` (core dump: plugin never loaded). AxisAlignCritic verified loading in a container. Fix: new terminal.
+- 2026-12-02 A(+Claude): new pkg `team5_nav_plugins` (MPPI `AxisAlignCritic`, replaces PathAngleCritic). Goal checker xy 0.03 (stateful), progress checker 5 cm/10 s. `wheel_limiter` caps 0.08 m/s within 10 cm of `/plan` end with a 1 m/s² braking curve. Next: restart nav, test goto loop.
+- 2026-12-02 A(+Claude): found Nav2 output went to `/cmd_vel` (driver caps 0.2 m/s) → rerouted velocity_smoother → new `demo_mission/wheel_limiter` (scales to wheel limit 0.52 m/s, wz 1.0) → `/controller/cmd_vel`. wz_max 1.0 (measured). Next: re-test goto loop, compare times.
+- 2026-12-02 A(+Claude): measured base: 0.54 m/s ceiling, ~1.2 m/s² → MPPI vx/vy_max 0.5, a 1.2; velocity_smoother same (backups `*.bak_pre_speed`). Fixed speed_test yaw (IMU upside down). Next: yaw test → wz limit, re-test goto.
+- 2026-12-01 A(+Claude): inflation +2 cm (local 0.23, global 0.27). Added `demo_mission/scripts/speed_test.py` (lidar/IMU measure of real max vx/vy/wz) before raising Nav2 speed limits. Next: run it, set limits.
+- 2026-12-01 A(+Claude): footprint = measured 33×25 cm rectangle in both costmaps; inflation back to old (local 0.21 so it covers the footprint); PreferForwardCritic off, PathAngleCritic max angle 45°, vy_std 0.3. Next: re-test goto loop.
+- 2026-12-01 A(+Claude): zones recorded (home, zone_1..3). Nav tuning: global radius 0.1→0.16, inflation wider/softer (local 0.35/5, global 0.40/4); MPPI adds PathAngleCritic (forward_preference) + PreferForwardCritic, vy_std 0.2. Backups `*.bak_pre_walls`, `*.bak_pre_fwd`. Next: re-test goto loop.
+- 2026-12-01 A(+Claude): saved arena map; loads in navigation. Use `rviz_navigation.launch.py` (slam rviz won't show a static map). Next: record zones.
+- 2026-12-01 A(+Claude): fixed `slam.launch.py` failing at xacro (stale Open3D `LD_PRELOAD` in `~/ros2_ws/.robotrc`). Next: map the arena.
+- 2026-12-01 A(+Claude): created the git repo, CLAUDE.md, NODE_MAP.md and the `demo_mission` package. `zone_recorder` and `skill_server` (`goto`) are implemented; the other nodes are stubs with fixed interfaces. Built and smoke-tested (services up, stub chain mission_manager → tts works). Disk cleaned (9.3 GB free). Repo staged, **not yet committed** (the global git identity is the vendor's; set a repo-local `git config user.name/email` first). Next: map the arena, record zones.

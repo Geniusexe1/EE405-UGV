@@ -1,0 +1,7 @@
+<class_libraries>
+  <library path="team5_mppi_critics">
+    <class type="mppi::critics::AxisAlignCritic" base_class_type="mppi::critics::CriticFunction">
+      <description>Penalize the angle between the path direction and the nearest robot axis (+x, -x, +y, -y). Mecanum: axis-aligned motion is ~1.4x faster than diagonal.</description>
+    </class>
+  </library>
+</class_libraries>

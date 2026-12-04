@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""World model (owner: Member B).
+
+Merges detections into one JSON world model and republishes it (latched) on every change.
+
+Interfaces (frozen, see NODE_MAP.md):
+  sub  /world_model/detections  std_msgs/String  JSON list:
+         [{"label": "cube_red"|"cube_green"|"cube_blue"|"hole"|"button"|"pic_<name>",
+           "zone": "zone_1", "x": .., "y": .., "z": .. (map frame, m; may be null), "conf": 0..1,
+           "source": "vlm"|"yolo"|...}]
+  pub  /world_model/items       std_msgs/String  JSON {"items": [...same fields + "id", "n"...],
+                                                       "zones": {"zone_1": {"picture": "horse"}}}
+  srv  /world_model/reset       std_srvs/Trigger   forget everything
+Additions (proposed, not yet in NODE_MAP):
+  srv  /world_model/remove      interfaces/srv/SetString  data =
+         "zone_2"            -> drop all items of zone_2 (call at the start of a re-scan of that zone;
+                                the zone's picture name is kept until a new picture is seen there)
+         "cube_red"          -> drop all items with that label (e.g. after pick(red))
+         "zone_2:cube_red"   -> drop that label in that zone only
+         "id:7"              -> drop item 7
+       message = number of removed items.
+
+Merge rules (deterministic, see merge()):
+  * same label and |xyz - item| < merge_dist(label) -> same object: position = confidence-weighted average
+    (weight of the stored item capped at max_weight so a moved object converges in a few observations),
+    conf = max, n += 1, zone/source/stamp = latest.  merge_dist: cubes 0.05 m, hole/button 0.15 m,
+    pictures 0.30 m (VLM boxes + depth are noisier than YOLO PnP).
+  * pictures: one per zone; any pic_* in the same zone within the picture radius (or without xyz) is the
+    same picture, its name is the one with the highest summed confidence (votes) -> label pic_<name>.
+  * detection without xyz: merges with an item of the same label in the same zone, else added as-is.
+  * otherwise a new item with a new id.
+"""
+import json
+import math
+import time
+
+import rclpy
+from rclpy.node import Node
+from std_msgs.msg import String
+from std_srvs.srv import Trigger
+
+from demo_mission.common import LATCHED, dumps
+
+
+def _dist(a, b):
+    if a.get('x') is None or b.get('x') is None:
+        return None
+    return math.sqrt((a['x'] - b['x']) ** 2 + (a['y'] - b['y']) ** 2 + ((a.get('z') or 0) - (b.get('z') or 0)) ** 2)
+
+
+class WorldState:
+    """Pure-python world model (no ROS), used by the node and the unit test."""
+
+    def __init__(self, merge_dist=None, max_weight=3.0):
+        self.merge_dist = {'cube': 0.05, 'hole': 0.15, 'button': 0.15, 'pic': 0.30}
+        self.merge_dist.update(merge_dist or {})
+        self.max_weight = max_weight
+        self.reset()
+
+    def reset(self):
+        self.items = {}       # id -> item dict
+        self.weights = {}     # id -> accumulated weight
+        self.votes = {}       # id -> {picture name: summed conf}
+        self.zone_pics = {}   # zone -> name (kept across "remove zone", cleared by reset)
+        self.next_id = 1
+
+    @staticmethod
+    def kind(label):
+        return 'pic' if label.startswith('pic_') else ('cube' if label.startswith('cube_') else label)
+
+    def _match(self, d):
+        k = self.kind(d['label'])
+        best, best_dist = None, None
+        for i, it in sorted(self.items.items()):
+            same = (self.kind(it['label']) == 'pic') if k == 'pic' else (it['label'] == d['label'])
+            if not same:
+                continue
+            dist = _dist(it, d)
+            if k == 'pic' and it.get('zone') == d.get('zone') and d.get('zone'):
+                # one picture per zone: same zone -> same picture unless clearly far apart
+                if dist is None or dist < self.merge_dist['pic']:
+                    dist = dist if dist is not None else 0.0
+                else:
+                    continue
+            elif dist is None:
+                if it.get('zone') != d.get('zone'):
+                    continue
+                dist = 0.0
+            elif dist >= self.merge_dist.get(k, 0.05):
+                continue
+            if best is None or dist < best_dist:
+                best, best_dist = i, dist
+        return best
+
+    def merge(self, d):
+        """Merge one detection; returns the item id."""
+        d = dict(d)
+        if not isinstance(d.get('label'), str) or not d['label']:
+            raise ValueError('detection without label')
+        for c in ('x', 'y', 'z'):
+            if d.get(c) is not None:
+                d[c] = float(d[c])
+        if d.get('x') is None or d.get('y') is None:
+            d['x'] = d['y'] = d['z'] = None
+        d['conf'] = float(d.get('conf', 0.5))
+        d.setdefault('zone', '')
+        d.setdefault('source', '')
+        w_new = max(d['conf'], 0.05)
+        i = self._match(d)
+        if i is None:
+            i = self.next_id
+            self.next_id += 1
+            it = {k: d.get(k) for k in ('label', 'zone', 'x', 'y', 'z', 'conf', 'source')}
+            it.update(id=i, n=1, stamp=round(time.time(), 2))
+            self.items[i], self.weights[i] = it, w_new
+            if self.kind(d['label']) == 'pic':
+                self.votes[i] = {d['label'][4:]: d['conf']}
+        else:
+            it, w = self.items[i], self.weights[i]
+            if d['x'] is not None:
+                if it['x'] is None:
+                    it['x'], it['y'], it['z'] = d['x'], d['y'], d['z']
+                else:
+                    for c in ('x', 'y', 'z'):
+                        if d[c] is not None and it[c] is not None:
+                            it[c] = (w * it[c] + w_new * d[c]) / (w + w_new)
+                        elif d[c] is not None:
+                            it[c] = d[c]
+            self.weights[i] = min(w + w_new, self.max_weight)
+            it['conf'] = max(it['conf'], d['conf'])
+            it['n'] += 1
+            it['stamp'] = round(time.time(), 2)
+            if d['zone']:
+                it['zone'] = d['zone']
+            it['source'] = d['source'] or it['source']
+            if self.kind(d['label']) == 'pic':
+                v = self.votes.setdefault(i, {})
+                v[d['label'][4:]] = v.get(d['label'][4:], 0.0) + d['conf']
+                it['label'] = 'pic_' + max(sorted(v), key=v.get)   # sorted -> deterministic ties
+        it = self.items[i]
+        if self.kind(it['label']) == 'pic' and it.get('zone'):
+            self.zone_pics[it['zone']] = it['label'][4:]
+        return i
+
+    def remove(self, spec):
+        spec = spec.strip()
+        if spec.startswith('id:'):
+            ids = [int(spec[3:])] if int(spec[3:]) in self.items else []
+        elif ':' in spec:
+            zone, label = spec.split(':', 1)
+            ids = [i for i, it in self.items.items() if it['zone'] == zone and it['label'] == label]
+        elif spec.startswith('zone_') or spec == 'home':
+            ids = [i for i, it in self.items.items() if it['zone'] == spec]
+        else:
+            ids = [i for i, it in self.items.items() if it['label'] == spec]
+        for i in ids:
+            self.items.pop(i)
+            self.weights.pop(i, None)
+            self.votes.pop(i, None)
+        return len(ids)
+
+    def snapshot(self):
+        items = []
+        for i in sorted(self.items):
+            it = dict(self.items[i])
+            for c in ('x', 'y', 'z'):
+                if it[c] is not None:
+                    it[c] = round(it[c], 4)
+            it['conf'] = round(it['conf'], 3)
+            items.append(it)
+        zones = {z: {'picture': p} for z, p in sorted(self.zone_pics.items())}
+        return {'items': items, 'zones': zones}
+
+
+class WorldModel(Node):
+    def __init__(self):
+        super().__init__('world_model_node')
+        self.declare_parameter('merge_dist_cube', 0.05)
+        self.declare_parameter('merge_dist_hole_button', 0.15)
+        self.declare_parameter('merge_dist_picture', 0.30)
+        g = lambda n: self.get_parameter(n).value  # noqa: E731
+        hb = g('merge_dist_hole_button')
+        self.state = WorldState({'cube': g('merge_dist_cube'), 'hole': hb, 'button': hb,
+                                 'pic': g('merge_dist_picture')})
+        self.pub = self.create_publisher(String, '/world_model/items', LATCHED)
+        self.create_subscription(String, '/world_model/detections', self.det_cb, 10)
+        self.create_service(Trigger, '/world_model/reset', self.reset_cb)
+        try:
+            from interfaces.srv import SetString
+            self.create_service(SetString, '/world_model/remove', self.remove_cb)
+        except ImportError:
+            self.get_logger().warn('interfaces.srv.SetString missing -> no /world_model/remove')
+        self.publish()
+        self.get_logger().info('world_model_node ready')
+
+    def det_cb(self, msg):
+        try:
+            dets = json.loads(msg.data)
+        except ValueError as e:
+            self.get_logger().error(f'bad detections JSON: {e}')
+            return
+        if isinstance(dets, dict):
+            dets = [dets]
+        n = 0
+        for d in dets if isinstance(dets, list) else []:
+            try:
+                self.state.merge(d)
+                n += 1
+            except (ValueError, TypeError, KeyError) as e:
+                self.get_logger().warn(f'skipping detection {d}: {e}')
+        if n:
+            self.publish()
+
+    def reset_cb(self, req, res):
+        self.state.reset()
+        self.publish()
+        res.success, res.message = True, 'world model cleared'
+        return res
+
+    def remove_cb(self, req, res):
+        try:
+            k = self.state.remove(req.data)
+        except ValueError as e:
+            res.success, res.message = False, str(e)
+            return res
+        self.publish()
+        res.success, res.message = True, str(k)
+        self.get_logger().info(f'remove {req.data!r}: {k} item(s)')
+        return res
+
+    def publish(self):
+        self.pub.publish(String(data=dumps(self.state.snapshot())))
+
+
+def main():
+    rclpy.init()
+    rclpy.spin(WorldModel())
+
+
+if __name__ == '__main__':
+    main()

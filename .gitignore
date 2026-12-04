@@ -1,0 +1,41 @@
+# Whitelist: ignore everything (vendor Hiwonder packages) except our own work.
+/*
+!/.gitignore
+!/CLAUDE.md
+!/NODE_MAP.md
+!/demo_mission/
+!/team5_nav_plugins/
+!/yolo_detector/
+!/manipulation_experiment/
+!/LLM_Planning/
+!/navigation/
+/navigation/*
+!/navigation/config/
+!/navigation/launch/
+/navigation/launch/*
+!/navigation/launch/include/
+/navigation/launch/include/*
+!/navigation/launch/include/navigation_base.launch.py
+!/slam/
+/slam/*
+!/slam/maps/
+
+# Never commit
+__pycache__/
+*.pyc
+build/
+install/
+log/
+*.bak
+*.bak[0-9]*
+*.zip
+*.pdf
+.env
+*secret*
+yolov8s.pt
+.DS_Store
+*.ipynb_checkpoints
+# keep only the final IQL actor
+manipulation_experiment/iql/results/models_backup*/
+manipulation_experiment/iql/results/models/*_s[0-9]*.pth
+*.pth.bak*

@@ -1,0 +1,162 @@
+[32m----------------------------------------------
+当前环境是ROS2|The current environment is ROS2
+----------------------------------------------[0m
+|LIDAR|CAMERA|MIC|ASR|: [32m|A1|Dabai|xf|English|[0m
+MACHINE: [32mJetRover_Mecanum[0m
+HOST:    [32m/[0m
+MASTER:  [32m/[0m
+ROS_DOMAIN_ID: [32m0[0m
+VERSION: [32m|V1.1.1|App_ROS2_1.0|2025-06-21|[0m
+/home/ubuntu/.local/lib/python3.10/site-packages/numpy/core/getlimits.py:549: UserWarning: The value of the smallest subnormal for <class 'numpy.float64'> type is zero.
+  setattr(self, word, getattr(machar, word).flat[0])
+/home/ubuntu/.local/lib/python3.10/site-packages/numpy/core/getlimits.py:89: UserWarning: The value of the smallest subnormal for <class 'numpy.float64'> type is zero.
+  return self._float_to_str(self.smallest_subnormal)
+/home/ubuntu/.local/lib/python3.10/site-packages/numpy/core/getlimits.py:549: UserWarning: The value of the smallest subnormal for <class 'numpy.float32'> type is zero.
+  setattr(self, word, getattr(machar, word).flat[0])
+/home/ubuntu/.local/lib/python3.10/site-packages/numpy/core/getlimits.py:89: UserWarning: The value of the smallest subnormal for <class 'numpy.float32'> type is zero.
+  return self._float_to_str(self.smallest_subnormal)
+Camera intrinsic:
+ [[364.90329832   0.         319.55983616]
+ [  0.         365.01278044 180.16544803]
+ [  0.           0.           1.        ]]
+Distortion coeffs: 
+ [ 0.00236793 -0.05815503 -0.00076012 -0.00030809  0.04628578]
+An NVIDIA GPU may be present on this machine, but a CUDA-enabled jaxlib is not installed. Falling back to cpu.
+/home/ubuntu/.local/lib/python3.10/site-packages/numpy/core/getlimits.py:549: UserWarning: The value of the smallest subnormal for <class 'numpy.float32'> type is zero.
+  setattr(self, word, getattr(machar, word).flat[0])
+/home/ubuntu/.local/lib/python3.10/site-packages/numpy/core/getlimits.py:89: UserWarning: The value of the smallest subnormal for <class 'numpy.float32'> type is zero.
+  return self._float_to_str(self.smallest_subnormal)
+/home/ubuntu/ros2_ws/src/manipulation_experiment/run_iql.py:37: FutureWarning: You are using `torch.load` with `weights_only=False` (the current default value), which uses the default pickle module implicitly. It is possible to construct malicious pickle data which will execute arbitrary code during unpickling (See https://github.com/pytorch/pytorch/blob/main/SECURITY.md#untrusted-models for more details). In a future release, the default value for `weights_only` will be flipped to `True`. This limits the functions that could be executed during unpickling. Arbitrary objects will no longer be allowed to be loaded via this mode unless they are explicitly allowlisted by the user via `torch.serialization.add_safe_globals`. We recommend you start setting `weights_only=True` for any use case where you don't have full control of the loaded file. Please open an issue on GitHub for any issues related to this experimental feature.
+  policy.actor.load_state_dict(torch.load(MODEL_PATH))
+ACTION: [ 1.0145974e-03  3.0796975e-05 -3.9484152e-01  9.4998925e-04
+  1.2947288e-02]
+ACTION: [-5.4178009e-04  1.4527887e-04 -4.0089014e-01 -4.3733462e-04
+ -2.0209244e-03]
+ACTION: [-3.4474954e-04  6.4749271e-05 -4.0117416e-01 -3.3480348e-04
+ -1.9642853e-03]
+ACTION: [-8.855015e-05 -4.100911e-04 -3.998360e-01  8.900417e-05  6.698052e-04]
+ACTION: [ 2.2817403e-06  8.4258616e-05 -4.0241861e-01 -1.0790350e-04
+ -4.1495492e-03]
+ACTION: [ 1.0640919e-04  2.8297305e-05 -4.0518993e-01 -6.5304805e-05
+ -8.1301052e-03]
+ACTION: [-1.8402189e-04 -2.6461855e-04 -4.0180930e-01  1.0289764e-04
+ -2.0719680e-03]
+ACTION: [-3.1030551e-04 -7.0830050e-04 -4.0574619e-01 -6.6832174e-05
+ -1.2007942e-02]
+ACTION: [-1.1898577e-05 -5.6730950e-04 -4.0250948e-01  4.2736481e-04
+ -2.4056332e-03]
+ACTION: [ 3.0740164e-04 -2.1686296e-03 -3.9045474e-01  1.9472361e-03
+  1.5610244e-02]
+ACTION: [-2.1192059e-04  2.3320238e-03 -3.3371520e-01  5.6561162e-03
+  1.3819456e-01]
+ACTION: [-2.0423504e-03 -1.5342559e-03  3.1427249e-02  2.2886274e-04
+  9.9999994e-01]
+ACTION: [-0.00685655  0.0011378   0.40220633 -0.00734098  1.        ]
+ACTION: [-1.8594787e-04  1.9183382e-04  4.0222514e-01 -7.2050875e-04
+  1.0000000e+00]
+ACTION: [-8.5230917e-05  5.2269548e-05  4.0196073e-01 -5.9314858e-04
+  1.0000000e+00]
+[Control failed] Too different pulses! _delta_pulse_max = 60
+[Control failed] delta_joint_pulses: [ 0 74 79 63  0]
+ACTION: [-5.5871526e-04  1.9788370e-04  4.0198576e-01 -7.6593860e-04
+  1.0000000e+00]
+[Control failed] Too different pulses! _delta_pulse_max = 60
+[Control failed] delta_joint_pulses: [ 0 75 80 63  0]
+ACTION: [-5.1312498e-03 -7.4181322e-04  4.0475789e-01 -2.7222142e-03
+  9.9999893e-01]
+[Control failed] Too different pulses! _delta_pulse_max = 60
+[Control failed] delta_joint_pulses: [ 0 74 79 63  0]
+ACTION: [-5.1312498e-03 -7.4181322e-04  4.0475789e-01 -2.7222142e-03
+  9.9999893e-01]
+ACTION: [-5.1628822e-03 -7.3896337e-04  4.0468615e-01 -2.7929961e-03
+  9.9999893e-01]
+ACTION: [-4.2923833e-03 -9.2440442e-04  4.0213344e-01 -2.4878802e-03
+  9.9999875e-01]
+ACTION: [-1.2576256e-03 -6.6914770e-04  4.0137228e-01 -1.4334219e-04
+  9.9999458e-01]
+ACTION: [-1.7929822e-05 -5.2827591e-04  4.0129483e-01 -1.6816380e-04
+  9.9998468e-01]
+ACTION: [-3.2069162e-04  6.1795115e-05  3.9821705e-01 -3.3258321e-04
+  9.9997318e-01]
+ACTION: [-2.6540458e-04  2.3377314e-04  3.9351749e-01 -9.1694761e-05
+  9.9996412e-01]
+ACTION: [-1.0047440e-03  2.6698783e-04  3.8906658e-01 -2.3408281e-04
+  9.9994797e-01]
+ACTION: [2.7321652e-04 1.0119006e-04 4.0061879e-01 4.0410410e-04 9.9999988e-01]
+ACTION: [1.3449416e-04 5.8981398e-04 3.9997879e-01 5.8444910e-04 9.9999988e-01]
+ACTION: [-3.9706004e-04  8.9683733e-04  3.9841130e-01  2.2219820e-04
+  9.9999988e-01]
+ACTION: [-1.2126559e-03  4.3258068e-04  3.9553219e-01  6.3526910e-05
+  9.9999988e-01]
+ACTION: [-2.7341105e-03 -6.0426065e-04  3.9327571e-01 -4.4470324e-04
+  9.9999994e-01]
+ACTION: [-0.00501283 -0.00238267  0.39098692 -0.00153507  1.        ]
+ACTION: [-0.00729265 -0.00364532  0.38826832 -0.00203166  1.        ]
+ACTION: [-0.00835754 -0.00436161  0.385819   -0.0020693   1.        ]
+ACTION: [-0.00887467 -0.00454019  0.38494372 -0.00194951  1.        ]
+ACTION: [-0.00884632 -0.00456254  0.38502827 -0.00190769  1.        ]
+ACTION: [-0.00875864 -0.00454336  0.38527375 -0.00184883  1.        ]
+ACTION: [-0.0087489  -0.00452701  0.38525355 -0.00179179  1.        ]
+ACTION: [-0.00873213 -0.00452681  0.38518122 -0.00173975  1.        ]
+ACTION: [-0.00840554 -0.00435629  0.3855446  -0.00166348  1.        ]
+ACTION: [-0.008381   -0.00434257  0.3855644  -0.00162173  1.        ]
+ACTION: [-0.00820883 -0.00425798  0.38572454 -0.00158042  1.        ]
+ACTION: [-0.00839283 -0.00431137  0.38569394 -0.00159053  1.        ]
+ACTION: [-0.00827411 -0.00428779  0.38563564 -0.00157312  1.        ]
+ACTION: [-0.0081976  -0.00432003  0.38540897 -0.00154833  1.        ]
+ACTION: [-0.00850607 -0.00446406  0.38496205 -0.00161555  1.        ]
+ACTION: [-0.00842799 -0.00442803  0.38509634 -0.00159067  1.        ]
+ACTION: [-0.00834982 -0.00439194  0.38523057 -0.00156566  1.        ]
+ACTION: [-0.00827167 -0.00435849  0.38538173 -0.00153417  1.        ]
+ACTION: [-0.00842655 -0.00442834  0.38514286 -0.00157474  1.        ]
+ACTION: [-0.00834865 -0.00439301  0.38527524 -0.00155019  1.        ]
+ACTION: [-0.00834865 -0.00439301  0.38527524 -0.00155019  1.        ]
+ACTION: [-0.00820242 -0.00445988  0.38465613 -0.00158414  1.        ]
+ACTION: [-0.00832343 -0.00449727  0.38470766 -0.00157536  1.        ]
+ACTION: [-0.00811508 -0.00441246  0.38472992 -0.00158614  1.        ]
+ACTION: [-0.00815557 -0.00442175  0.3849323  -0.00155288  1.        ]
+ACTION: [-0.00824499 -0.00445909  0.38481325 -0.00156235  1.        ]
+ACTION: [-0.00815557 -0.00442175  0.3849323  -0.00155288  1.        ]
+ACTION: [-0.00805456 -0.0043768   0.38502273 -0.001564    1.        ]
+ACTION: [-0.00810826 -0.00442108  0.38477236 -0.00157977  1.        ]
+ACTION: [-0.00815557 -0.00442175  0.3849323  -0.00155288  1.        ]
+ACTION: [-0.00805456 -0.0043768   0.38502273 -0.001564    1.        ]
+ACTION: [-0.00825073 -0.00447149  0.38486412 -0.00154287  1.        ]
+ACTION: [-0.00776627 -0.00432405  0.38444975 -0.00168618  1.        ]
+ACTION: [-0.00785996 -0.00438386  0.38443005 -0.00166444  1.        ]
+ACTION: [-0.00775997 -0.00433252  0.38449407 -0.00167949  1.        ]
+ACTION: [-0.007908   -0.00437774  0.38456222 -0.00164169  1.        ]
+ACTION: [-0.00785531 -0.00438651  0.38444903 -0.00166155  1.        ]
+ACTION: [-0.0077551  -0.00433496  0.3845127  -0.0016766   1.        ]
+ACTION: [-0.00754785 -0.00424687  0.3847115  -0.00169596  1.        ]
+ACTION: [-0.00755484 -0.00423632  0.38466457 -0.0017024   1.        ]
+ACTION: [-0.00775997 -0.00433252  0.38449407 -0.00167949  1.        ]
+ACTION: [-0.00735002 -0.00414333  0.3848756  -0.00171665  1.        ]
+ACTION: [-0.00755171 -0.00425112  0.38471985 -0.00169489  1.        ]
+ACTION: [-0.00730537 -0.00413745  0.38471085 -0.00174251  1.        ]
+ACTION: [-0.00749365 -0.00420106  0.3849585  -0.0016804   1.        ]
+ACTION: [-0.00744739 -0.00420253  0.38482124 -0.00170252  1.        ]
+ACTION: [-0.00734716 -0.00415846  0.3849316  -0.00170902  1.        ]
+ACTION: [-0.00707206 -0.00407664  0.38433084 -0.00182603  1.        ]
+ACTION: [-0.00707206 -0.00407664  0.38433084 -0.00182603  1.        ]
+ACTION: [-0.00717524 -0.00413304  0.3842578  -0.00181458  1.        ]
+ACTION: [-0.00707206 -0.00407664  0.38433084 -0.00182603  1.        ]
+ACTION: [-0.00726258 -0.00420695  0.38427728 -0.00179013  1.        ]
+ACTION: [-0.00716351 -0.00415505  0.38435924 -0.00180047  1.        ]
+ACTION: [-0.0071586  -0.00415834  0.3843802  -0.0017975   1.        ]
+ACTION: [-0.00705945 -0.00410636  0.38446206 -0.00180788  1.        ]
+ACTION: [-0.00705945 -0.00410636  0.38446206 -0.00180788  1.        ]
+ACTION: [-0.00695999 -0.00406278  0.384575   -0.00181398  1.        ]
+ACTION: [-0.00695999 -0.00406278  0.384575   -0.00181398  1.        ]
+ACTION: [-0.00695999 -0.00406278  0.384575   -0.00181398  1.        ]
+ACTION: [-0.00687147 -0.00400461  0.38460046 -0.00181262  1.        ]
+ACTION: [-0.00696564 -0.00392278  0.38548753 -0.00187285  1.        ]
+ACTION: [-0.00766439 -0.00449435  0.38427916 -0.0016992   1.        ]
+ACTION: [-0.00702985 -0.00419578  0.38409603 -0.0018462   1.        ]
+ACTION: [-0.00702985 -0.00419578  0.38409603 -0.0018462   1.        ]
+ACTION: [-0.00712906 -0.00424787  0.3840144  -0.00183581  1.        ]
+ACTION: [-0.00713062 -0.0041106   0.38492006 -0.00189797  1.        ]
+ACTION: [-0.00683772 -0.00410185  0.38413075 -0.00184706  0.99999994]
+ACTION: [-0.00693094 -0.00414502  0.38417223 -0.00185534  0.99999994]
+ACTION: [-0.00693163 -0.00415319  0.3842121  -0.0018519   0.99999994]
+ACTION: [-0.00703185 -0.00421477  0.38416475 -0.00183683  1.        ]
