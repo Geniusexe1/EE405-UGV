@@ -779,6 +779,7 @@ class Manipulation:
         fz, cs = self.p['floor_z'], self.p['cube_size']
         clearance = self.p['place_clearance']
         info = ''
+        place_yaw = None       # cube targets: the target's measured yaw (held cube gets turned to it)
         if target.startswith('cube_'):
             col = target[5:]
             if col not in COLORS:
@@ -796,6 +797,11 @@ class Manipulation:
             c, info = self._closeup(pb, col, level)
             if c is not None:
                 pb = c['p']
+                # turn the held cube to the target's rotation (pick gripped it square to its faces,
+                # so held-cube yaw == gripper yaw mod 90 deg). Real robot: q5=0 left it twisted on top.
+                place_yaw = c.get('yaw')
+                if place_yaw is not None:
+                    info += f'; aligned to {target} yaw {math.degrees(place_yaw):.0f} deg'
             elif self.p['require_closeup']:
                 self.arm_default()
                 return False, f'{target} not confirmed: {info}'
@@ -839,7 +845,8 @@ class Manipulation:
             return False, f'unknown target {target!r} (cube_<c>|hole|next_to:<picture>|zone_N)'
 
         p_rel = spot + [0, 0, clearance + self.p['grasp_height']]
-        plan, pmsg = self._plan_vertical(p_rel, self.p['approach'], q5=0.0)
+        plan, pmsg = self._plan_vertical(p_rel, self.p['approach'], yaw=place_yaw,
+                                         q5=None if place_yaw is not None else 0.0)
         if plan is None:
             self.arm_default()
             return False, f'place_on {target}: {pmsg}'
