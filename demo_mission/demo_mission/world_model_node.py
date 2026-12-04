@@ -117,15 +117,22 @@ class WorldState:
                 self.votes[i] = {d['label'][4:]: d['conf']}
         else:
             it, w = self.items[i], self.weights[i]
+            placed = d['source'] == 'place'
             if d['x'] is not None:
-                if it['x'] is None:
+                if it['x'] is None or placed:
+                    # our own place_on knows exactly where it put the cube: take it as is
                     it['x'], it['y'], it['z'] = d['x'], d['y'], d['z']
                 else:
-                    for c in ('x', 'y', 'z'):
+                    # a cube we placed keeps its z (stack height): YOLO may only nudge x/y
+                    coords = ('x', 'y') if it.get('placed') else ('x', 'y', 'z')
+                    for c in coords:
                         if d[c] is not None and it[c] is not None:
                             it[c] = (w * it[c] + w_new * d[c]) / (w + w_new)
                         elif d[c] is not None:
                             it[c] = d[c]
+            if placed:
+                it['placed'] = True
+                w = self.max_weight
             self.weights[i] = min(w + w_new, self.max_weight)
             it['conf'] = max(it['conf'], d['conf'])
             it['n'] += 1
@@ -138,8 +145,18 @@ class WorldState:
                 v[d['label'][4:]] = v.get(d['label'][4:], 0.0) + d['conf']
                 it['label'] = 'pic_' + max(sorted(v), key=v.get)   # sorted -> deterministic ties
         it = self.items[i]
+        if d['source'] == 'place':
+            it['placed'] = True
         if self.kind(it['label']) == 'pic' and it.get('zone'):
             self.zone_pics[it['zone']] = it['label'][4:]
+        # explicit "in the hole" flag (planner treats such cubes as gone)
+        if it['label'].startswith('cube_'):
+            if 'in_hole' in d:
+                it['in_hole'] = bool(d['in_hole'])
+            elif d['source'] == 'place' and it['x'] is not None:
+                it['in_hole'] = any(h['label'] == 'hole' and h['x'] is not None and
+                                    math.hypot(h['x'] - it['x'], h['y'] - it['y']) < 0.06
+                                    for h in self.items.values())
         return i
 
     def remove(self, spec):

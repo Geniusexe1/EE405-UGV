@@ -71,3 +71,24 @@ These interfaces are **frozen**. If you change one, update this file and tell th
 | servo controller | `/servo_controller` (`servo_controller_msgs/ServosPosition`), `/controller_manager/joint_states`, `/ros_robot_controller/bus_servo/{get_state,set_state}` |
 | vendor IK | `/kinematics/set_pose_target` (`kinematics_msgs/SetRobotPose`) |
 | own IK/FK | `manipulation_experiment/manipulation/kinematics.py` (python, no ROS) |
+
+## Additions 2026-12-04 (planner / mission / world model)
+**mission_manager**
+- `/mission/command` (String): start a mission with this command (as before).
+- `/mission/start` (std_srvs/Trigger): with `use_asr:=true` says "I am listening", calls `/asr/listen`, runs the heard command (reply = text); otherwise runs param `default_command`.
+- `/mission/cancel` (std_srvs/Trigger): cancels; calls `<skill_prefix>/stop` and waits up to `stop_grace_s`.
+- `/mission/state` (String JSON, latched): `{state: IDLE|LISTENING|EXPLORING|PLANNING|EXECUTING|DONE|FAILED|CANCELLED, command, step, n_steps, current, plan, detail, robot_zone, t}`.
+- Speech: one `/tts/say` at a time, waits for `/tts/done` (std_msgs/Bool) up to the estimated duration + 4 s.
+- Params: `skill_prefix` (/skill), `use_asr`, `asr_timeout`, `asr_attempts`, `default_command`, `tts_timeout_s`, `stop_grace_s`, `dry_run`, `skip_explore`, `return_home`, per-skill `timeout_<skill>`.
+
+**`/skill/stop`** (std_srvs/Trigger, skill_server): cancel Nav2 goal, stop docking loops and manipulation, zero `/controller/cmd_vel`.
+
+**`/llm_planner/plan`**
+- request may add `"robot_zone"`.
+- reply adds `backend`, `attempts`, `notes`, `latency_s`; on failure `success=false` + `{"plan":[],"say":..., "error":"infeasible"|...}`.
+- params: `backends` (default `[gemini, ollama]`), `gemini_fallback_models`, `warmup` (false).
+- stacks: first colour named = bottom ("stack all cubes red then blue then green"); "X on Y on Z" = Z bottom.
+
+**World model items** (`/world_model/items`) extra fields: `id`, `n`, `stamp`, `placed` (true once our own `place_on` put it there: its z is then kept, YOLO only nudges x/y), `in_hole` (cube placed within 6 cm of the hole, or flagged by the skill). Detections may also carry `box_2d`, `cam`, `depth_src` (VLM); `x/y/z` may be `null`. `/world_model/remove` (SetString): `zone_N` | `cube_red` | `zone_N:cube_red` | `id:N`.
+
+**YOLO**: `/yolo_detector/cubes` (String JSON list `[{color, conf, x, y, z, u, v, yolo_color, frame, stamp}]`, camera optical frame, all cubes, `[]` when none). `/yolo_detector/cube_pose` unchanged.
