@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""Arm calibration at the zone desk (robot docked, skill_server running, YOLO running, no mission).
+"""3-level arm calibration at the zone desk (robot docked, skill_server + YOLO running, no mission).
 
-For each grid point the arm hovers its CLOSED gripper where it thinks (x, y) is, 6 mm above a cube's top.
-You slide a cube so it is centred under the fingertips and press Enter; the arm lifts and the close-up
-camera measures where the cube really is. At the end the points are saved to config/arm_calib.yaml and
-skill_server uses them for every pick / place / press (restart not needed).
+For each level L (1, 2, 3 cubes high) and each point:
+  1. the gripper, open just wider than a cube, hovers ~10 mm above where it would GRAB the top cube of
+     an L-cube stack;
+  2. put your L-cube stack in so the top cube sits centred between the fingers; jog the arm
+     (u/d = 2 mm, U/D = 5 mm, each + Enter) until it is at the height you'd want it to close at
+     (fingertips ~1 cm above the bottom of the top cube); o/c opens/closes the gripper a bit;
+  3. Enter on an empty line: hands off, the gripper opens, the arm lifts and the close-up camera
+     measures where the stack is.
+At the end the points go to config/arm_calib.yaml and skill_server uses them at once for every
+pick / place / press (3D: forward, sideways AND height, incl. the sag when the arm is stretched out).
 
-    python3 ~/ros2_ws/src/demo_mission/scripts/arm_calib.py            # default 3x3 grid
-    python3 arm_calib.py --xs 0.20 0.27 0.34 --ys -0.10 0 0.10
-Keys at each point: Enter = measure, s = skip point, q = stop (saves if >= 3 points).
+    python3 ~/ros2_ws/src/demo_mission/scripts/arm_calib.py                # levels 1 2 3, 5 points each
+    python3 arm_calib.py --levels 2 3                                       # only some levels
+Keys: u d U D = jog, o c = gripper wider / narrower, Enter = measure, s = skip point, r = re-hover, q = finish (saves if >= 4 points).
 """
 import argparse
 import sys
@@ -16,47 +22,67 @@ import sys
 import rclpy
 from interfaces.srv import SetString
 
+POINTS = [(0.22, 0.08), (0.22, -0.08), (0.26, 0.0), (0.30, 0.08), (0.30, -0.08)]
+JOG = {'u': 2, 'd': -2, 'U': 5, 'D': -5}
+GRIP = {'o': -20, 'c': 20}
+
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--xs', type=float, nargs='+', default=[0.20, 0.27, 0.34], help='m forward of robot centre')
-    ap.add_argument('--ys', type=float, nargs='+', default=[0.10, 0.0, -0.10], help='m left of robot centre')
+    ap.add_argument('--levels', type=int, nargs='+', default=[1, 2, 3])
     a = ap.parse_args()
     rclpy.init()
     node = rclpy.create_node('arm_calib_cli')
     cli = node.create_client(SetString, '/skill/arm_calib')
     if not cli.wait_for_service(timeout_sec=5.0):
-        sys.exit('/skill/arm_calib not available: start skill_server (new build)')
+        sys.exit('/skill/arm_calib not available: restart skill_server (new build)')
 
     def call(s, timeout=60.0):
         fut = cli.call_async(SetString.Request(data=s))
         rclpy.spin_until_future_complete(node, fut, timeout_sec=timeout)
         r = fut.result()
         if r is None:
+            print('  FAIL timeout')
             return False, 'timeout'
-        print(('  OK  ' if r.success else '  FAIL ') + r.message)
+        print(('  OK   ' if r.success else '  FAIL ') + r.message)
         return r.success, r.message
 
     call('clear')
-    pts = [(x, y) for x in a.xs for y in a.ys]
-    n = 0
-    for i, (x, y) in enumerate(pts, 1):
-        print(f'\n[{i}/{len(pts)}] hover at {x * 100:.0f} cm forward, {y * 100:+.0f} cm left')
-        ok, _ = call(f'hover {x} {y}')
-        if not ok:
-            continue
-        k = input('  slide a cube centred under the fingers (don\'t touch the arm), Enter = measure, s = skip, q = stop: ').strip().lower()
-        if k == 'q':
+    n, stop = 0, False
+    for lv in a.levels:
+        if stop:
             break
-        if k == 's':
-            continue
-        print('  hands off: arm moves')
-        ok, _ = call('measure')
-        n += ok
-    if n >= 3:
+        input(f'\n=== LEVEL {lv}: build a stack of {lv} cube(s), keep it nearby, Enter to start ===')
+        for i, (x, y) in enumerate(POINTS, 1):
+            print(f'\n[level {lv}, point {i}/{len(POINTS)}] {x * 100:.0f} cm forward, {y * 100:+.0f} cm left')
+            ok, _ = call(f'hover {x} {y} {lv}')
+            if not ok:
+                continue
+            while True:
+                k = input('  u/d = 2 mm, U/D = 5 mm, o/c = gripper | Enter = measure (top cube centred between '
+                          'the fingers, at grab height) | s = skip, r = re-hover, q = finish: ').strip()
+                if k in JOG:
+                    call(f'jog {JOG[k]}')
+                elif k in GRIP:
+                    call(f'grip {GRIP[k]}')
+                elif k == 'r':
+                    call(f'hover {x} {y} {lv}')
+                elif k in ('s', 'q', ''):
+                    break
+                else:
+                    print('  ?')
+            if k == 'q':
+                stop = True
+                break
+            if k == 's':
+                continue
+            print('  hands off: arm moves')
+            ok, _ = call('measure')
+            n += ok
+    if n >= 4:
         call('save')
     else:
-        print(f'only {n} points measured: nothing saved')
+        print(f'only {n} points measured: nothing saved (old calibration kept)')
     fut = node.create_client(SetString, '/skill/arm_default').call_async(SetString.Request(data=''))
     rclpy.spin_until_future_complete(node, fut, timeout_sec=20.0)
     node.destroy_node()

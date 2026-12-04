@@ -113,6 +113,7 @@ PARAMS = {
     'reach_dr': -0.020,
     'arm_calib_file': '~/ros2_ws/src/demo_mission/config/arm_calib.yaml',  # '' = none; replaces reach_dr when loaded
     'calib_residual_weight': 0.5,
+    'calib_grip_pulse': 430,   # arm_calib: gripper open just wider than a cube (held cube reads ~510)
     # arm sags when stretched: fingertips end lower the further out (real robot 2026-12-05, 16.5 cm desk:
     # 0 mm at 0.20 m, ~5 mm at 0.27 m, ~10 mm at 0.34 m) -> command this much higher per m beyond r0
     'z_sag_per_m': 0.075,
@@ -580,9 +581,7 @@ class Manipulation:
         if raw:
             pass
         elif self.calib:
-            r_w = math.hypot(p_low[0], p_low[1])
-            p_low[:2] = self._calib_cmd(p_low[:2])
-            p_low[2] += self.p['z_sag_per_m'] * max(0.0, r_w - self.p['z_sag_r0'])
+            p_low = self._calib_apply(p_low)
         else:
             r = math.hypot(p_low[0], p_low[1])
             if r > 0.05 and self.p['reach_dr']:
@@ -626,10 +625,13 @@ class Manipulation:
         return self._locked(self._scan_zone, arg, zone)
 
     # ======================= arm calibration =======================
-    # Commanded fingertip xy != real xy by up to ~2 cm and the error depends on where on the desk.
-    # /skill/arm_calib: hover the closed gripper at a commanded point, the user slides a cube centred
-    # under it, the close-up camera (same look as pick) measures where the cube = the fingertips really
-    # are. The fitted map (affine + inverse-distance residuals) turns a wanted xy into a commanded xy.
+    # Commanded fingertip position != real position by 2-4 cm and it depends on where (and how high).
+    # /skill/arm_calib (scripts/arm_calib.py): hover the closed gripper over a point at stack level L,
+    # the user jogs it until the fingertips just touch the top of an L-cube stack and slides the stack
+    # centred under it; the close-up camera (same look as pick) measures the real xy, the real z is the
+    # stack top. Points: [cmd_x, cmd_y, cmd_z, real_x, real_y, real_z] (base frame). Map = 3D affine
+    # (real -> cmd) + damped inverse-distance residuals. Old 2D files ([cmd_x, cmd_y, real_x, real_y])
+    # still load (xy only, z from z_sag_per_m).
     def _load_calib(self):
         path = os.path.expanduser(str(self.p.get('arm_calib_file') or ''))
         self.calib = None
@@ -637,14 +639,40 @@ class Manipulation:
             try:
                 with open(path) as f:
                     c = yaml.safe_load(f) or {}
-                if len(c.get('points') or []) >= 1:
+                pts = c.get('points') or []
+                if pts:
+                    c['dim'] = 3 if len(pts[0]) == 6 else 2
                     self.calib = c
-                    self.log.info(f'arm calibration: {len(c["points"])} points from {path} (reach_dr ignored)')
+                    self.log.info(f'arm calibration: {len(pts)} {c["dim"]}D points from {path} (reach_dr ignored)')
             except Exception as e:
                 self.log.error(f'arm calibration {path}: {e}')
 
+    def _calib_apply(self, p):
+        """Wanted (real) fingertip xyz -> xyz to command."""
+        p = np.asarray(p, float).copy()
+        if self.calib.get('dim', 2) == 2:
+            r_w = math.hypot(p[0], p[1])
+            p[:2] = self._calib_cmd(p[:2])
+            p[2] += self.p['z_sag_per_m'] * max(0.0, r_w - self.p['z_sag_r0'])
+            return p
+        P = np.asarray(self.calib['points'], float)
+        C, A = P[:, :3], P[:, 3:6]
+        zs = np.unique(np.round(A[:, 2], 3))
+        cols = [0, 1, 2] if len(zs) >= 2 else [0, 1]     # one level only: z not observable -> keep offset
+        X = np.hstack([A[:, cols], np.ones((len(A), 1))])
+        M, *_ = np.linalg.lstsq(X, C, rcond=None)
+        base = np.append(p[cols], 1.0) @ M
+        if len(zs) < 2:
+            base[2] = p[2] + float(np.mean(C[:, 2] - A[:, 2]))
+        res = (C - X @ M) * float(self.p['calib_residual_weight'])
+        d = np.linalg.norm((A - p) * [1, 1, 2], axis=1)   # residuals are local: same level counts more
+        if d.min() < 1e-6:
+            return base + res[d.argmin()]
+        w = 1.0 / d ** 2
+        return base + (w[:, None] * res).sum(0) / w.sum()
+
     def _calib_cmd(self, xy):
-        """Wanted (real) fingertip xy -> xy to command."""
+        """2D files: wanted (real) fingertip xy -> xy to command."""
         P = np.asarray(self.calib['points'], float)
         C, A = P[:, :2], P[:, 2:4]
         xy = np.asarray(xy, float)
@@ -656,8 +684,6 @@ class Manipulation:
         else:
             base = xy + (C - A).mean(0)
             res = (C - A) - (C - A).mean(0)
-        # residuals of single points are mostly hand-centring + camera noise (~8 mm rms on the robot):
-        # follow them only partly, the affine part carries the real error
         res = res * float(self.p['calib_residual_weight'])
         d = np.linalg.norm(A - xy, axis=1)
         if d.min() < 1e-6:
@@ -668,52 +694,94 @@ class Manipulation:
     def arm_calib(self, arg='', zone=None):
         return self._locked(self._arm_calib, arg, zone)
 
+    def _calib_goto(self, x, y, z, level, first):
+        p = np.array([x, y, z])
+        plan, msg = self._plan_vertical(p, 0.05, q5=0.0, raw=True)
+        if plan is None:
+            return False, msg
+        if first:
+            self._gripper(self._calib_grip)
+            self._move(plan[0], 1.2)
+        self._move(plan[1], 1.2 if first else 0.6, check_path=False)
+        self._calib_hover = {'x': x, 'y': y, 'z': z, 'q_pre': plan[0], 'level': level}
+        return True, msg
+
     def _arm_calib(self, arg, zone):
         a = arg.split()
         cmd = a[0] if a else 'status'
         fz, cs = self.p['floor_z'], self.p['cube_size']
-        if cmd == 'hover':
+        # reference height = the grasp pose of the TOP cube of an L stack: fingertips grasp_height above
+        # its bottom face. The gripper is open just wider than a cube; the user puts the stack in it.
+        if cmd == 'hover':                 # hover x y [level]: start 10 mm above the grasp height
             x, y = float(a[1]), float(a[2])
-            p_hov = np.array([x, y, fz + cs + 0.006])        # fingertips 6 mm above a cube's top
-            plan, msg = self._plan_vertical(p_hov, 0.05, q5=0.0, raw=True)
-            if plan is None:
-                return False, f'hover ({x:.3f}, {y:.3f}): {msg}'
-            self._gripper(arm.GRIPPER_CLOSE)
-            self._move(plan[0], 1.2)
-            self._move(plan[1], 1.2, check_path=False)
-            self._calib_hover = (x, y, plan[0])
-            return True, f'hovering at commanded ({x:.3f}, {y:.3f}): slide a cube centred under the fingers, then measure'
-        if cmd == 'measure':
-            if self._calib_hover is None:
+            lv = int(a[3]) if len(a) > 3 else 1
+            if not hasattr(self, '_calib_grip'):
+                self._calib_grip = int(self.p['calib_grip_pulse'])
+            z = fz + (lv - 1) * cs + self.p['grasp_height'] + 0.010
+            ok, msg = self._calib_goto(x, y, z, lv, first=True)
+            if not ok:
+                return False, f'hover ({x:.3f}, {y:.3f}) level {lv}: {msg}'
+            return True, (f'hovering at commanded ({x:.3f}, {y:.3f}), ~10 mm above the grasp height of a '
+                          f'{lv}-cube stack, gripper {self._calib_grip}: put the stack in, jog to grasp height')
+        if cmd == 'jog':                   # jog dz_mm
+            h = self._calib_hover
+            if h is None:
                 return False, 'hover first'
-            x, y, q_pre = self._calib_hover
-            self._move(q_pre, 1.0, check_path=False)
-            q = arm.closeup_pose(np.array([x, y, fz]))
+            z = h['z'] + float(a[1]) / 1000.0
+            top = fz + (h['level'] - 1) * cs + self.p['grasp_height']   # the grasp height
+            if not (top - 0.03 <= z <= top + 0.05):
+                return False, f'jog limit (fingertips would be {(z - top) * 1000:+.0f} mm from the grasp height command)'
+            ok, msg = self._calib_goto(h['x'], h['y'], z, h['level'], first=False)
+            if not ok:
+                return False, f'jog: {msg}'
+            return True, f'commanded fingertips {(z - top) * 1000:+.0f} mm vs grasp height'
+        if cmd == 'grip':                  # grip +N / -N pulses (bigger = more closed)
+            self._calib_grip = int(np.clip(getattr(self, '_calib_grip', self.p['calib_grip_pulse']) + int(a[1]),
+                                           arm.GRIPPER_OPEN, arm.GRIPPER_CLOSE - 30))
+            self._gripper(self._calib_grip, 0.4)
+            return True, f'gripper {self._calib_grip}'
+        if cmd == 'measure':
+            h = self._calib_hover
+            if h is None:
+                return False, 'hover first'
+            x, y, lv = h['x'], h['y'], h['level']
+            self._gripper(arm.GRIPPER_OPEN, 0.6)    # let go of the cube before lifting
+            pre, _ = arm.ik_down(np.array([x, y, h['z'] + 0.05]), q5=0.0)
+            self._move(pre if pre is not None else h['q_pre'], 1.0, check_path=False)
+            top = fz + (lv - 1) * cs + self.p['grasp_height']   # real fingertip z = grasp height
+            q = arm.closeup_pose(np.array([x, y, fz + (lv - 1) * cs]))
             if q is None:
                 return False, 'no close-up pose'
             self._move(q, 1.0)
-            dets = [d for d in self.collect_cubes() if np.linalg.norm(d['p'][:2] - [x, y]) < 0.06]
+            hints = [(c, np.array([x, y]), lv) for c in COLORS] if lv > 1 else []
+            dets = [d for d in self.collect_cubes(hints=hints) if np.linalg.norm(d['p'][:2] - [x, y]) < 0.07]
             if not dets:
-                return False, 'no cube seen within 6 cm of the hover point'
+                return False, 'no cube seen within 7 cm of the hover point'
+            # the top cube: highest detections first (hint-matched), then the biggest cluster
             cl = self._cluster(dets, 1)
-            cl.sort(key=lambda c: -c['n'])
+            cl.sort(key=lambda c: (-round(c['p'][2], 2), -c['n']))
             act = cl[0]['p'][:2]
-            self._calib_new.append([round(x, 4), round(y, 4), round(float(act[0]), 4), round(float(act[1]), 4)])
+            pt = [round(x, 4), round(y, 4), round(h['z'], 4), round(float(act[0]), 4), round(float(act[1]), 4),
+                  round(top, 4)]
+            self._calib_new.append(pt)
             self._calib_hover = None
-            e = act - [x, y]
-            return True, (f'point {len(self._calib_new)}: commanded ({x:.3f}, {y:.3f}) -> real ({act[0]:.3f}, {act[1]:.3f}): '
-                          f'error forward {e[0] * 1000:+.0f} mm, left {e[1] * 1000:+.0f} mm ({cl[0]["n"]} hits)')
+            e = np.array(pt[3:6]) - pt[0:3]
+            return True, (f'point {len(self._calib_new)} (level {lv}): commanded ({x:.3f}, {y:.3f}, {h["z"]:.3f}) -> '
+                          f'real ({act[0]:.3f}, {act[1]:.3f}, {top:.3f} grasp z): error forward {e[0] * 1000:+.0f}, '
+                          f'left {e[1] * 1000:+.0f}, up {e[2] * 1000:+.0f} mm ({cl[0]["n"]} hits)')
         if cmd == 'save':
-            if len(self._calib_new) < 3:
-                return False, f'only {len(self._calib_new)} points; need >= 3'
+            if len(self._calib_new) < 4:
+                return False, f'only {len(self._calib_new)} points; need >= 4'
             path = os.path.expanduser(str(self.p['arm_calib_file']))
             with open(path, 'w') as f:
                 yaml.safe_dump({'table_height': self.table_height, 'stamp': time.strftime('%Y-%m-%d %H:%M'),
                                 'points': self._calib_new,
-                                'note': 'cmd_x, cmd_y, real_x, real_y (base_footprint, m); /skill/arm_calib'}, f)
+                                'note': 'cmd_x, cmd_y, cmd_z, real_x, real_y, real_z (base_footprint, m); '
+                                        'real z = grasp height of the top cube (bottom + grasp_height)'}, f)
             self._load_calib()
-            fit = [np.linalg.norm(self._calib_cmd(pt[2:4]) - pt[:2]) for pt in self._calib_new]
-            return True, f'saved {len(self._calib_new)} points to {path} (fit residual max {max(fit) * 1000:.1f} mm)'
+            fit = [np.linalg.norm(self._calib_apply(pt[3:6]) - pt[0:3]) for pt in self._calib_new]
+            return True, (f'saved {len(self._calib_new)} points to {path} '
+                          f'(fit residual mean {np.mean(fit) * 1000:.1f} mm, max {max(fit) * 1000:.1f} mm)')
         if cmd == 'clear':
             self._calib_new = []
             return True, 'session points cleared (saved file untouched)'

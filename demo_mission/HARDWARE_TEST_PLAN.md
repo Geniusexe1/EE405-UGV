@@ -30,9 +30,10 @@ Robot docked at a zone, skill_server + YOLO running, no mission:
 ```
 python3 ~/ros2_ws/src/demo_mission/scripts/arm_calib.py
 ```
-At each of 9 grid points the closed gripper hovers just above cube height; slide a cube centred under the
-fingertips, press Enter (hands off), the camera measures it. Saved to `config/arm_calib.yaml` and used at once
-(replaces `reach_dr`). Commit the yaml.
+For levels 1, 2, 3 (stacks of 1/2/3 cubes) × 5 points: the gripper hovers open just wider than a cube near
+the grasp height of the top cube; put the stack in, jog the height (u/d 2 mm, U/D 5 mm, o/c gripper) to where it
+should grab, Enter (hands off) → the camera measures it. Saved to `config/arm_calib.yaml` (3D map: xyz incl. sag)
+and used at once (replaces `reach_dr`). Commit the yaml.
 
 ## Steps
 1. **Stop with nothing running**

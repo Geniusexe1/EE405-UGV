@@ -170,3 +170,23 @@ def test_arm_calibration_inverts_a_position_dependent_error():
     for want in ([0.25, 0.05], [0.30, -0.07], [0.22, 0.0], [0.33, 0.09]):
         got = real(m._calib_cmd(np.array(want)))
         assert np.linalg.norm(got - want) < 0.002, (want, got)
+
+
+def test_arm_calibration_3d_with_sag():
+    import numpy as np
+    from demo_mission.skills_impl import Manipulation, PARAMS
+    m = Manipulation.__new__(Manipulation)
+    m.p = dict(PARAMS, calib_residual_weight=1.0)
+
+    def real(c):   # fake arm: 2.5 cm overshoot, 12 % wider sideways, sags 75 mm/m beyond 0.2 m, -3 mm per level
+        return np.array([c[0] + 0.025, c[1] * 1.12, c[2] - 0.075 * (c[0] - 0.2) - 0.1 * (c[2] - 0.2)])
+    pts = []
+    for lv in (1, 2, 3):
+        for x, y in [(0.22, 0.08), (0.22, -0.08), (0.26, 0.0), (0.30, 0.08), (0.30, -0.08)]:
+            cmd = np.array([x, y, 0.172 + lv * 0.03 + 0.004])
+            r = real(cmd)
+            pts.append([*cmd.tolist(), *r.tolist()])
+    m.calib = {'points': pts, 'dim': 3}
+    for want in ([0.25, 0.05, 0.19], [0.28, -0.06, 0.22], [0.24, 0.0, 0.25]):
+        got = real(m._calib_apply(np.array(want)))
+        assert np.linalg.norm(got - want) < 0.001, (want, got)
