@@ -91,7 +91,9 @@ PARAMS = {
     'release_pulse': 330,      # gripper pulse to release (not fully open: don't knock neighbours)
     'press_depth': 0.006,      # m, tcp below the button's top surface at the bottom of the press (was 0.012); CHECK real button travel
     'button_top_bias': 0.0,    # m added to the VLM button z if the depth-image top isn't available (VLM z is noisy +-9 mm)
-    'button_default_h': 0.02,  # m above floor, if the world model has no button z
+    'button_default_h': 0.02,
+    'button_height': 0.0,      # m, measured button TOP above the desk; > 0 overrides depth/VLM (the close-up is too
+                               # close for depth at the 16.5 cm desk and the VLM z is +-9 mm)  # m above floor, if the world model has no button z
     'next_to_radius': (0.10, 0.12, 0.14),  # m from the picture centre
     'free_clearance': 0.06,    # m, placed cube centre to any other known item
     'settle': 0.6,             # s, wait after a move before using camera frames
@@ -1308,6 +1310,9 @@ class Manipulation:
         if zt is not None and fz + 0.005 < zt < fz + 0.10:
             top = zt
             info += f'; top {zt * 1000:.0f} mm from depth'
+        if self.p['button_height'] > 0:
+            top = fz + float(self.p['button_height'])
+            info += f'; top {self.p["button_height"] * 1000:.0f} mm (measured)'
         top = float(np.clip(top, fz + 0.005, fz + 0.10))
         p_press = np.array([pb[0], pb[1], max(fz + 0.004, top - self.p['press_depth'])])
         plan, pmsg = self._plan_vertical(p_press, (top - p_press[2]) + 0.05, q5=0.0)

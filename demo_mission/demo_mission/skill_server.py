@@ -173,7 +173,9 @@ class SkillServer(Node):
         self.manip = Manipulation(self, dry_run=self.dry_run, table_height=self.table_height,
                                   params={'reach_dr': p('reach_dr', -0.020).value,
                                           'arm_calib_file': p('arm_calib_file', '~/ros2_ws/src/demo_mission/config/arm_calib.yaml').value,
-                                          'z_sag_per_m': p('z_sag_per_m', 0.075).value})
+                                          'z_sag_per_m': p('z_sag_per_m', 0.075).value,
+                                          'button_height': p('button_height', 0.0).value,
+                                          'press_depth': p('press_depth', 0.006).value})
 
         skills = {
             'goto': self.goto,
