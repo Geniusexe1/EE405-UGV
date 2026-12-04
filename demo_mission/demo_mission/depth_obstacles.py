@@ -19,6 +19,7 @@ from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
 import math
 import os
+import time
 
 import yaml
 from nav_msgs.msg import OccupancyGrid
@@ -67,6 +68,12 @@ class DepthObstacles(Node):
         self.pose_tol = p('pose_tolerance_rad', 0.06).value      # ~14 servo pulses
         self.pose_q = self._load_pose_q(self.require_pose) if self.require_pose else None
         self.in_pose = self.pose_q is None
+        self.pose_raw = False
+        self.pose_since = 0.0
+        self.settle_s = p('settle_s', 3.5).value            # s in 'nav' (commanded) before camera ON
+        # extra buffer for camera obstacles only (inflation is shared with the walls): each marked
+        # point is padded by this radius in the cloud itself
+        self.pad = p('obstacle_pad', 0.08).value
         # Measured with scripts/calib_camera_latency.py: TF at (stamp + 80 ms) matches the map best.
         self.time_offset = p('time_offset', 0.08).value
         # The lidar + saved map are ground truth for the arena walls. The camera only reports NEW
@@ -110,11 +117,20 @@ class DepthObstacles(Node):
         return {f'joint{i}': (500 - servos[f'id{i}']) * RAD_PER_TICK for i in range(1, 6)}
 
     def joints_cb(self, m):
+        # joint_states is the COMMANDED pose: it jumps to 'nav' the moment the command is sent, while
+        # the real arm is still swinging (TF wrong -> smeared fake obstacles). So the camera only goes
+        # ON after the commanded pose has been 'nav' for settle_s (arm move 2.5 s + settling).
         js = dict(zip(m.name, m.position))
         ok = bool(self.pose_q) and all(abs(js.get(j, 99.0) - q) < self.pose_tol for j, q in self.pose_q.items())
-        if ok != self.in_pose:
-            self.get_logger().info('arm in %r pose: camera obstacles %s' % (self.require_pose, 'ON' if ok else 'PAUSED'))
-        self.in_pose = ok
+        now = time.monotonic()
+        if ok and not self.pose_raw:
+            self.pose_since = now
+        self.pose_raw = ok
+        on = ok and now - self.pose_since >= self.settle_s
+        if on != self.in_pose:
+            self.get_logger().info('arm %s %r pose: camera obstacles %s' % (
+                'settled in' if on else 'not in', self.require_pose, 'ON' if on else 'PAUSED'))
+        self.in_pose = on
 
     def info_cb(self, m):
         if self.K is None:
@@ -195,6 +211,16 @@ class DepthObstacles(Node):
                 pb = pb[~np.isfinite(dist) | (dist >= self.wall_margin)]
             except Exception as e:
                 self.get_logger().warn(f'wall filter skipped (TF map): {e}', throttle_duration_sec=10)
+        if self.pad > 0 and len(pb):
+            # thin to one point per 3 cm cell (x, y, 10 cm height band), then add a ring at pad radius
+            key = np.floor(pb / [0.03, 0.03, 0.10]).astype(np.int64)
+            _, idx = np.unique(key, axis=0, return_index=True)
+            core = pb[idx]
+            ring = [core]
+            for a in np.linspace(0, 2 * math.pi, 8, endpoint=False):
+                for r in (self.pad * 0.5, self.pad):
+                    ring.append(core + np.array([r * math.cos(a), r * math.sin(a), 0.0], np.float32))
+            pb = np.vstack(ring).astype(np.float32)
         self._publish(pb, stamp)
         self._publish(pcc.astype(np.float32), stamp, self.pub_clear)
         self.n += 1
