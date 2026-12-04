@@ -99,7 +99,8 @@ PARAMS = {
     'min_hits': 2,             # detections needed for a cube cluster during scan
     'cluster_dist': 0.05,      # m
     'closeup_match': 0.10,     # m, close-up detection must be this close to the expected position
-    'require_closeup': False,  # True: pick/stack fail if the close-up look does not see the cube
+    'require_closeup': True,   # pick/stack fail if the close-up look does not see the cube (hardware: a blind
+                               # grab at a stale position missed; failing lets the mission re-scan instead)
     'vlm_timeout': 40.0,       # s
     'button_refine': True,     # second /vlm/detect from close by before pressing
     'button_reject_dist': 0.05,  # m: a red 'cube' this close to the VLM button is the button
@@ -309,9 +310,26 @@ class Manipulation:
 
     # ======================= frames =======================
     def T_map_base(self):
-        """4x4 map <- base_footprint, or None."""
+        """4x4 map <- base_footprint, or None. While anchored (from scan_zone until the next goto) this is
+        the frozen map <- odom of the scan times the live odom <- base: AMCL jumps while the robot stands at
+        a desk can't move the arm's targets (real robot 2026-12-05: AMCL still converging after a restart
+        sent the pick to the wrong corner of the desk)."""
+        if getattr(self, '_map_odom', None) is not None:
+            To = self._T('odom', 'base_footprint')
+            if To is not None:
+                return self._map_odom @ To
+        return self._T('map', 'base_footprint')
+
+    def set_anchor(self):
+        Tm, To = self._T('map', 'base_footprint'), self._T('odom', 'base_footprint')
+        self._map_odom = Tm @ np.linalg.inv(To) if (Tm is not None and To is not None) else None
+
+    def clear_anchor(self):
+        self._map_odom = None
+
+    def _T(self, target, source):
         try:
-            t = self.tf.lookup_transform('map', 'base_footprint', Time())
+            t = self.tf.lookup_transform(target, source, Time())
         except Exception:
             return None
         tr, q = t.transform.translation, t.transform.rotation
@@ -830,6 +848,7 @@ class Manipulation:
     # ---------------- scan_zone ----------------
     def _scan_zone(self, arg, zone):
         zone = self._zone(zone or (arg or None))
+        self.set_anchor()          # this desk's map <- odom is frozen until the next goto
         Tmb = self.T_map_base()
         if Tmb is None:
             return False, 'no TF map <- base_footprint (is navigation/AMCL running?)'

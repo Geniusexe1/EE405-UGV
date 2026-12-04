@@ -190,3 +190,25 @@ def test_arm_calibration_3d_with_sag():
     for want in ([0.25, 0.05, 0.19], [0.28, -0.06, 0.22], [0.24, 0.0, 0.25]):
         got = real(m._calib_apply(np.array(want)))
         assert np.linalg.norm(got - want) < 0.001, (want, got)
+
+
+def test_anchor_ignores_amcl_jumps_but_follows_odom():
+    import math
+    import numpy as np
+    from types import SimpleNamespace as NS
+    from demo_mission.skills_impl import Manipulation
+
+    def tf(x, y, yaw):
+        return NS(transform=NS(translation=NS(x=x, y=y, z=0.0),
+                               rotation=NS(x=0.0, y=0.0, z=math.sin(yaw / 2), w=math.cos(yaw / 2))))
+    frames = {('map', 'base_footprint'): tf(1.0, 2.0, 0.5), ('odom', 'base_footprint'): tf(0.3, 0.1, 0.2)}
+    m = Manipulation.__new__(Manipulation)
+    m.tf = NS(lookup_transform=lambda a, b, t: frames[(a, b)])
+    m.set_anchor()
+    T0 = m.T_map_base()
+    frames[('map', 'base_footprint')] = tf(1.3, 1.8, 0.9)          # AMCL jumps, robot did not move
+    assert np.allclose(m.T_map_base(), T0)
+    frames[('odom', 'base_footprint')] = tf(0.4, 0.1, 0.2)         # robot really moves 10 cm along odom x
+    assert abs(np.linalg.norm(m.T_map_base()[:2, 3] - T0[:2, 3]) - 0.10) < 1e-9
+    m.clear_anchor()
+    assert np.allclose(m.T_map_base()[:2, 3], [1.3, 1.8])          # after goto: live AMCL again

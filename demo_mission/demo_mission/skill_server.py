@@ -598,6 +598,7 @@ class SkillServer(Node):
         return max(0.0, left)
 
     def goto(self, zone):
+        self.manip.clear_anchor()   # leaving the desk: the frozen map <- odom no longer applies
         zones = self.load_zones()  # re-read each call so re-recorded zones apply immediately
         if zone not in zones:
             return False, f'unknown zone {zone!r}; known: {sorted(zones)}'
