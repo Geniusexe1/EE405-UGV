@@ -151,7 +151,7 @@ local_costmap:
         z_voxels: 16
         max_obstacle_height: 2.0
         mark_threshold: 0
-        observation_sources: scan depth_cam depth_clear
+        observation_sources: scan   # TEST 2026-12-04: camera off (restore: scan depth_cam depth_clear)
         depth_cam:   # Team5: depth camera (arm 'nav' pose looks backward) via demo_mission/depth_obstacles
           topic: /depth_obstacles/points
           data_type: "PointCloud2"
