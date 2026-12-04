@@ -119,6 +119,7 @@ cd manipulation_experiment && python3 run_iql.py
 Legend: ✅ done · 🟡 partial/untested · ⬜ stub exists · ⏳ not started · ❌ blocked
 
 ## Changelog (newest first)
+- 2026-12-04 A(+Claude): robot didn't move = it started "inside" the map wall (wall behind start drawn 10 cm thick, now in the local costmap). Cleared inner wall column behind start (backup `arena.pgm.bak_pre_startfix`), removed arm notch from footprint. Next: test gap mode.
 - 2026-12-04 A(+Claude): GAP MODE in wheel_limiter (measure → align → drive straight; sim: 35 cm gap, ≥4.9 cm clearance). Local costmap has the saved map (walls = GT), inflation 0.18, camera back. AxisAlign prefers forward (lidar leading). Next: test gap on robot.
 - 2026-12-04 A(+Claude): local inflation 0.08 m (user), global 0.18/15, MPPI batch 700, gap test by perpendicular search (< 0.44 m). Collisions rely on MPPI footprint check + gap assist. Next: retest gap.
 - 2026-12-04 A(+Claude): reverted camera-marks-at-lidar-height (not the cause). Global inflation 0.26/10 → 0.18/15 (smaller aura, hug obstacles). Next: retest gap.

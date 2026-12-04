@@ -16,7 +16,7 @@ updating, re-flashing or copying vendor packages, and before blaming the vendor 
 | V2 | **Servo end-stop crash fix.** A position read outside 0..1000 is clamped and logged as a warning. | `driver/ros_robot_controller/ros_robot_controller/ros_robot_controller_node.py`, `get_bus_servo_state` | A servo pushed past its end stop reports a **negative** position (signed on the bus). The uint16 message field assert then killed the node, which took down every servo, the gripper and the IMU. **Joint limits are NOT removed:** `/servo_controller` still clamps every command to 0..1000. | Restore `data.position = state`, then run `colcon build --packages-select ros_robot_controller`. |
 | V3 | **Nav2 parameters retuned.** See section 3. | `navigation/config/nav2_params.yaml`, `navigation/config/nav2_controller_mppi.yaml` | Measured robot limits and the zone-docking design. | Backups sit next to each file (`*.bak_pre_walls`, `*.bak_pre_fwd`, `*.bak_pre_speed`; older `*.bak*` predate us). |
 | V5 | **Startup arm move slowed to 3 s.** `init_pose.yaml` type `action` → `servo` with the same pulses (500/765/15/220/500, gripper 500, id9 500 required by the node). | `driver/controller/config/init_pose.yaml` (`# Team5`) | The `init` action group (`~/software/arm_pc/ActionGroups/init.d6a`) moves in 1000 ms: too fast. | Set `type: "action"` again. |
-| V4 | **Arena map added.** | `slam/maps/arena.{pgm,yaml}` | The demo arena. | none |
+| V4 | **Arena map added**, with one hand edit: the inner column of the wall behind the start (x = −0.184, y −0.25..0.25) is cleared. | `slam/maps/arena.{pgm,yaml}` (original: `arena.pgm.bak_pre_startfix`) | SLAM drew that wall 10 cm thick (the lidar never saw it from the start: blind rear), so its face was at x = −0.159, touching the chassis. With the map in the local costmap, the robot started "inside" the wall and MPPI refused every move. Now 4.9 cm clearance. Re-check if the arena is re-mapped. | Restore the backup. |
 
 ## 2. Behaviour we added (our packages)
 
@@ -34,7 +34,7 @@ updating, re-flashing or copying vendor packages, and before blaming the vendor 
 
 | Parameter | Before | Now | Reason |
 |---|---|---|---|
-| Footprint, both costmaps | circle, r 0.16 local / 0.1 global | rectangle **32 × 25 cm**, centred, **plus an 8 cm wide notch to x = −0.225 for the folded arm** (nav pose gripper tip at −0.203) | measured; the gripper caught walls going sideways through a gap |
+| Footprint, both costmaps | circle, r 0.16 local / 0.1 global | rectangle **32 × 25 cm**, centred | measured. (A folded-arm notch to x = −0.225 was tried and removed: gaps are now taken forward, and the notch overlapped the wall at the start.) |
 | Inflation, local | 0.20 m / scaling 8 | **0.18 m / 20** | tight; < footprint circumradius 0.229 so MPPI checks the full footprint every point (batch 700). 0.08 let the robot touch walls. | Below the footprint circumradius (0.229), MPPI checks the full footprint at every point (MPPI `batch_size` 1000 → 700 to keep 20 Hz) | small; must be ≥ footprint circumradius 0.229 m (arm notch) |
 | Inflation, global | 0.25 m / scaling 10 | 0.18 m / 15 | hug obstacles; must stay ≥ 0.125 m (half robot width) |
 | MPPI `vx_max` / `vy_max` / `wz_max` | 0.8 / 0.6 / 1.9 | 0.5 / 0.5 / 1.0 | measured ceiling 0.54 m/s per axis, ~1.1 rad/s (`demo_mission/scripts/speed_test.py`) |
