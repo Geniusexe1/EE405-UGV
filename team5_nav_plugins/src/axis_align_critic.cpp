@@ -38,9 +38,11 @@ public:
     getParam(threshold_to_consider_, "threshold_to_consider", 0.5);
     getParam(lookahead_, "lookahead_dist", 0.6);
     getParam(deadband_, "deadband", 0.05);
+    getParam(narrow_cost_, "narrow_cost", 60);   // 0 = never switch to forward/backward-only
     RCLCPP_INFO(
       logger_, "AxisAlignCritic: power %d, weight %.2f, lookahead %.2f m, deadband %.3f rad, "
-      "off within %.2f m of goal", power_, weight_, lookahead_, deadband_, threshold_to_consider_);
+      "off within %.2f m of goal, narrow_cost %d", power_, weight_, lookahead_, deadband_,
+      threshold_to_consider_, narrow_cost_);
   }
 
   void score(CriticData & data) override
@@ -83,12 +85,37 @@ public:
     }
     const double ref = std::atan2(ty, tx);
 
+    // Narrow passage ahead? Sideways the robot is 33 cm + folded arm (~39 cm) wide across the
+    // gap, forward only 25 cm. If the path within the lookahead (or the robot itself) sits on
+    // costmap cost >= narrow_cost, only the +-x axes count as aligned (face forward/backward).
+    bool narrow = false;
+    if (narrow_cost_ > 0 && costmap_ros_) {
+      auto * cm = costmap_ros_->getCostmap();
+      unsigned int mx, my;
+      auto check = [&](double wx, double wy) {
+          if (cm->worldToMap(wx, wy, mx, my) && cm->getCost(mx, my) >= narrow_cost_ &&
+            cm->getCost(mx, my) != 255)
+          {
+            narrow = true;
+          }
+        };
+      check(rx, ry);
+      for (size_t i = closest; i <= target && !narrow; ++i) {
+        check(path.x(i), path.y(i));
+      }
+    }
+    if (narrow != last_narrow_) {
+      RCLCPP_INFO(logger_, "AxisAlignCritic: %s", narrow ? "narrow passage ahead -> forward/backward only" :
+        "open space -> any axis");
+      last_narrow_ = narrow;
+    }
+
     const auto & yaws = data.trajectories.yaws;
     const size_t batch = yaws.shape(0), steps = yaws.shape(1);
     if (batch != data.costs.shape(0) || steps == 0) {
       return;
     }
-    constexpr double quarter = M_PI_2;
+    const double quarter = narrow ? M_PI : M_PI_2;   // axis period: +-x only, or +-x and +-y
     for (size_t b = 0; b < batch; ++b) {
       double sum = 0.0;
       for (size_t t = 0; t < steps; ++t) {
@@ -107,6 +134,8 @@ protected:
   float threshold_to_consider_{0.5f};
   float lookahead_{0.6f};
   double deadband_{0.05};
+  int narrow_cost_{60};
+  bool last_narrow_{false};
 };
 
 }  // namespace mppi::critics

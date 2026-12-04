@@ -118,6 +118,7 @@ controller_server:
         lookahead_dist: 0.6           # m along the path for the reference direction
         deadband: 0.05                # rad (~3 deg) of misalignment that costs nothing
         threshold_to_consider: 0.5    # off within 0.5 m of goal; GoalAngleCritic sets final heading
+        narrow_cost: 60               # path within lookahead on cost >= this (gap < ~0.6 m): forward/backward only
       # VelocityDeadbandCritic:
       #   enabled: true
       #   cost_power: 1

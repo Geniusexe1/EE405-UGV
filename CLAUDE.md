@@ -119,6 +119,7 @@ cd manipulation_experiment && python3 run_iql.py
 Legend: ✅ done · 🟡 partial/untested · ⬜ stub exists · ⏳ not started · ❌ blocked
 
 ## Changelog (newest first)
+- 2026-12-04 A(+Claude): gripper caught walls going sideways through a gap → footprint includes folded-arm notch (x −0.225); AxisAlignCritic forward/backward-only when path ahead is narrow (cost ≥ 60). Next: test gaps + goto loop.
 - 2026-12-04 A(+Claude): startup arm move 3 s (init_pose.yaml servo type). goto now: arm → `nav` before driving, → startup pose at staging, then dock. Next: test goto loop.
 - 2026-12-04 A(+Claude): camera obstacles fixed: view slit −3..+6° (no floor), empty clouds when paused, drop points within 12 cm of map walls (lidar/map = wall truth; removed ghost walls), +80 ms stamp (measured). Global costmap now = static + inflation (40%) + ~3% live. Next: box test, then goto arm poses.
 - 2026-12-04 A(+Claude): arm `nav` pose saved (`config/arm_poses.yaml`, `scripts/arm_pose.py`); camera TF verified vs map. Lidar is physically blind at the rear (cage). Both costmaps now voxel layers with lidar + `depth_obstacles` (auto-started by nav launch). Next: live test, then goto arm poses.
