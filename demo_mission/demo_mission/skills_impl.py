@@ -89,7 +89,8 @@ PARAMS = {
     'place_clearance': 0.004,  # m, held cube bottom above the support when released (0.008 dropped + rotated the cube on hardware)
     'hole_drop': 0.03,         # m, held cube bottom above the hole's z when released
     'release_pulse': 330,      # gripper pulse to release (not fully open: don't knock neighbours)
-    'press_depth': 0.004,      # m, tcp below the button's top surface at the bottom of the press (real button: ~1 mm travel, 4 cm tall)
+    'press_depth': 0.010,      # m, tcp target below the button's top (real button is stiff, ~1 mm travel: the servos push
+                               # harder the deeper the target; 4 mm did not click on hardware 2026-12-05)
     'button_top_bias': 0.0,    # m added to the VLM button z if the depth-image top isn't available (VLM z is noisy +-9 mm)
     'button_default_h': 0.02,
     'button_height': 0.040,      # m, measured button TOP above the desk; > 0 overrides depth/VLM (the close-up is too
@@ -1342,7 +1343,7 @@ class Manipulation:
         self._gripper(arm.GRIPPER_CLOSE, 0.8)
         self._move(q_pre, 1.2)
         self._move(q_press, 1.5, check_path=False)
-        self._sleep(0.6)
+        self._sleep(1.0)                    # hold the push so the click registers
         self._move(q_pre, 1.0, check_path=False)
         self._gripper(500, 0.6)
         self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
