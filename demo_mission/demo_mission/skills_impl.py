@@ -130,6 +130,7 @@ PARAMS = {
     'z_sag_per_m': 0.075,
     'z_sag_r0': 0.20,
     'depth_min_range': 0.25,   # m: depth closer than this is invalid (Dabai); at the 16.5 cm desk the near looks are ~0.17 m  # 0 = pure affine calibration, 1 = pass exactly through every point
+    'tower_axis_fusion': True, # place on a tower: mean of the top's close-up, its stored xy and the cubes below
     'cv_yaw': True,            # cube yaw from the top-face colour blob in the close-up image (fallback: YOLO PnP)
     'max_cube_range': 0.50,    # m from the robot centre: scan_zone ignores cubes further away (desk ends ~0.47)
 }
@@ -699,8 +700,14 @@ class Manipulation:
             self.log.info(f'[yaw] {col}: image {None if yaw_cv is None else round(math.degrees(yaw_cv))} deg ({why}), '
                           f'yolo {None if y_yolo is None else round(math.degrees(y_yolo))} deg')
             if yaw_cv is not None:
-                best = dict(best, yaw=yaw_cv)
-                extra = f', yaw {math.degrees(yaw_cv):.0f} deg from image'
+                yaw_use, src = yaw_cv, 'image'
+                if y_yolo is not None:
+                    dlt = (y_yolo - yaw_cv + math.pi / 4) % (math.pi / 2) - math.pi / 4
+                    if abs(dlt) < math.radians(15):   # agree (mod 90): average them
+                        yaw_use = (yaw_cv + dlt / 2 + math.pi / 4) % (math.pi / 2) - math.pi / 4
+                        src = 'image+yolo'
+                best = dict(best, yaw=yaw_use)
+                extra = f', yaw {math.degrees(yaw_use):.0f} deg from {src}'
         return best, f'close-up {best["n"]} hits' + extra
 
     def _level_offset(self, level):
@@ -1166,9 +1173,26 @@ class Manipulation:
                                f'place on the top cube instead')
             level = self._level(item.get('z'))   # 1 = target on the floor, 2 = on one cube, ...
             place_level = level + 1
+            stored = np.asarray(pb, float).copy()
+            # cubes under the target (same tower): their stored positions are evidence for the tower axis
+            below = []
+            for it in self._items():
+                lab = str(it.get('label', ''))
+                if lab.startswith('cube_') and lab != target and it.get('z') is not None and not it.get('in_hole'):
+                    q = self._apply(Tbm, [it['x'], it['y'], it['z']])
+                    if q[2] < stored[2] - 0.01 and np.linalg.norm(q[:2] - stored[:2]) < 0.04:
+                        below.append(q[:2])
             c, info = self._closeup(pb, col, level)
             if c is not None:
-                pb = c['p']
+                pb = np.asarray(c['p'], float).copy()
+                if level >= 2 and self.p['tower_axis_fusion']:
+                    # the close-up of a tower top read 1-3 cm off on hardware (2026-12-05) while the cubes
+                    # under it were placed well: average the close-up with the stored top + cubes below
+                    pts = [pb[:2], stored[:2]] + below
+                    fused = np.mean(pts, axis=0)
+                    info += (f'; tower axis from {len(pts)} estimates (close-up moved '
+                             f'{np.linalg.norm(fused - pb[:2]) * 100:.1f} cm)')
+                    pb[:2] = fused
                 # turn the held cube to the target's rotation (pick gripped it square to its faces,
                 # so held-cube yaw == gripper yaw mod 90 deg). Real robot: q5=0 left it twisted on top.
                 place_yaw = c.get('yaw')
