@@ -293,8 +293,11 @@ class SkillServer(Node):
     def staging_pose(self, z):
         """Closest pose (same yaw) whose footprint is >= stage_clearance from map obstacles."""
         x0, y0, yaw = float(z['x']), float(z['y']), float(z['yaw'])
+        t_wait = time.time() + 10.0       # right after startup the latched /map may not be in yet
+        while self.map is None and time.time() < t_wait and not self.aborted():
+            time.sleep(0.1)
         if self.map is None:
-            raise RuntimeError('no /map received yet')
+            raise RuntimeError('no /map received (is the map server running?)')
         if self.map_clearance(x0, y0, yaw) >= self.stage_clearance:
             return x0, y0, yaw, False
         best = None
