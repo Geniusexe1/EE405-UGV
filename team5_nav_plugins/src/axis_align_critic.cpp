@@ -38,11 +38,12 @@ public:
     getParam(threshold_to_consider_, "threshold_to_consider", 0.5);
     getParam(lookahead_, "lookahead_dist", 0.6);
     getParam(deadband_, "deadband", 0.05);
-    getParam(narrow_cost_, "narrow_cost", 60);   // 0 = never switch to forward/backward-only
+    // obstacle within this distance on BOTH sides of the path = narrow gap (0 = off)
+    getParam(narrow_half_width_, "narrow_half_width", 0.22);
     RCLCPP_INFO(
       logger_, "AxisAlignCritic: power %d, weight %.2f, lookahead %.2f m, deadband %.3f rad, "
-      "off within %.2f m of goal, narrow_cost %d", power_, weight_, lookahead_, deadband_,
-      threshold_to_consider_, narrow_cost_);
+      "off within %.2f m of goal, narrow gap < %.2f m", power_, weight_, lookahead_, deadband_,
+      threshold_to_consider_, 2 * narrow_half_width_);
   }
 
   void score(CriticData & data) override
@@ -88,20 +89,40 @@ public:
     // Narrow passage ahead? Sideways the robot is 33 cm + folded arm (~39 cm) wide across the
     // gap, forward only 25 cm. If the path within the lookahead (or the robot itself) sits on
     // costmap cost >= narrow_cost, only the +-x axes count as aligned (face forward/backward).
+    // Gap test independent of the inflation settings: from each path point, look perpendicular to
+    // the path; an obstacle (inscribed or lethal) within narrow_half_width on BOTH sides = a gap
+    // narrower than 2 x narrow_half_width.
     bool narrow = false;
-    if (narrow_cost_ > 0 && costmap_ros_) {
+    if (narrow_half_width_ > 0.0 && costmap_ros_) {
       auto * cm = costmap_ros_->getCostmap();
-      unsigned int mx, my;
-      auto check = [&](double wx, double wy) {
-          if (cm->worldToMap(wx, wy, mx, my) && cm->getCost(mx, my) >= narrow_cost_ &&
-            cm->getCost(mx, my) != 255)
-          {
-            narrow = true;
+      const double res = cm->getResolution();
+      auto blocked = [&](double wx, double wy) {
+          unsigned int mx, my;
+          if (!cm->worldToMap(wx, wy, mx, my)) {
+            return false;
           }
+          const unsigned char c = cm->getCost(mx, my);
+          return c >= 253 && c != 255;
         };
-      check(rx, ry);
+      auto side_hit = [&](double px, double py, double nx, double ny) {
+          for (double d = res; d <= narrow_half_width_; d += res) {
+            if (blocked(px + nx * d, py + ny * d)) {
+              return true;
+            }
+          }
+          return false;
+        };
       for (size_t i = closest; i <= target && !narrow; ++i) {
-        check(path.x(i), path.y(i));
+        const size_t j = std::min(i + 1, n - 1), k = (i > 0) ? i - 1 : 0;
+        double tx2 = path.x(j) - path.x(k), ty2 = path.y(j) - path.y(k);
+        const double l = std::hypot(tx2, ty2);
+        if (l < 1e-6) {
+          continue;
+        }
+        const double nx = -ty2 / l, ny = tx2 / l;   // left normal
+        if (side_hit(path.x(i), path.y(i), nx, ny) && side_hit(path.x(i), path.y(i), -nx, -ny)) {
+          narrow = true;
+        }
       }
     }
     if (narrow != last_narrow_) {
@@ -134,7 +155,7 @@ protected:
   float threshold_to_consider_{0.5f};
   float lookahead_{0.6f};
   double deadband_{0.05};
-  int narrow_cost_{60};
+  double narrow_half_width_{0.22};
   bool last_narrow_{false};
 };
 
