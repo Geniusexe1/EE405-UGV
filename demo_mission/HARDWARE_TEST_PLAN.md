@@ -20,7 +20,7 @@ ros2 launch navigation navigation.launch.py map:=arena
 ros2 launch yolo_detector pose_estimation.launch.py
 ros2 run demo_mission world_model_node
 ros2 run demo_mission vlm_detector
-ros2 run demo_mission skill_server --ros-args -p table_height:=0.0      # set the measured height
+ros2 run demo_mission skill_server --ros-args -p table_height:=0.165    # measured 16.5 cm
 ros2 topic echo /world_model/items                                     # watch
 ```
 Never call skills by hand while `mission_manager` is running.

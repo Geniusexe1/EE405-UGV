@@ -18,6 +18,7 @@ Args:
   dry_run (false)       mission_manager prints skill calls instead of calling them
   skip_explore (false)  plan from the current world model (no goto/scan of the zones)
   return_home (false)   goto home at the end of the mission
+  table_height (0.165)  zone table height in m (measured 2026-12-04); 0 = items on the floor
 """
 from typing import List
 
@@ -38,6 +39,7 @@ def generate_launch_description():
         DeclareLaunchArgument('dry_run', default_value='false'),
         DeclareLaunchArgument('skip_explore', default_value='false'),
         DeclareLaunchArgument('return_home', default_value='false'),
+        DeclareLaunchArgument('table_height', default_value='0.165'),
     ]
 
     def node(exe, params=None, condition=None):
@@ -45,7 +47,8 @@ def generate_launch_description():
                     parameters=params or [], condition=condition, emulate_tty=True)
 
     return LaunchDescription(args + [
-        node('skill_server', condition=IfCondition(LC('skill_server'))),
+        node('skill_server', [{'table_height': ParameterValue(LC('table_height'), value_type=float)}],
+             condition=IfCondition(LC('skill_server'))),
         node('world_model_node'),
         node('vlm_detector'),
         node('llm_planner', [{
