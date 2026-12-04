@@ -71,7 +71,12 @@ class Rec(Node):
         r = f.result()
         if r is None or not r.success:
             return None
-        return {i: int(s.position[0]) for i, s in zip(ids, r.state)}
+        out = {}
+        for i, st in zip(ids, r.state):
+            if len(st.position) == 0:   # board didn't answer for this servo
+                return None
+            out[i] = int(st.position[0])
+        return out
 
 
 def enter_pressed():
@@ -96,8 +101,10 @@ def main():
             p = n.read([2, 3, 4])
             if p:
                 tilt = math.degrees(joint_rad(p[2]) + joint_rad(p[3]) + joint_rad(p[4]) - math.pi / 2)
-                print(f'\r  camera tilt {tilt:+6.1f} deg (0 = level, + = down)   servo4 {p[4]:4d}   ',
-                      end='', flush=True)
+                stops = [k for k, v in p.items() if v <= 5 or v >= 995]
+                warn = f'  !! servo {stops} AT END STOP: move back' if stops else ''
+                print(f'\r  camera tilt {tilt:+6.1f} deg (0 = level, + = down)   '
+                      f's2 {p[2]:4d} s3 {p[3]:4d} s4 {p[4]:4d}{warn}          ', end='', flush=True)
             if enter_pressed():
                 break
             time.sleep(0.15)

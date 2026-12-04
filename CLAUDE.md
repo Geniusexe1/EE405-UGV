@@ -34,7 +34,7 @@ Interfaces are defined in **[NODE_MAP.md](NODE_MAP.md)**; build against them so 
   - The Jetson has 8 GB shared RAM, so 7B doesn't fit alongside Nav2 + YOLO.
 - **Cubes:** existing YOLO pose model `yolo_detector/checkpoints/best.pt` (classes Blue/Green/Red_Cube).
 - **Exploration is scripted**, not LLM-driven. The LLM only plans after the world model is complete.
-- **Code:** new code goes in `demo_mission/` (C++ Nav2 plugins in `team5_nav_plugins/`). Don't edit vendor (Hiwonder) packages except `navigation/config`, `slam/maps`, and the `# Team5` cmd_vel remap + `wheel_limiter` node in `navigation/launch/include/navigation_base.launch.py`.
+- **Code:** new code goes in `demo_mission/` (C++ Nav2 plugins in `team5_nav_plugins/`). Don't edit vendor (Hiwonder) packages except `navigation/config`, `slam/maps`, the `# Team5` cmd_vel remap + `wheel_limiter` node in `navigation/launch/include/navigation_base.launch.py`, and the `# Team5` end-stop clamp in `driver/ros_robot_controller/.../ros_robot_controller_node.py` (rebuild: `colcon build --packages-select ros_robot_controller`).
 
 ## Hardware gotchas (JetRover, Orin Nano 8 GB)
 - `ROS_DOMAIN_ID=11` (set in `~/.zshrc`).
@@ -51,6 +51,7 @@ Interfaces are defined in **[NODE_MAP.md](NODE_MAP.md)**; build against them so 
 - **Camera TF pitch may be ~7.7° off** (VLM agent: floor fits z = 0.134·x in base_footprint, 3.6 mm residual → 6 cm z error at 0.35 m). May have been measured while the wrist was hand-posed (TF follows COMMANDED joints). Re-check with the arm commanded to a known pose before fixing URDF/offsets.
 - **Lidar:** mounted 180° (front = scan angle π), range_min 0.15 m → **blind within ~7.5 cm of the front of the body** (~2.5 cm at the sides). Close-range checks need the depth camera. `/scan`. The base is omni (AMCL `OmniMotionModel`, MPPI controller).
 - **After building a NEW package, open a new terminal** (or `source ~/ros2_ws/install/setup.zsh`). Otherwise navigation can't find `team5_nav_plugins` and MPPI segfaults in `on_configure` (`onPluginDeletion`, "Magick: abort" is just GraphicsMagick's signal handler).
+- **Servo past its end stop reads NEGATIVE** → the vendor driver crashed (uint16 assert) and took the whole servo board down. Patched (clamp + warning). Poses must keep every servo in 0..1000: `/servo_controller` clamps commands to that range.
 - Don't `pkill -f <pattern>` broadly (it has killed shells before); kill by PID.
 - Disk: cleaned on 2026-12-01 to 9.3 GB free; check `df -h` before installing models.
   - Removed: Open3D source/build, OpenCV build dir, ccache, pip cache, torch wheel.
@@ -116,6 +117,7 @@ cd manipulation_experiment && python3 run_iql.py
 Legend: ✅ done · 🟡 partial/untested · ⬜ stub exists · ⏳ not started · ❌ blocked
 
 ## Changelog (newest first)
+- 2026-12-04 A(+Claude): first commit + push. Driver crash when reading a servo past its end stop (negative position) → patched ros_robot_controller (clamp, warn), allowed vendor edit. record_arm_pose warns at end stops. Next: record nav pose.
 - 2026-12-02 A(+Claude): END OF DAY handoff. 5 sub-agents ran (ollama/qwen, skills, ASR, mission+planner, VLM+world model); skills agent finished, others asked to wrap up and report. Open items for tomorrow:
   1. Arm "nav" pose: camera faces BACKWARD (upside down), set by hand; pose NOT saved (servo reads timed out under load ~30). Re-pose, `python3 demo_mission/scripts/record_arm_pose.py nav --save-only`, then command it via `/servo_controller` (TF follows COMMANDED joints only).
   2. goto: nav pose while driving, arm default at zones. Default = vendor startup pose 500/765/15/220 (init_pose.yaml 500/750/0/375 is the "horizontal" preset). Confirm.
