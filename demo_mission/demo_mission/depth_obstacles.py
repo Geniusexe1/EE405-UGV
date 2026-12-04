@@ -51,6 +51,11 @@ class DepthObstacles(Node):
         self.max_height = p('max_height', 0.5).value        # above this: not an obstacle for us
         self.body = p('body_box', [-0.21, 0.21, -0.16, 0.16]).value  # x0,x1,y0,y1 to drop (footprint+4 cm)
         self.body_top = p('body_top', 0.55).value            # arm/gripper can be in view up to here
+        # Elevation band (robot frame) of view rays kept. Asymmetric: TF tilt is only good to ~3 deg,
+        # so the lower edge must stay shallow enough that the floor is beyond max_range even then
+        # (from 0.30 m: -3 deg - 3 deg error -> floor at 2.85 m > 2.5 m).
+        self.slit_lo = math.radians(p('slit_min_deg', -3.0).value)
+        self.slit_hi = math.radians(p('slit_max_deg', 6.0).value)
         # Only the 'nav' arm pose is TF-verified (camera backward). In other poses (startup: camera
         # 30 deg down at the floor with a ~8 deg TF pitch error; zones; picking) the floor or the arm's
         # own work would be marked as obstacles, so we publish nothing unless the arm is in 'nav'.
@@ -96,7 +101,12 @@ class DepthObstacles(Node):
 
     def depth_cb(self, m):
         now = self.get_clock().now().nanoseconds * 1e-9
-        if self.K is None or not self.in_pose or now - self.last_pub < 1.0 / self.rate:
+        if self.K is None or now - self.last_pub < 1.0 / self.rate:
+            return
+        if not self.in_pose:
+            # The costmap keeps re-applying the LAST cloud it got; send empty ones so stale marks stop.
+            self.last_pub = now
+            self._publish(np.zeros((0, 3), np.float32), m.header.stamp)
             return
         if m.encoding not in ('16UC1', 'mono16', '32FC1'):
             self.get_logger().warn(f'unsupported depth encoding {m.encoding}', throttle_duration_sec=10)
@@ -125,18 +135,29 @@ class DepthObstacles(Node):
             v, u = np.mgrid[0:m.height:s, 0:m.width:s].astype(np.float32)
             self.grid = ((u - cx) / fx, (v - cy) / fy)
         gx, gy = self.grid
-        ok = (d > self.min_range) & (d < self.max_range)
-        z = d[ok]
-        pc = np.stack([gx[ok] * z, gy[ok] * z, z], axis=1)          # camera optical frame
         R = quat_to_R(tr.transform.rotation)
         t = tr.transform.translation
+        # "slit": keep only pixels whose view ray is within +-slit_deg of horizontal in the robot frame.
+        # The floor needs rays >25 deg down from 30 cm, so it can never enter, even with a few degrees
+        # of TF error; anything taller than ~20 cm that crosses the slit is seen.
+        elev = np.arcsin(np.clip((R[2, 0] * gx + R[2, 1] * gy + R[2, 2]) / np.sqrt(gx * gx + gy * gy + 1.0), -1, 1))
+        ok = (d > self.min_range) & (d < self.max_range) & (elev > self.slit_lo) & (elev < self.slit_hi)
+        z = d[ok]
+        pc = np.stack([gx[ok] * z, gy[ok] * z, z], axis=1)          # camera optical frame
         pb = pc @ R.T + [t.x, t.y, t.z]                                # base_footprint
         x0, x1, y0, y1 = self.body
         body = (pb[:, 0] > x0) & (pb[:, 0] < x1) & (pb[:, 1] > y0) & (pb[:, 1] < y1) & (pb[:, 2] < self.body_top)
         keep = ~body & (pb[:, 2] < self.max_height)
         pb = pb[keep].astype(np.float32)
+        self._publish(pb, m.header.stamp)
+        self.n += 1
+        if self.n % 80 == 1:
+            lo = float(pb[:, 2].min()) if len(pb) else float('nan')
+            self.get_logger().info(f'{len(pb)} pts, lowest {lo:.2f} m, camera at z {t.z:.2f} m')
+
+    def _publish(self, pb, stamp):
         msg = PointCloud2()
-        msg.header = Header(stamp=m.header.stamp, frame_id=self.base)
+        msg.header = Header(stamp=stamp, frame_id=self.base)
         msg.height, msg.width = 1, len(pb)
         msg.fields = [PointField(name=n, offset=4 * i, datatype=PointField.FLOAT32, count=1)
                       for i, n in enumerate('xyz')]
@@ -144,10 +165,6 @@ class DepthObstacles(Node):
         msg.is_dense = True
         msg.data = pb.tobytes()
         self.pub.publish(msg)
-        self.n += 1
-        if self.n % 80 == 1:
-            above = int((pb[:, 2] > 0.03).sum())
-            self.get_logger().info(f'{len(pb)} pts ({above} above 3 cm), camera at z {t.z:.2f} m')
 
 
 def main():
