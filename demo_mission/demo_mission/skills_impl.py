@@ -43,6 +43,8 @@ import numpy as np
 from geometry_msgs.msg import Pose
 from interfaces.srv import SetString
 from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import CameraInfo, Image
 from rclpy.time import Time
 from std_msgs.msg import String
 
@@ -95,6 +97,8 @@ PARAMS = {
     'require_closeup': False,  # True: pick/stack fail if the close-up look does not see the cube
     'vlm_timeout': 40.0,       # s
     'button_refine': True,     # second /vlm/detect from close by before pressing
+    'depth_levels': True,      # stack level from the registered depth image at the detection pixel
+    'depth_level_tol': 0.012,  # m: depth top height must be this close to a level's top plane
     'detect_stacked': False,   # True: use the detection's 3D z to decide floor / on-a-cube (PnP z is noisy)
     'hint_dist': 0.06,         # m, detection <-> known stacked cube (world model z) match radius
     'on_top_xy': 0.025,        # m, a cube within this xy of another and >= half a cube higher sits on it
@@ -162,6 +166,13 @@ class Manipulation:
         node.create_subscription(String, '/world_model/items', self._world_cb, LATCHED, callback_group=cb)
         node.create_subscription(String, '/yolo_detector/cubes', self._cubes_cb, 10, callback_group=cb)
         node.create_subscription(Pose, '/yolo_detector/cube_pose', self._pose_cb, 10, callback_group=cb)
+        # registered depth (same pixels as RGB): measures each cube's real top-face height, so the
+        # stack level is known even after a world-model reset (a mission re-scan erased tower heights)
+        self._depth, self._depth_K = None, None
+        node.create_subscription(Image, '/depth_cam/depth/image_raw', self._depth_cb,
+                                 qos_profile_sensor_data, callback_group=cb)
+        node.create_subscription(CameraInfo, '/depth_cam/depth/camera_info', self._info_cb,
+                                 qos_profile_sensor_data, callback_group=cb)
         self.vlm = node.create_client(SetString, '/vlm/detect', callback_group=cb)
         self.wm_remove = node.create_client(SetString, '/world_model/remove', callback_group=cb)
 
@@ -171,6 +182,32 @@ class Manipulation:
             self.world = json.loads(m.data)
         except ValueError:
             self.log.warn('bad /world_model/items JSON')
+
+    def _depth_cb(self, m):
+        if m.encoding in ('16UC1', 'mono16'):
+            self._depth = (np.frombuffer(m.data, dtype=np.uint16).reshape(m.height, m.width), _now())
+
+    def _info_cb(self, m):
+        if self._depth_K is None:
+            self._depth_K = np.array(m.k, float).reshape(3, 3)
+
+    def _depth_top_z(self, C, d):
+        """Top-face centre height (base frame) from the depth image at the detection's pixel, or None."""
+        if self._depth is None or self._depth_K is None or d.get('u') is None or d.get('v') is None:
+            return None
+        img, t = self._depth
+        if _now() - t > 2.0:
+            return None
+        K = self._depth_K
+        u, v = int(round(float(d['u']))), int(round(float(d['v'])))
+        h, w = img.shape
+        win = img[max(0, v - 2):min(h, v + 3), max(0, u - 2):min(w, u + 3)].astype(float)
+        win = win[win > 0]
+        if len(win) < 5:
+            return None
+        z = float(np.median(win)) * 1e-3
+        p = np.array([(u - K[0, 2]) / K[0, 0] * z, (v - K[1, 2]) / K[1, 1] * z, z])
+        return float(self._apply(C, p)[2])
 
     def _cubes_cb(self, m):
         try:
@@ -273,6 +310,12 @@ class Manipulation:
             # level of the cube's top face: 1 on the floor, 2 on another cube (from the 3D point, coarse)
             direct = self._apply(C, v)
             level = int(np.clip(round((direct[2] - fz) / cs), 1, 3)) if self.p['detect_stacked'] else 1
+            # depth camera: real top-face height -> stack level (trusted if it lands on a level plane)
+            zt = self._depth_top_z(C, d) if self.p['depth_levels'] else None
+            if zt is not None:
+                lv = int(np.clip(round((zt - fz) / cs), 1, 3))
+                if abs(zt - (fz + lv * cs)) < self.p['depth_level_tol']:
+                    level = lv
             hit = arm.ray_floor_hit(C, v, fz + level * cs)
             col = d.get('color')
             col = col.lower().replace('_cube', '').replace('cube_', '') if isinstance(col, str) else None
