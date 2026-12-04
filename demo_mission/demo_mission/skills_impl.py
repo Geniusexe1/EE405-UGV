@@ -82,7 +82,8 @@ PARAMS = {
     'place_clearance': 0.008,  # m, held cube bottom above the support when released
     'hole_drop': 0.03,         # m, held cube bottom above the hole's z when released
     'release_pulse': 330,      # gripper pulse to release (not fully open: don't knock neighbours)
-    'press_depth': 0.012,      # m, tcp below the button's top surface at the bottom of the press
+    'press_depth': 0.008,      # m, tcp below the button's top surface at the bottom of the press (was 0.012)
+    'button_top_bias': 0.009,  # m added to the VLM button z: box-median depth includes the base (sim: 0.018 vs 0.027 true)
     'button_default_h': 0.02,  # m above floor, if the world model has no button z
     'next_to_radius': (0.10, 0.12, 0.14),  # m from the picture centre
     'free_clearance': 0.06,    # m, placed cube centre to any other known item
@@ -751,9 +752,10 @@ class Manipulation:
         pm = self._apply(Tmb, spot)
         if placed in COLORS:
             z_c = spot[2] + cs / 2 if target != 'hole' else spot[2]   # resting centre (after the drop)
+            # in_hole: the world model / planner must treat it as gone (not pickable again)
             self._publish([{'label': f'cube_{placed}', 'zone': zone, 'x': round(float(pm[0]), 4),
                             'y': round(float(pm[1]), 4), 'z': round(float(self._apply(Tmb, [spot[0], spot[1], z_c])[2]), 4),
-                            'conf': 0.6, 'source': 'place'}])
+                            'conf': 0.6, 'source': 'place', 'in_hole': target == 'hole'}])
         return True, f'placed {placed} on {target} at map ({pm[0]:.2f}, {pm[1]:.2f}) [{info or pmsg}]'
 
     # ---------------- press_button ----------------
@@ -789,7 +791,7 @@ class Manipulation:
                     pb = best[1]
                 else:
                     info = f'close-up VLM did not confirm ({m}); using world model'
-        top = pb[2] if item.get('z') is not None else fz + self.p['button_default_h']
+        top = (pb[2] + self.p['button_top_bias']) if item.get('z') is not None else fz + self.p['button_default_h']
         top = float(np.clip(top, fz + 0.005, fz + 0.10))
         p_press = np.array([pb[0], pb[1], max(fz + 0.004, top - self.p['press_depth'])])
         plan, pmsg = self._plan_vertical(p_press, (top - p_press[2]) + 0.05, q5=0.0)

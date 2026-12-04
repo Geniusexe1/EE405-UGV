@@ -75,8 +75,8 @@ class WorldIndex:
             label, zone = str(it.get('label', '')).lower(), it.get('zone')
             if label.startswith('cube_') and label[5:] in self.cubes:
                 p = _xy(it)
-                if p and any(hz == zone and h and math.hypot(p[0] - h[0], p[1] - h[1]) < HOLE_XY
-                             for hz, h in holes_xyz):
+                if it.get('in_hole') or (p and any(hz == zone and h and math.hypot(p[0] - h[0], p[1] - h[1]) < HOLE_XY
+                                                   for hz, h in holes_xyz)):
                     self.in_hole.append(label[5:])
                     continue
                 self.cubes[label[5:]].append(zone)

@@ -1,8 +1,19 @@
+import math
 import cv2
 import numpy as np
 from ultralytics import YOLO
 # Import the existing object to ensure compatibility with GraspingNode
 from .marker_detector import MarkerDetectionResult
+
+def _rvec_to_quat(rvec):
+    """Rodrigues vector -> quaternion (x, y, z, w)."""
+    R, _ = cv2.Rodrigues(np.asarray(rvec, dtype=np.float64).reshape(3, 1))
+    w = math.sqrt(max(0.0, 1.0 + R[0, 0] + R[1, 1] + R[2, 2])) / 2.0
+    x = math.copysign(math.sqrt(max(0.0, 1.0 + R[0, 0] - R[1, 1] - R[2, 2])) / 2.0, R[2, 1] - R[1, 2])
+    y = math.copysign(math.sqrt(max(0.0, 1.0 - R[0, 0] + R[1, 1] - R[2, 2])) / 2.0, R[0, 2] - R[2, 0])
+    z = math.copysign(math.sqrt(max(0.0, 1.0 - R[0, 0] - R[1, 1] + R[2, 2])) / 2.0, R[1, 0] - R[0, 1])
+    return x, y, z, w
+
 
 class YoloPoseEstimator:
     EDGE_MARGIN_PX = 8   # detections with a keypoint closer than this to the image border are ignored
@@ -169,7 +180,9 @@ class YoloPoseEstimator:
             cubes.append({'color': color, 'conf': round(float(confs[i]), 3),
                           'x': round(float(tvec[0]), 4), 'y': round(float(tvec[1]), 4),
                           'z': round(float(tvec[2]), 4), 'u': round(float(u), 1), 'v': round(float(v), 1),
-                          'yolo_color': yolo_color})
+                          'yolo_color': yolo_color,
+                          # cube orientation (camera optical frame, x y z w): skills align the gripper with it
+                          'quat': [round(float(c), 5) for c in _rvec_to_quat(rvec)]})
         return drawn_image, detected_objects, cubes
 
     def process_and_draw_cube_2d(self, frame):

@@ -151,6 +151,8 @@ class SkillServer(Node):
         self.arm_state = None  # unknown at start: the first goto always sends the pose
         self.arm_done_at = 0.0
         self.arm_near_dist = p('arm_switch_distance', 0.6).value  # m before staging: arm -> zone pose
+        self.stall_accept = p('stall_accept_dist', 0.10).value  # m: Nav2 stalled this close = arrived
+        self.stall_time = p('stall_time', 2.0).value            # s without moving
         self.skill_wait_s = p('skill_wait_s', 10.0).value  # a 2nd skill call waits this long for the 1st
 
         self.skill_abort = threading.Event()  # /skill/stop; shared with Manipulation (manip.abort)
@@ -321,14 +323,7 @@ class SkillServer(Node):
         ps.pose.orientation.w = math.cos(yaw / 2.0)
         goal.pose = ps
         fired = []
-
-        def feedback(fb):
-            d = fb.feedback.distance_remaining
-            if near_cb is not None and not fired and 0.0 < d < near_dist:
-                fired.append(d)
-                near_cb()
-
-        send = self.nav.send_goal_async(goal, feedback_callback=feedback)
+        send = self.nav.send_goal_async(goal)
         if not wait_future(send, 10.0) or not send.result().accepted:
             return False, 'goal rejected'
         if self.aborted():             # stop arrived while the goal was being sent
@@ -340,6 +335,8 @@ class SkillServer(Node):
             result = handle.get_result_async()
             timeout = self.get_parameter('nav_timeout').value
             t_end = time.time() + timeout
+            t_start = time.time()
+            hist = []   # (t, x, y) of the robot, for the stall check
             while not result.done():
                 if self.aborted():
                     handle.cancel_goal_async()
@@ -348,6 +345,29 @@ class SkillServer(Node):
                 if time.time() > t_end:
                     handle.cancel_goal_async()
                     return False, f'nav timeout after {timeout:.0f}s'
+                try:
+                    rx, ry, _ = self.robot_pose()
+                except Exception:
+                    rx = None
+                if rx is not None:
+                    now = time.time()
+                    d = math.hypot(x - rx, y - ry)
+                    # arm to the zone pose by the robot's real distance to the goal (Nav2's
+                    # distance_remaining can be ~0 right after the goal starts)
+                    if near_cb is not None and not fired and now - t_start > 1.0 and d < near_dist:
+                        fired.append(d)
+                        near_cb()
+                    # MPPI often stalls a few cm short of the staging pose until the progress
+                    # checker aborts (+ a recovery spin): if we're close and haven't moved for
+                    # stall_time, accept it; creep_to does the last centimetres anyway.
+                    hist.append((now, rx, ry))
+                    hist = [h for h in hist if now - h[0] <= self.stall_time]
+                    moved = math.hypot(hist[-1][1] - hist[0][1], hist[-1][2] - hist[0][2])
+                    if (d < self.stall_accept and now - t_start > self.stall_time
+                            and hist[-1][0] - hist[0][0] >= self.stall_time * 0.9 and moved < 0.01):
+                        handle.cancel_goal_async()
+                        self.stop()
+                        return True, f'close enough ({d * 100:.1f} cm, stalled {self.stall_time:.0f}s)'
                 time.sleep(0.05)
         finally:
             self.nav_handle = None
@@ -525,6 +545,20 @@ class SkillServer(Node):
             return False, f'unknown zone {zone!r}; known: {sorted(zones)}'
         t0 = time.time()
         steps = []
+        # already docked at this zone (e.g. a mission's first exploration goto): don't drive, just
+        # re-check the position by scan matching. Driving off would start Nav2 inside its own buffer.
+        if self.docked_at == zone:
+            if self.arm_state == 'manip':
+                ok, msg = self.manip.arm_default()
+                if not ok:
+                    return False, f'arm not in a known pose and {msg}'
+                self.arm_state = 'default'
+            self.arm_to(self.zone_pose, wait=True)
+            ok, msg = self.fine_dock(zone)
+            if ok:
+                self.at_zone = zone
+                return True, f'already at {zone} ({msg})'
+            steps.append(f're-check failed: {msg}; re-docking')
         self.at_zone = None
 
         # a manipulation skill left the arm somewhere unknown: collision-checked path back to default
@@ -541,15 +575,17 @@ class SkillServer(Node):
         if not ok:
             return False, msg
 
-        # 0. undock from the zone we're in, so Nav2 doesn't start inside its buffer
-        if self.docked_at and self.docked_at in zones and self.docked_at != zone:
+        # 0. undock from the zone we're docked in (including this one if the re-check above failed),
+        # so Nav2 doesn't start inside its buffer. docked_at is cleared only once we are out: a failed
+        # undock must not make the next goto think it starts in open space.
+        if self.docked_at and self.docked_at in zones:
             sx, sy, syaw, staged = self.staging_pose(zones[self.docked_at])
             if staged:
                 ok, msg = self.creep_to(sx, sy, syaw)
                 steps.append(f'undock {self.docked_at}: {msg}')
                 if not ok:
                     return False, '; '.join(steps)
-        self.docked_at = None
+            self.docked_at = None
 
         # 1. Nav2 to the staging pose (or straight to the zone if it is already clear)
         z = zones[zone]

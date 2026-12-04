@@ -632,9 +632,18 @@ class SimRobot(Node):
             zn = pc[2] * (1 + self.rng.normal(0, 0.03))
             x = (un - self.K[0, 2]) / self.K[0, 0] * zn
             y = (vn - self.K[1, 2]) / self.K[1, 1] * zn
+            # cube orientation in the optical frame (like the real yolo node's 'quat'), yaw noise ~3 deg
+            yaw = float(cb.get('yaw', 0.0)) + self.rng.normal(0, math.radians(3.0))
+            cy_, sy_ = math.cos(yaw), math.sin(yaw)
+            Rc = Ti[:3, :3] @ np.array([[cy_, -sy_, 0], [sy_, cy_, 0], [0, 0, 1]])
+            qw = math.sqrt(max(0.0, 1 + Rc[0, 0] + Rc[1, 1] + Rc[2, 2])) / 2
+            qx = math.copysign(math.sqrt(max(0.0, 1 + Rc[0, 0] - Rc[1, 1] - Rc[2, 2])) / 2, Rc[2, 1] - Rc[1, 2])
+            qy = math.copysign(math.sqrt(max(0.0, 1 - Rc[0, 0] + Rc[1, 1] - Rc[2, 2])) / 2, Rc[0, 2] - Rc[2, 0])
+            qz = math.copysign(math.sqrt(max(0.0, 1 - Rc[0, 0] - Rc[1, 1] + Rc[2, 2])) / 2, Rc[1, 0] - Rc[0, 1])
             out.append({'color': col, 'conf': round(float(0.85 + 0.1 * self.rng.random()), 3),
                         'x': round(float(x), 4), 'y': round(float(y), 4), 'z': round(float(zn), 4),
                         'u': round(float(un), 1), 'v': round(float(vn), 1), 'yolo_color': col,
+                        'quat': [round(qx, 5), round(qy, 5), round(qz, 5), round(qw, 5)],
                         'frame': 'depth_cam_color_optical_frame',
                         'stamp': stamp.sec + stamp.nanosec * 1e-9, 'source': 'sim_gt'})
         return out
