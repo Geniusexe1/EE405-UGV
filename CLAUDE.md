@@ -4,7 +4,7 @@
 > 1. update the **Team board** row(s) it touched (status + date),
 > 2. add one line to the **Changelog** (newest first): `YYYY-MM-DD who: what changed / what's next`,
 > 3. update `NODE_MAP.md` if any topic/service/node changed.
-> Then `git pull --rebase && git commit && git push`. Keep this file short; details go in package READMEs.
+> Then `git pull --rebase && git commit && git push` (remote: github.com/Geniusexe1/EE405-UGV). Keep this file short; details go in package READMEs.
 
 ## Demo
 The robot is placed in an arena with 3 zones. Each zone has one picture (1 of 9 possible) and some items: R/G/B cubes, a hole and a button. Placement is random.
@@ -124,7 +124,7 @@ Legend: ✅ done · 🟡 partial/untested · ⬜ stub exists · ⏳ not started 
   5. ollama: installed (systemd, GPU OK with num_gpu 99). CPU spill was RAM pressure. Clean benchmark on idle system: `python3 demo_mission/scripts/ollama_bench.py -n 2 --num-gpu 99`. qwen 3B copies signatures into `skill` and botches stacking logic → planner must sanitize + validate + Gemini fallback. Disk free 5.3 GB.
   6. Planner/mission: test with `demo_mission/scripts/mock_skills.py` on ROS_DOMAIN_ID=42 (refuses 11). NODE_MAP additions pending: `/mission/state`, `/mission/cancel`, planner `robot_zone`/error fields, `/yolo_detector/cubes`, `/world_model/remove`, `/skill/stop`.
   7. Verify camera TF pitch (see gotchas), rebuild yolo_detector, real-arena VLM test. Use ROS_DOMAIN_ID 87+ for tests (42 used by mock).
-  8. Nothing committed yet: set repo-local git identity, first commit.
+  8. ✅ 2026-12-04: first commit; remote `origin` = github.com/Geniusexe1/EE405-UGV (commits as the user's account, no Claude co-author trailer).
 - 2026-12-02 A(+Claude): goto confirmed working on robot (no more bumping). Next for A: commit repo; camera+lidar costmap.
 - 2026-12-02 A(+Claude): zones re-recorded with ref scans; fine dock works but bumped items at the end. Coarse (AMCL) dock now stops `coarse_standoff` 4 cm short; fine-dock pulses ≤ min(error, 2 cm) at 0.04 m/s (stall boost ≤2× keeps distance). Next: test.
 - 2026-12-02 A(+Claude): zones ended 1 mm–4 cm off = AMCL error (at record + at replay). Added scan-matching fine dock: zone_recorder saves `config/zone_scans/<zone>.npy`, skill_server ICPs live scan vs ref and nudges to <5 mm / 0.6°. Next: re-record all zones, test.
