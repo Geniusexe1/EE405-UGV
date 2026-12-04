@@ -89,10 +89,10 @@ PARAMS = {
     'place_clearance': 0.004,  # m, held cube bottom above the support when released (0.008 dropped + rotated the cube on hardware)
     'hole_drop': 0.03,         # m, held cube bottom above the hole's z when released
     'release_pulse': 330,      # gripper pulse to release (not fully open: don't knock neighbours)
-    'press_depth': 0.006,      # m, tcp below the button's top surface at the bottom of the press (was 0.012); CHECK real button travel
+    'press_depth': 0.004,      # m, tcp below the button's top surface at the bottom of the press (real button: ~1 mm travel, 4 cm tall)
     'button_top_bias': 0.0,    # m added to the VLM button z if the depth-image top isn't available (VLM z is noisy +-9 mm)
     'button_default_h': 0.02,
-    'button_height': 0.0,      # m, measured button TOP above the desk; > 0 overrides depth/VLM (the close-up is too
+    'button_height': 0.040,      # m, measured button TOP above the desk; > 0 overrides depth/VLM (the close-up is too
                                # close for depth at the 16.5 cm desk and the VLM z is +-9 mm)  # m above floor, if the world model has no button z
     'next_to_radius': (0.10, 0.12, 0.14),  # m from the picture centre
     'free_clearance': 0.06,    # m, placed cube centre to any other known item
@@ -134,7 +134,8 @@ PARAMS = {
     'depth_min_range': 0.25,   # m: depth closer than this is invalid (Dabai); at the 16.5 cm desk the near looks are ~0.17 m  # 0 = pure affine calibration, 1 = pass exactly through every point
     'tower_axis_fusion': True, # place on a tower: mean of the top's close-up, its stored xy and the cubes below
     'cv_yaw': True,            # cube yaw from the top-face colour blob in the close-up image (fallback: YOLO PnP)
-    'max_cube_range': 0.50,    # m from the robot centre: scan_zone ignores cubes further away (desk ends ~0.47)
+    'max_cube_range': 0.50,
+    'min_cube_conf': 0.5,      # scan_zone: best YOLO confidence of a cube cluster (real cubes ~0.9; a phantom green 0.36)    # m from the robot centre: scan_zone ignores cubes further away (desk ends ~0.47)
 }
 
 
@@ -1017,6 +1018,9 @@ class Manipulation:
         buttons = [(float(b['x']), float(b['y'])) for b in self._items('button', zone)]
         for c in cubes:
             pm = self._apply(Tmb, c['p'])
+            if c['conf'] < self.p['min_cube_conf']:
+                notes.append(f'{c["color"]} detection conf {c["conf"]:.2f} ignored (< {self.p["min_cube_conf"]})')
+                continue
             r = math.hypot(c['p'][0], c['p'][1])
             if r > self.p['max_cube_range']:
                 # nothing beyond the zone's desk belongs to this zone (real robot: a phantom blue cube
@@ -1291,11 +1295,26 @@ class Manipulation:
                 self._sleep(self.p['settle'])
                 dets, m = self._call_vlm(zone)
                 best = None
+                q_now = self.io.joints()
+                top_known = fz + self.p['button_height'] if self.p['button_height'] > 0 else None
                 for d in dets or []:
-                    if d.get('label') == 'button' and d.get('x') is not None:
+                    if d.get('label') != 'button':
+                        continue
+                    b = None
+                    box = d.get('box_2d')
+                    if top_known is not None and box is not None and q_now is not None:
+                        # box centre ray onto the button's top plane: the depth-based xy hits the button's
+                        # front face (2-6 cm toward the robot on hardware) and is invalid this close anyway
+                        y0, x0, y1, x1 = [float(v) / 1000.0 for v in box]
+                        ray = np.linalg.inv(arm.CAM_K) @ np.array([(x0 + x1) / 2 * arm.CAM_W, (y0 + y1) / 2 * arm.CAM_H, 1.0])
+                        hit = arm.ray_floor_hit(arm.fk(q_now, 'cam'), ray, top_known)
+                        if hit is not None:
+                            b = np.array([hit[0], hit[1], top_known])
+                    if b is None and d.get('x') is not None:
                         b = self._apply(Tbm, [d['x'], d['y'], d.get('z') if d.get('z') is not None else pb[2]])
+                    if b is not None:
                         dist = np.linalg.norm(b[:2] - pb[:2])
-                        if dist < 0.10 and (best is None or dist < best[0]):
+                        if dist < 0.12 and (best is None or dist < best[0]):
                             best = (dist, b)
                             best_det = d
                 if best is not None:
