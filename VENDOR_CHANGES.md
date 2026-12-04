@@ -1,0 +1,62 @@
+# Changes to stock JetRover behaviour
+
+Every place where our robot behaves differently from the Hiwonder software as shipped. Read this before
+updating, re-flashing or copying vendor packages, and before blaming the vendor code for something.
+
+- **Vendor code edits** are marked `# Team5` in the source.
+- **New behaviour** lives in our own packages (`demo_mission/`, `team5_nav_plugins/`).
+- When you add a change: add a row here, mark vendor edits `# Team5`, and list any newly allowed vendor
+  file in CLAUDE.md "Rules / decisions".
+
+## 1. Vendor code edits
+
+| # | What | File | Why | Undo |
+|---|---|---|---|---|
+| V1 | **Speed cap removed for Nav2.** The velocity smoother's output now goes to `cmd_vel_nav_smoothed` → our `wheel_limiter` → `/controller/cmd_vel`. It used to go to `/cmd_vel`. | `navigation/launch/include/navigation_base.launch.py` (remap + `wheel_limiter` node, both `# Team5`) | The driver treats `/cmd_vel` as phone-app input and caps it at **0.2 m/s and 0.5 rad/s** (`driver/controller/controller/odom_publisher_node.py`, `app_cmd_vel_callback`). Every Nav2 move ran at 0.2 m/s whatever Nav2 was set to. `/controller/cmd_vel` is uncapped. | Set the remap back to `('cmd_vel_smoothed', 'cmd_vel')` and delete the `wheel_limiter` node. |
+| V2 | **Servo end-stop crash fix.** A position read outside 0..1000 is clamped and logged as a warning. | `driver/ros_robot_controller/ros_robot_controller/ros_robot_controller_node.py`, `get_bus_servo_state` | A servo pushed past its end stop reports a **negative** position (signed on the bus). The uint16 message field assert then killed the node, which took down every servo, the gripper and the IMU. **Joint limits are NOT removed:** `/servo_controller` still clamps every command to 0..1000. | Restore `data.position = state`, then run `colcon build --packages-select ros_robot_controller`. |
+| V3 | **Nav2 parameters retuned.** See section 3. | `navigation/config/nav2_params.yaml`, `navigation/config/nav2_controller_mppi.yaml` | Measured robot limits and the zone-docking design. | Backups sit next to each file (`*.bak_pre_walls`, `*.bak_pre_fwd`, `*.bak_pre_speed`; older `*.bak*` predate us). |
+| V4 | **Arena map added.** | `slam/maps/arena.{pgm,yaml}` | The demo arena. | none |
+
+## 2. Behaviour we added (our packages)
+
+| # | What | Where | Why |
+|---|---|---|---|
+| B1 | **Wheel-aware speed limiting.** Each command is scaled as a whole so no wheel exceeds **0.52 m/s** and turning stays ≤ **1.0 rad/s**; the direction is unchanged. It also slows to **0.08 m/s within 10 cm of the goal**, using a braking curve at 1 m/s². | `demo_mission/wheel_limiter.py` | Mecanum wheels need \|vx\|+\|vy\|+0.21·\|wz\|, but MPPI treats each axis separately. Odometry is **open-loop** (it integrates commanded velocity; there are no encoders), so any command the wheels can't follow makes the odometry wrong. |
+| B2 | **Axis-alignment critic.** MPPI turns the robot so the nearest of its four axes (forward, back, left, right) lines up with the path. | `team5_nav_plugins/` (C++ `AxisAlignCritic`, replaces `PathAngleCritic`) | Forward and sideways are equally fast (0.54 m/s), but diagonal motion only manages ~0.38 m/s. Lining up an axis never needs more than 45° of turning. It is built with `XTENSOR_USE_XSIMD` to match the Humble MPPI binary. |
+| B3 | **Two-stage zone docking.** Nav2 drives to a **staging pose** at least 10 cm clear of obstacles. `skill_server` then creeps straight in, stopping 4 cm short of the AMCL target. | `demo_mission/skill_server.py` (`goto`, `creep_to`) | The zone poses are 0–4 cm from the zone items, and Nav2's wall buffer never lets it get there. The lidar is blind within ~7.5 cm of the front of the body. |
+| B4 | **Lidar scan matching for final positioning (ICP).** `zone_recorder` saves ~1 s of lidar scans at each zone in `config/zone_scans/<zone>.npy`. At docking, the live scan is matched to that saved scan, and the robot moves in move–stop–measure steps until it is within **5 mm / 0.6°** of where the zone was recorded. | `demo_mission/common.py` (`icp_2d`), `skill_server.py` (`fine_dock`), `zone_recorder.py` | AMCL on a 5 cm map is only accurate to a few cm, at recording time and again at every replay, so zones ended 1 mm–4 cm off. Scan matching on the walls repeats to **0.3 mm** with the robot standing still. **Re-record a zone if the walls or dividers near it change.** |
+| B5 | **Depth camera obstacles.** The depth image becomes a light, filtered obstacle cloud for the costmaps. (Wiring into the voxel layers is in progress.) | `demo_mission/depth_obstacles.py` | The lidar sits 16 cm up. The camera adds obstacles behind the robot when the arm is in the `nav` pose. |
+
+## 3. Nav2 parameter values (vendor config, our values)
+
+| Parameter | Before | Now | Reason |
+|---|---|---|---|
+| Footprint, both costmaps | circle, r 0.16 local / 0.1 global | rectangle 33 × 25 cm, centred | measured |
+| Inflation, local | 0.20 m / scaling 8 | 0.28 m / 8 | wider wall margin; zones are reached by docking (B3) |
+| Inflation, global | 0.25 m / scaling 10 | 0.32 m / 10 | same |
+| MPPI `vx_max` / `vy_max` / `wz_max` | 0.8 / 0.6 / 1.9 | 0.5 / 0.5 / 1.0 | measured ceiling 0.54 m/s per axis, ~1.1 rad/s (`demo_mission/scripts/speed_test.py`) |
+| MPPI acceleration (`ax`, `ay`) | ±3.0 | ±1.2 | measured ~1.2 m/s² |
+| Velocity smoother max / min velocity | [0.8, 0.6, 1.9] / [-0.4, -0.6, -1.9] | [0.5, 0.5, 1.0] / [-0.4, -0.5, -1.0] | same as MPPI |
+| Velocity smoother accel / decel | ±2.5 (xy), ±3.2 (wz) | ±1.2 (xy), ±3.2 (wz) | measured |
+| MPPI critics | … `PathFollowCritic`, `TwirlingCritic` | adds `AxisAlignCritic` (B2) | |
+| Goal checker | default, 0.25 m | `general_goal_checker`, stateful, xy 0.03 m, yaw 0.25 rad | arrival precision |
+| Progress checker | default, 0.5 m in 10 s | 0.05 m in 10 s | the default aborted the slow final approach |
+
+## 4. Changes outside the repo (this Jetson only)
+
+| What | Where | Why | Undo |
+|---|---|---|---|
+| Open3D `LD_PRELOAD` commented out | `~/ros2_ws/.robotrc` line 10 (backup `.robotrc.bak`) | We deleted Open3D to free disk. The preload's stderr warning made every `xacro`, and so every launch, fail. | Restore the backup (Open3D would have to be reinstalled). |
+| Deleted Open3D, OpenCV build dir, ccache, pip cache, torch wheel | `~/third_party_ros2/…`, `~/.cache` | Disk was 99% full. | Reinstall. |
+| ollama v0.40.18, systemd service (enabled) | `/usr/local/bin/ollama`, `/usr/local/lib/ollama`, `/etc/systemd/system/ollama.service`, model in `~/.ollama` | Local planner LLM (qwen2.5:3b). | `sudo systemctl disable --now ollama`, then remove the files. |
+| whisper.cpp v1.9.6 (CUDA build, half done) | `~/third_party_ros2/whisper.cpp` | Local speech-to-text. | Delete the folder. |
+| Repo-local git identity | `~/ros2_ws/src/.git/config` | The global identity is the vendor's ("Aiden-Wei"). | none |
+
+## 5. Known vendor behaviour we work around (not changed)
+
+- **Odometry is open-loop.** `odom_publisher_node` integrates the commanded velocity, so keep commands within the measured limits (B1).
+- **Servo torque flag is inverted.** `enable_torque` 1 = release, 0 = lock.
+- **TF follows COMMANDED joints, not measured ones.** `joint_states` is the last command sent through `/servo_controller`. An arm posed by hand, or moved by any other path, makes TF wrong until that pose is commanded.
+- **The IMU is mounted upside down.** TF handles it, but the raw gyro z is negated.
+- **The lidar is mounted at 180°** (front = scan angle π), with range_min 0.15 m.
+- **The vendor "init" action is servos 500/765/15/220** (camera 30° down, facing forward). `init_pose.yaml`'s 500/750/0/375 is the "horizontal" preset.

@@ -3,7 +3,7 @@
 > **Every Claude/human session MUST, before finishing:**
 > 1. update the **Team board** row(s) it touched (status + date),
 > 2. add one line to the **Changelog** (newest first): `YYYY-MM-DD who: what changed / what's next`,
-> 3. update `NODE_MAP.md` if any topic/service/node changed.
+> 3. update `NODE_MAP.md` if any topic/service/node changed, and `VENDOR_CHANGES.md` if you changed vendor code/config or robot behaviour.
 > Then `git pull --rebase && git commit && git push` (remote: github.com/Geniusexe1/EE405-UGV). Keep this file short; details go in package READMEs.
 
 ## Demo
@@ -25,6 +25,7 @@ Skill API given to the LLM:
 - `done()`
 
 Interfaces are defined in **[NODE_MAP.md](NODE_MAP.md)**; build against them so we can work in parallel.
+Everything we changed vs stock Hiwonder behaviour (speed cap, driver fix, Nav2 values, scan-match docking, system installs) is in **[VENDOR_CHANGES.md](VENDOR_CHANGES.md)**. Add a row there for every new vendor edit or behaviour change.
 
 ## Rules / decisions
 - **Online models: only Gemini Flash** (flash / flash-lite) is allowed.
