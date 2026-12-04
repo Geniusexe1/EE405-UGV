@@ -81,7 +81,7 @@ PARAMS = {
     'grasp_height': 0.010,     # m, tcp (fingertip) above the cube's bottom when grasping
     'approach': 0.06,          # m, pre-grasp / pre-place height above the grasp / place tcp
     'lift_z': 0.13,            # m, tcp height after grasping (base frame)
-    'place_clearance': 0.008,  # m, held cube bottom above the support when released
+    'place_clearance': 0.004,  # m, held cube bottom above the support when released (0.008 dropped + rotated the cube on hardware)
     'hole_drop': 0.03,         # m, held cube bottom above the hole's z when released
     'release_pulse': 330,      # gripper pulse to release (not fully open: don't knock neighbours)
     'press_depth': 0.006,      # m, tcp below the button's top surface at the bottom of the press (was 0.012); CHECK real button travel
@@ -105,9 +105,11 @@ PARAMS = {
     'on_top_xy': 0.025,        # m, a cube within this xy of another and >= half a cube higher sits on it
     'optical_frame': 'depth_cam_color_optical_frame',
     # arm calibration: radial correction of every commanded tcp position (pick/place/press). Real robot
-    # 2026-12-04, table 16.5 cm, cube 28 cm out: fingertips closed 1.2 cm beyond the cube -> -0.012.
+    # 2026-12-04, table 16.5 cm, cube 28 cm out: fingertips closed 1.2 cm beyond the cube -> -0.012;
+    # then still grabbing the far edge of the cube -> -0.020.
     # Tune with skill_server -p reach_dr:=...  (+ = reach further).
-    'reach_dr': -0.012,
+    'reach_dr': -0.020,
+    'max_cube_range': 0.50,    # m from the robot centre: scan_zone ignores cubes further away (desk ends ~0.47)
 }
 
 
@@ -639,6 +641,12 @@ class Manipulation:
         buttons = [(float(b['x']), float(b['y'])) for b in self._items('button', zone)]
         for c in cubes:
             pm = self._apply(Tmb, c['p'])
+            r = math.hypot(c['p'][0], c['p'][1])
+            if r > self.p['max_cube_range']:
+                # nothing beyond the zone's desk belongs to this zone (real robot: a phantom blue cube
+                # 0.9 m away, behind the arena wall)
+                notes.append(f'{c["color"]} detection {r:.2f} m away ignored (> {self.p["max_cube_range"]:.2f} m)')
+                continue
             if c['color'] == 'red' and any(math.hypot(pm[0] - bx, pm[1] - by) < self.p['button_reject_dist']
                                            for bx, by in buttons):
                 notes.append(f'red detection at ({pm[0]:.2f},{pm[1]:.2f}) is the button: ignored')

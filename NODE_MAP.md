@@ -81,7 +81,7 @@ These interfaces are **frozen**. If you change one, update this file and tell th
 - Speech: one `/tts/say` at a time, waits for `/tts/done` (std_msgs/Bool) up to the estimated duration + 4 s.
 - Params: `skill_prefix` (/skill), `use_asr`, `asr_timeout`, `asr_attempts`, `default_command`, `tts_timeout_s`, `stop_grace_s`, `dry_run`, `skip_explore`, `return_home`, per-skill `timeout_<skill>`.
 
-**`/skill/stop`** (std_srvs/Trigger, skill_server): cancels the Nav2 goal, stops docking loops and manipulation at their next step (a servo move already sent finishes; stop never moves the arm), zeroes `/controller/cmd_vel`. **One skill at a time**: a second call waits `skill_wait_s` (10 s) then returns `busy`. skill_server params: `zones_file`, `scans_dir`, `arm_poses_file`, `table_height` (0 = items on the floor; real desks 0.165, default in mission.launch), `reach_dr` (radial arm reach correction, default −0.012 m), `reanchor_amcl` (true), `manip_dry_run`, `skill_wait_s`.
+**`/skill/stop`** (std_srvs/Trigger, skill_server): cancels the Nav2 goal, stops docking loops and manipulation at their next step (a servo move already sent finishes; stop never moves the arm), zeroes `/controller/cmd_vel`. **One skill at a time**: a second call waits `skill_wait_s` (10 s) then returns `busy`. skill_server params: `zones_file`, `scans_dir`, `arm_poses_file`, `table_height` (0 = items on the floor; real desks 0.165, default in mission.launch), `reach_dr` (radial arm reach correction, default −0.020 m), `reanchor_amcl` (true), `manip_dry_run`, `skill_wait_s`.
 
 **`/llm_planner/plan`**
 - request may add `"robot_zone"`.

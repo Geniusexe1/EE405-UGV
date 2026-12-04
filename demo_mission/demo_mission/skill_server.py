@@ -171,7 +171,7 @@ class SkillServer(Node):
         self.table_height = p('table_height', 0.0).value
         # arm reach calibration (radial, m; see skills_impl PARAMS['reach_dr'])
         self.manip = Manipulation(self, dry_run=self.dry_run, table_height=self.table_height,
-                                  params={'reach_dr': p('reach_dr', -0.012).value})
+                                  params={'reach_dr': p('reach_dr', -0.020).value})
 
         skills = {
             'goto': self.goto,
@@ -236,7 +236,8 @@ class SkillServer(Node):
             return False, 'stopped'
         self.arm_state = 'manip'           # unknown until the skill says otherwise
         try:
-            return fn(arg, zone=self.at_zone)
+            # skill_server restarted while docked: at_zone is lost -> infer it from the pose
+            return fn(arg, zone=self.at_zone or self.infer_zone() or None)
         finally:
             at = self.manip.at_default()
             self.arm_state = 'default' if at else 'manip'
@@ -502,6 +503,18 @@ class SkillServer(Node):
             self.stop()
         return False, f'fine dock: not converged after {self.fine_iters} steps (last {last_d * 1000:.0f} mm)'
 
+    def infer_zone(self, zones=None):
+        """Zone whose pose is within 12 cm of the robot (and has a staging pose), else None."""
+        try:
+            zones = zones if zones is not None else self.load_zones()
+            rx, ry, _ = self.robot_pose()
+            for zn, zz in zones.items():
+                if math.hypot(rx - float(zz['x']), ry - float(zz['y'])) < 0.12 and self.staging_pose(zz)[3]:
+                    return zn
+        except Exception:
+            pass
+        return None
+
     def reanchor(self, zone):
         """Docked to the reference scan: publish the zone pose as /initialpose. Returns a log suffix."""
         if not self.reanchor_amcl or self.dry_run:
@@ -587,15 +600,10 @@ class SkillServer(Node):
         # skill_server (re)started while the robot sits docked at a zone: it doesn't remember that,
         # so infer it from the pose (Nav2 can't start from inside its own buffer)
         if self.docked_at is None:
-            try:
-                rx, ry, _ = self.robot_pose()
-                for zn, zz in zones.items():
-                    if math.hypot(rx - float(zz['x']), ry - float(zz['y'])) < 0.12 and self.staging_pose(zz)[3]:
-                        self.docked_at = zn
-                        steps.append(f'robot found docked at {zn}')
-                        break
-            except Exception:
-                pass
+            zn = self.infer_zone(zones)
+            if zn:
+                self.docked_at = zn
+                steps.append(f'robot found docked at {zn}')
         # already docked at this zone (e.g. a mission's first exploration goto): don't drive, just
         # re-check the position by scan matching. Driving off would start Nav2 inside its own buffer.
         if self.docked_at == zone:
