@@ -80,7 +80,10 @@ CUBE_LOOKS = ['far', 'near', 'near_left', 'near_right']
 PARAMS = {
     'floor_z': 0.007,          # m, floor in base_footprint where the fingertips touch (lab, 2026-11-27)
     'cube_size': 0.03,         # m
-    'grasp_height': 0.010,     # m, tcp (fingertip) above the cube's bottom when grasping
+    'grasp_height': 0.0225,    # m, calibrated fingertip point above the cube's bottom when grasping. MUST equal the
+                               # z labels in config/arm_calib.yaml (user's grab poses, 2026-12-05: 5-10 mm below the
+                               # cube top = bottom + 22.5 mm). Pick reproduces those poses; place uses it as the held
+                               # cube's bottom offset (too small -> the placed cube hits its support).
     'approach': 0.06,          # m, pre-grasp / pre-place height above the grasp / place tcp
     'lift_z': 0.13,            # m, tcp height after grasping (base frame)
     'place_clearance': 0.004,  # m, held cube bottom above the support when released (0.008 dropped + rotated the cube on hardware)
@@ -730,7 +733,7 @@ class Manipulation:
             lv = int(a[3]) if len(a) > 3 else 1
             if not hasattr(self, '_calib_grip'):
                 self._calib_grip = int(self.p['calib_grip_pulse'])
-            z = fz + (lv - 1) * cs + self.p['grasp_height'] + 0.010
+            z = fz + (lv - 1) * cs + self.p["grasp_height"] + 0.006
             ok, msg = self._calib_goto(x, y, z, lv, first=True)
             if not ok:
                 return False, f'hover ({x:.3f}, {y:.3f}) level {lv}: {msg}'

@@ -6,7 +6,8 @@ For each level L (1, 2, 3 cubes high) and each point:
      an L-cube stack;
   2. put your L-cube stack in so the top cube sits centred between the fingers; jog the arm
      (u/d = 2 mm, U/D = 5 mm, each + Enter) until it is at the height you'd want it to close at
-     (fingertips ~1 cm above the bottom of the top cube); o/c opens/closes the gripper a bit;
+     (closing there would grip the top cube centred: the 2026-12-05 run used 5-10 mm below its top);
+     o/c opens/closes the gripper. The z labels assume grasp_height in skills_impl (0.0225): keep them equal;
   3. Enter on an empty line: hands off, the gripper opens, the arm lifts and the close-up camera
      measures where the stack is.
 At the end the points go to config/arm_calib.yaml and skill_server uses them at once for every
