@@ -154,6 +154,7 @@ class Manipulation:
         self.p['floor_z'] = float(self.p['floor_z']) + self.table_height
         self.calib = None               # {'points': [[cmd_x, cmd_y, act_x, act_y], ...]} base frame
         self._calib_new = []            # points collected by /skill/arm_calib this session
+        self._calib_lv = []             # their stack levels
         self._calib_hover = None
         self._load_calib()
         cb = ReentrantCallbackGroup()
@@ -691,6 +692,18 @@ class Manipulation:
         w = 1.0 / d ** 2
         return base + (w[:, None] * res).sum(0) / w.sum()
 
+    def _calib_partial_path(self):
+        return os.path.expanduser(str(self.p['arm_calib_file'])).replace('.yaml', '_partial.yaml')
+
+    def _calib_save_partial(self):
+        """Every measured point goes to disk at once (a crash lost a whole level on 2026-12-05)."""
+        try:
+            with open(self._calib_partial_path(), 'w') as f:
+                yaml.safe_dump({'points': self._calib_new, 'levels': self._calib_lv,
+                                'note': 'arm_calib in progress; arm_calib.py --resume continues from here'}, f)
+        except Exception as e:
+            self.log.error(f'arm_calib partial save: {e}')
+
     def arm_calib(self, arg='', zone=None):
         return self._locked(self._arm_calib, arg, zone)
 
@@ -764,7 +777,9 @@ class Manipulation:
             pt = [round(x, 4), round(y, 4), round(h['z'], 4), round(float(act[0]), 4), round(float(act[1]), 4),
                   round(top, 4)]
             self._calib_new.append(pt)
+            self._calib_lv.append(lv)
             self._calib_hover = None
+            self._calib_save_partial()
             e = np.array(pt[3:6]) - pt[0:3]
             return True, (f'point {len(self._calib_new)} (level {lv}): commanded ({x:.3f}, {y:.3f}, {h["z"]:.3f}) -> '
                           f'real ({act[0]:.3f}, {act[1]:.3f}, {top:.3f} grasp z): error forward {e[0] * 1000:+.0f}, '
@@ -783,8 +798,17 @@ class Manipulation:
             return True, (f'saved {len(self._calib_new)} points to {path} '
                           f'(fit residual mean {np.mean(fit) * 1000:.1f} mm, max {max(fit) * 1000:.1f} mm)')
         if cmd == 'clear':
-            self._calib_new = []
+            self._calib_new, self._calib_lv = [], []
             return True, 'session points cleared (saved file untouched)'
+        if cmd == 'resume':                # reload the points measured before a crash
+            path = self._calib_partial_path()
+            if not os.path.exists(path):
+                return False, f'no {path}'
+            with open(path) as f:
+                c = yaml.safe_load(f) or {}
+            self._calib_new, self._calib_lv = list(c.get('points') or []), list(c.get('levels') or [])
+            done = [[round(pt[0], 3), round(pt[1], 3), lv] for pt, lv in zip(self._calib_new, self._calib_lv)]
+            return True, json.dumps(done)
         if cmd == 'off':
             self.calib = None
             return True, 'calibration disabled until restart (reach_dr used)'

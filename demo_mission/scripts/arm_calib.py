@@ -14,9 +14,11 @@ pick / place / press (3D: forward, sideways AND height, incl. the sag when the a
 
     python3 ~/ros2_ws/src/demo_mission/scripts/arm_calib.py                # levels 1 2 3, 5 points each
     python3 arm_calib.py --levels 2 3                                       # only some levels
+    python3 arm_calib.py --resume            # after a crash: keeps the points already measured (config/arm_calib_partial.yaml)
 Keys: u d U D = jog, o c = gripper wider / narrower, Enter = measure, s = skip point, r = re-hover, q = finish (saves if >= 4 points).
 """
 import argparse
+import json
 import sys
 
 import rclpy
@@ -30,6 +32,7 @@ GRIP = {'o': -20, 'c': 20}
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--levels', type=int, nargs='+', default=[1, 2, 3])
+    ap.add_argument('--resume', action='store_true', help='continue a crashed run (skips measured points)')
     a = ap.parse_args()
     rclpy.init()
     node = rclpy.create_node('arm_calib_cli')
@@ -47,14 +50,25 @@ def main():
         print(('  OK   ' if r.success else '  FAIL ') + r.message)
         return r.success, r.message
 
-    call('clear')
-    n, stop = 0, False
+    done = []
+    if a.resume:
+        ok, msg = call('resume')
+        if not ok:
+            sys.exit('nothing to resume')
+        done = [tuple(d) for d in json.loads(msg)]
+        print(f'resumed {len(done)} points')
+    else:
+        call('clear')
+    n, stop = len(done), False
     for lv in a.levels:
         if stop:
             break
+        todo = [(x, y) for x, y in POINTS if (round(x, 3), round(y, 3), lv) not in done]
+        if not todo:
+            continue
         input(f'\n=== LEVEL {lv}: build a stack of {lv} cube(s), keep it nearby, Enter to start ===')
-        for i, (x, y) in enumerate(POINTS, 1):
-            print(f'\n[level {lv}, point {i}/{len(POINTS)}] {x * 100:.0f} cm forward, {y * 100:+.0f} cm left')
+        for i, (x, y) in enumerate(todo, 1):
+            print(f'\n[level {lv}, point {i}/{len(todo)}] {x * 100:.0f} cm forward, {y * 100:+.0f} cm left')
             ok, _ = call(f'hover {x} {y} {lv}')
             if not ok:
                 continue
