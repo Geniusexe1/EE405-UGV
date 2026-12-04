@@ -125,6 +125,11 @@ class SkillServer(Node):
         self.fine_yaw_tol = p('fine_yaw_tolerance', 0.01).value  # rad (~0.6 deg)
         self.fine_max_offset = p('fine_max_offset', 0.15).value  # refuse if scan match says further
         self.fine_iters = p('fine_max_iterations', 15).value
+        # scan matching can lock onto the wrong features (desks moved since the reference scan was
+        # recorded): it once turned a good AMCL dock 17 deg off while reporting 0 deg. If its correction
+        # disagrees with AMCL by more than this, keep the AMCL pose (2026-12-04, real robot).
+        self.fine_gate_xy = p('fine_amcl_gate_xy', 0.04).value     # m
+        self.fine_gate_yaw = p('fine_amcl_gate_yaw', 0.10).value   # rad (~6 deg)
         # AMCL can be a few cm off and the lidar is blind < 7.5 cm in front: the coarse dock stops
         # this far short of the AMCL target and the scan-matched fine dock does the rest.
         self.coarse_standoff = p('coarse_standoff', 0.04).value
@@ -453,6 +458,7 @@ class SkillServer(Node):
         if not os.path.exists(path):
             return True, 'no reference scan (re-record zone for mm docking)'
         ref = np.load(path).astype(float)
+        zp = self.load_zones().get(zone)
         gain, last_d = 1.0, None
         for it in range(int(self.fine_iters)):
             if self.aborted():
@@ -470,6 +476,28 @@ class SkillServer(Node):
             d, eyaw = math.hypot(ex, ey), -th
             self.get_logger().info(f'[fine] it {it}: {d * 1000:.1f} mm, {math.degrees(eyaw):.2f} deg '
                                    f'(rmse {rmse * 1000:.1f} mm, {frac:.0%})')
+            # sanity check against AMCL (map frame): same error expressed in the robot frame
+            amcl = None
+            if zp is not None:
+                try:
+                    rx, ry, ryaw = self.robot_pose()
+                    dx, dy = float(zp['x']) - rx, float(zp['y']) - ry
+                    cr, sr = math.cos(ryaw), math.sin(ryaw)
+                    amcl = (cr * dx + sr * dy, -sr * dx + cr * dy,
+                            math.atan2(math.sin(float(zp['yaw']) - ryaw), math.cos(float(zp['yaw']) - ryaw)))
+                except Exception:
+                    amcl = None
+            if amcl is not None:
+                dxy = math.hypot(ex - amcl[0], ey - amcl[1])
+                dyaw = abs(math.atan2(math.sin(eyaw - amcl[2]), math.cos(eyaw - amcl[2])))
+                if dxy > self.fine_gate_xy or dyaw > self.fine_gate_yaw:
+                    a_d = math.hypot(amcl[0], amcl[1])
+                    why = (f'scan match disagrees with AMCL by {dxy * 100:.1f} cm / {math.degrees(dyaw):.0f} deg '
+                           f'(re-record {zone}: desks moved?)')
+                    self.get_logger().warn(f'[fine] {why}')
+                    if a_d > 0.05 or abs(amcl[2]) > 0.09:
+                        return False, f'fine dock: {why}; AMCL says {a_d * 100:.0f} cm / {math.degrees(amcl[2]):.0f} deg off'
+                    return True, f'kept AMCL dock ({a_d * 100:.1f} cm, {math.degrees(amcl[2]):.1f} deg): {why}'
             if d > self.fine_max_offset:
                 return False, f'fine dock: scan match says {d * 100:.0f} cm away (wrong spot?)'
             if d < self.fine_tol and abs(eyaw) < self.fine_yaw_tol:
