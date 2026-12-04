@@ -126,6 +126,8 @@ class SkillServer(Node):
         self.zone_pose = p('zone_arm_pose', 'default').value  # vendor startup pose
         self.arm_move_s = p('arm_move_s', 2.5).value
         self.arm_state = None  # unknown at start: the first goto always sends the pose
+        self.arm_done_at = 0.0
+        self.arm_near_dist = p('arm_switch_distance', 0.6).value  # m before staging: arm -> zone pose
 
         skills = {
             'goto': self.goto,
@@ -227,7 +229,7 @@ class SkillServer(Node):
         return best[0], best[1], yaw, True
 
     # ---------------- Nav2 ----------------
-    def nav_to(self, x, y, yaw):
+    def nav_to(self, x, y, yaw, near_cb=None, near_dist=0.6):
         if not self.nav.wait_for_server(timeout_sec=5.0):
             return False, 'navigate_to_pose action server not available (is navigation running?)'
         goal = NavigateToPose.Goal()
@@ -238,7 +240,15 @@ class SkillServer(Node):
         ps.pose.orientation.z = math.sin(yaw / 2.0)
         ps.pose.orientation.w = math.cos(yaw / 2.0)
         goal.pose = ps
-        send = self.nav.send_goal_async(goal)
+        fired = []
+
+        def feedback(fb):
+            d = fb.feedback.distance_remaining
+            if near_cb is not None and not fired and 0.0 < d < near_dist:
+                fired.append(d)
+                near_cb()
+
+        send = self.nav.send_goal_async(goal, feedback_callback=feedback)
         if not wait_future(send, 10.0) or not send.result().accepted:
             return False, 'goal rejected'
         handle = send.result()
@@ -369,7 +379,7 @@ class SkillServer(Node):
             return (yaml.safe_load(f) or {}).get('zones', {}) or {}
 
     # ---------------- arm poses (through /servo_controller, so TF stays in sync) ----------------
-    def arm_to(self, name):
+    def arm_to(self, name, wait=True):
         if name == self.arm_state:
             return True, 'arm already in ' + name
         if name == 'default':
@@ -388,10 +398,19 @@ class SkillServer(Node):
                 return False, f'arm pose {name} servo {i}={p} outside 0..1000'
             msg.position.append(ServoPosition(id=i, position=float(p)))
         self.arm_pub.publish(msg)
-        self.get_logger().info(f'[arm] -> {name} ({self.arm_move_s:.1f} s)')
-        time.sleep(self.arm_move_s + 0.3)
+        self.get_logger().info(f'[arm] -> {name} ({self.arm_move_s:.1f} s{"" if wait else ", robot keeps moving"})')
         self.arm_state = name
+        self.arm_done_at = time.time() + self.arm_move_s + 0.3
+        if wait:
+            self.arm_wait()
         return True, 'arm ' + name
+
+    def arm_wait(self):
+        """Block until the last arm move has finished (no-op if it already has)."""
+        left = self.arm_done_at - time.time()
+        if left > 0:
+            time.sleep(left)
+        return max(0.0, left)
 
     def goto(self, zone):
         zones = self.load_zones()  # re-read each call so re-recorded zones apply immediately
@@ -402,7 +421,7 @@ class SkillServer(Node):
 
         # arm to the driving pose: camera looks backward, covering the lidar's blind rear
         # (sweep checked collision-free with arm.path_free; never > 3 mm past the front edge)
-        ok, msg = self.arm_to(self.drive_pose)
+        ok, msg = self.arm_to(self.drive_pose, wait=False)   # swings while we undock / drive off
         if not ok:
             return False, msg
 
@@ -422,15 +441,14 @@ class SkillServer(Node):
         if staged:
             self.get_logger().info(
                 f'[goto] staging {math.hypot(sx - z["x"], sy - z["y"]) * 100:.0f} cm from {zone}')
-        ok, msg = self.nav_to(sx, sy, syaw)
+        # arm back to the zone pose WHILE approaching (camera obstacles pause by themselves once the
+        # arm leaves 'nav'); started arm_switch_distance before the staging pose, so no stop for it
+        ok, msg = self.nav_to(sx, sy, syaw, near_cb=lambda: self.arm_to(self.zone_pose, wait=False),
+                              near_dist=self.arm_near_dist)
         if not ok:
             return False, f'nav to {"staging of " if staged else ""}{zone}: {msg}'
         steps.append(f'nav {time.time() - t0:.1f}s')
-
-        # arm back to the zone pose before docking (the zone reference scans were recorded with it)
-        ok, msg = self.arm_to(self.zone_pose)
-        if not ok:
-            return False, msg
+        self.arm_to(self.zone_pose, wait=False)   # no-op if already triggered (short trips)
 
         # 2. dock: final straight approach with a 1 cm lidar buffer
         if staged:
@@ -445,7 +463,11 @@ class SkillServer(Node):
             if not ok:
                 return False, f'{zone}: ' + '; '.join(steps)
             self.docked_at = zone
-        # 3. fine dock: scan matching to the reference scan (mm, independent of AMCL)
+        # 3. fine dock: scan matching to the reference scan (mm, independent of AMCL).
+        # The reference scans were recorded in the zone arm pose: make sure it has arrived.
+        waited = self.arm_wait()
+        if waited > 0.05:
+            steps.append(f'waited {waited:.1f}s for arm')
         ok, msg = self.fine_dock(zone)
         steps.append(msg)
         if not ok:
