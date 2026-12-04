@@ -97,6 +97,7 @@ PARAMS = {
     'require_closeup': False,  # True: pick/stack fail if the close-up look does not see the cube
     'vlm_timeout': 40.0,       # s
     'button_refine': True,     # second /vlm/detect from close by before pressing
+    'button_reject_dist': 0.05,  # m: a red 'cube' this close to the VLM button is the button
     'depth_levels': True,      # stack level from the registered depth image at the detection pixel
     'depth_level_tol': 0.012,  # m: depth top height must be this close to a level's top plane
     'detect_stacked': False,   # True: use the detection's 3D z to decide floor / on-a-cube (PnP z is noisy)
@@ -625,8 +626,15 @@ class Manipulation:
         cubes = self._cluster([d for d in dets if d['color'] in COLORS], self.p['min_hits'])
         uncolored = sum(1 for d in dets if d['color'] not in COLORS)
         out = []
+        # the YOLO model also fires on the RED BUTTON as Red_Cube (seen in the sim with the real model):
+        # drop red "cubes" where the VLM put the button
+        buttons = [(float(b['x']), float(b['y'])) for b in self._items('button', zone)]
         for c in cubes:
             pm = self._apply(Tmb, c['p'])
+            if c['color'] == 'red' and any(math.hypot(pm[0] - bx, pm[1] - by) < self.p['button_reject_dist']
+                                           for bx, by in buttons):
+                notes.append(f'red detection at ({pm[0]:.2f},{pm[1]:.2f}) is the button: ignored')
+                continue
             out.append({'label': f'cube_{c["color"]}', 'zone': zone, 'x': round(float(pm[0]), 4),
                         'y': round(float(pm[1]), 4), 'z': round(float(pm[2]), 4),
                         'conf': round(float(c['conf']), 3), 'source': 'yolo'})
