@@ -1,0 +1,39 @@
+# team5_sim world description. Map frame == simulator world frame (the saved map IS the ground truth).
+map: ~/ros2_ws/src/slam/maps/arena.yaml
+zones_file: ~/ros2_ws/src/demo_mission/config/arena_zones.yaml
+
+wall_height: 0.40          # m, map walls extruded for the camera
+# TABLE HEIGHT IS UNKNOWN (question for the team). 0.0 = items lie on the floor (what skills_impl assumes,
+# floor_z 0.007). Tables >= lidar_z are seen by the lidar, tables > ground_clearance block the robot body.
+# Override with sim.launch.py table_height:=0.10
+table_height: 0.0
+
+# Table tops (map frame, m): from the robot's front edge at the zone pose to the obstacle behind, where the
+# arm reaches (base x 0.12..0.45, |y| < 0.35). The zone poses in arena_zones.yaml face them.
+# Front edges 1 cm in front of the robot body at the zone pose (the real zone poses were recorded touching them).
+tables:
+  zone_1: {x: [-0.159, 0.133], y: [1.17, 1.57]}
+  zone_2: {x: [1.629, 1.840], y: [1.20, 1.50]}
+  zone_3: {x: [-0.059, 0.178], y: [-1.63, -1.28]}
+# The map's blobs at the zones are NOT seen by the real lidar in the zone reference scans recorded on
+# 2026-12-02 (demo_mission/config/zone_scans: the lidar sees through to the wall behind; at zone_3 the robot
+# even stands inside the mapped blob). So occupied map cells whose centre is in these rectangles are removed
+# for the sim lidar, the robot collision check and the camera (AMCL / Nav2 still use the unchanged map).
+lidar_clear:
+  zone_1: {x: [-0.14, 0.15], y: [1.16, 1.58]}
+  zone_2: {x: [1.68, 1.84], y: [1.16, 1.55]}
+  zone_3: {x: [0.09, 0.25], y: [-1.62, -1.26]}
+lidar_z: 0.157             # lidar beam height: tables at least this tall are seen by the lidar
+ground_clearance: 0.03     # tables taller than this block the robot body
+
+pictures: [horse, apple, cat, bicycle, cow, bird, zebra, dog, airplane]
+cube_size: 0.03
+picture_size: 0.15         # m, square card standing at the back edge of the table, facing the zone pose
+hole_size: 0.12            # m, square opening; "the hole takes the whole table": centred on the table
+hole_depth: 0.08
+button: {radius: 0.022, height: 0.012, base: 0.07, base_height: 0.015}
+cube_yaw_max_deg: 20       # random cube yaw (robot frame)
+item_min_sep: 0.075        # m, centre-to-centre between random items
+# where random items may go, in the zone's robot frame (zone pose): arm sweet spot
+reach_x: [0.18, 0.38]
+reach_y: [-0.15, 0.15]

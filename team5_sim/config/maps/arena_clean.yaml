@@ -1,0 +1,11 @@
+# arena.yaml with the stale zone blobs removed (team5_sim experiment, see sim_world.yaml lidar_clear)
+free_thresh: 0.25
+image: arena_clean.pgm
+mode: trinary
+negate: 0
+occupied_thresh: 0.65
+origin:
+- -0.259
+- -1.93
+- 0
+resolution: 0.05

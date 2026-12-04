@@ -1,0 +1,3 @@
+Picture textures: Noto Color Emoji PNGs (512 px), googlefonts/noto-emoji tag v2.047, Apache License 2.0.
+https://raw.githubusercontent.com/googlefonts/noto-emoji/v2.047/png/512/emoji_u<code>.png
+horse 1f40e, apple 1f34e, cat 1f408, bicycle 1f6b2, cow 1f404, bird 1f426, zebra 1f993, dog 1f415, airplane 2708
