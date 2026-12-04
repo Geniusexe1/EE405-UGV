@@ -59,4 +59,6 @@ updating, re-flashing or copying vendor packages, and before blaming the vendor 
 - **TF follows COMMANDED joints, not measured ones.** `joint_states` is the last command sent through `/servo_controller`. An arm posed by hand, or moved by any other path, makes TF wrong until that pose is commanded.
 - **The IMU is mounted upside down.** TF handles it, but the raw gyro z is negated.
 - **The lidar is mounted at 180°** (front = scan angle π), with range_min 0.15 m.
+- **The lidar is blind behind the robot.** The arm's base column sits right behind it, so the raw `/scan_raw` has NO returns from ±105° to 180° (robot frame), whatever the arm pose. The vendor filter (`peripherals/config/lidar_filters_config_a1.yaml`, `LaserScanAngularBoundsFilterInPlace` −1.6..1.6 rad in the lidar frame) blanks the whole rear 184° of `/scan`. AMCL, the costmaps and ICP docking all run on the front half only. Rear sensing comes from the depth camera in the `nav` arm pose (B5). Narrowing the filter would win ~30° at the sides, but the zone reference scans would then need re-recording.
+- **Depth camera minimum range is ~0.2–0.3 m.** Closer surfaces return 0 (no depth).
 - **The vendor "init" action is servos 500/765/15/220** (camera 30° down, facing forward). `init_pose.yaml`'s 500/750/0/375 is the "horizontal" preset.
