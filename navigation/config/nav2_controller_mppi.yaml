@@ -118,7 +118,7 @@ controller_server:
         lookahead_dist: 0.6           # m along the path for the reference direction
         deadband: 0.05                # rad (~3 deg) of misalignment that costs nothing
         threshold_to_consider: 0.5    # off within 0.5 m of goal; GoalAngleCritic sets final heading
-        narrow_half_width: 0.22       # obstacle within this on BOTH sides of the path ahead (gap < 0.44 m): forward/backward only
+        narrow_half_width: 0.0        # narrow-gap mode OFF (2026-12-04: gap changes made it worse); 0.22 = forward/backward only in gaps < 0.44 m
         side_penalty: 0.6             # prefer the lidar side leading: extra cost for sideways...
         back_penalty: 0.6             # ...and backward travel
       # VelocityDeadbandCritic:
