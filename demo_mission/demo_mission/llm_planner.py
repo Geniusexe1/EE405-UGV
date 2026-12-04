@@ -578,9 +578,11 @@ class OllamaBackend:
 class GeminiBackend:
     name = 'gemini'
 
-    def __init__(self, model='gemini-3.5-flash-lite', timeout=30.0):
-        if 'flash' not in model:
-            raise ValueError('only Gemini Flash models are allowed (CLAUDE.md rule)')
+    def __init__(self, model='gemini-3.5-flash-lite', timeout=30.0, fallback_models=()):
+        self.models = [model] + [m for m in fallback_models if m and m != model]
+        for m in self.models:
+            if 'flash' not in m:
+                raise ValueError(f'{m}: only Gemini Flash models are allowed (CLAUDE.md rule)')
         self.model, self.timeout, self._client = model, timeout, None
 
     def available(self):
@@ -602,11 +604,17 @@ class GeminiBackend:
         contents = [types.Content(role='model' if m['role'] == 'assistant' else 'user',
                                   parts=[types.Part(text=m['content'])])
                     for m in messages if m['role'] != 'system']
-        r = self._client.models.generate_content(
-            model=self.model, contents=contents,
-            config=types.GenerateContentConfig(system_instruction=system, temperature=0,
-                                               response_mime_type='application/json'))
-        return r.text or ''
+        err = None
+        for m in self.models:   # 503 "high demand" / 429 quota on one model -> try the next Flash model
+            try:
+                r = self._client.models.generate_content(
+                    model=m, contents=contents,
+                    config=types.GenerateContentConfig(system_instruction=system, temperature=0,
+                                                       response_mime_type='application/json'))
+                return r.text or ''
+            except Exception as e:  # noqa: BLE001
+                err = e
+        raise err
 
 
 # =============================== planner core ===============================
@@ -673,13 +681,14 @@ class Planner:
 
 
 def make_backends(order, ollama_url='http://localhost:11434', ollama_model='qwen2.5:3b', ollama_timeout=90.0,
-                  gemini_model='gemini-3.5-flash-lite', gemini_timeout=30.0):
+                  gemini_model='gemini-3.5-flash-lite', gemini_timeout=30.0,
+                  gemini_fallback_models=('gemini-2.5-flash', 'gemini-3.1-flash-lite')):
     out = []
     for name in order:
         if name == 'ollama':
             out.append(OllamaBackend(ollama_url, ollama_model, ollama_timeout))
         elif name == 'gemini':
-            out.append(GeminiBackend(gemini_model, gemini_timeout))
+            out.append(GeminiBackend(gemini_model, gemini_timeout, gemini_fallback_models))
         else:
             raise ValueError(f'unknown backend {name}')
     return out
@@ -704,7 +713,8 @@ def main():
                 p('ollama_model', 'qwen2.5:3b').value,
                 float(p('ollama_timeout', 90.0).value),
                 p('gemini_model', 'gemini-3.5-flash-lite').value,
-                float(p('gemini_timeout', 30.0).value)),
+                float(p('gemini_timeout', 30.0).value),
+                list(p('gemini_fallback_models', ['gemini-2.5-flash', 'gemini-3.1-flash-lite']).value)),
                 max_retries=int(p('max_retries', 2).value),
                 log=lambda s: self.get_logger().info(s),
                 backend_budget_s=float(p('backend_budget_s', 120.0).value))

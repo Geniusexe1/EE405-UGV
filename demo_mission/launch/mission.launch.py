@@ -1,11 +1,71 @@
-"""Starts the demo_mission nodes. Nav2 (navigation.launch.py map:=arena), the robot controller
-and the depth camera are started separately; see CLAUDE.md "How to run"."""
+"""Demo layer: world model, VLM, planner, TTS, (ASR), mission manager, skill server.
+
+Does NOT start Nav2, the robot controller or the depth camera: those come from
+  ros2 launch navigation navigation.launch.py map:=arena
+(and YOLO from `ros2 launch yolo_detector pose_estimation.launch.py`). See CLAUDE.md "How to run".
+
+  ros2 launch demo_mission mission.launch.py                       # typed commands: /mission/command
+  ros2 launch demo_mission mission.launch.py asr:=true             # + asr_node; /mission/start listens
+  ros2 launch demo_mission mission.launch.py skill_server:=false   # skill_server runs in its own terminal
+  ros2 launch demo_mission mission.launch.py backends:="[ollama,gemini]" dry_run:=true
+
+Args:
+  asr (false)           start asr_node and let mission_manager get the command via /asr/listen on /mission/start
+  skill_server (true)   start skill_server here (false: run it separately, e.g. for debugging)
+  backends ([gemini,ollama])  planner backend order (Gemini Flash first: same latency as local qwen2.5:3b,
+                        no repairs needed, and no 2 GB RAM load next to Nav2/YOLO; ollama = offline fallback)
+  dry_run (false)       mission_manager prints skill calls instead of calling them
+  skip_explore (false)  plan from the current world model (no goto/scan of the zones)
+  return_home (false)   goto home at the end of the mission
+"""
+from typing import List
+
 from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument
+from launch.conditions import IfCondition
+from launch.substitutions import LaunchConfiguration as LC
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
-    names = ['skill_server', 'world_model_node', 'vlm_detector', 'llm_planner', 'tts_node', 'mission_manager']
-    return LaunchDescription([
-        Node(package='demo_mission', executable=n, name=n, output='screen') for n in names
+    args = [
+        DeclareLaunchArgument('asr', default_value='false'),
+        DeclareLaunchArgument('skill_server', default_value='true'),
+        DeclareLaunchArgument('backends', default_value='[gemini,ollama]'),
+        DeclareLaunchArgument('dry_run', default_value='false'),
+        DeclareLaunchArgument('skip_explore', default_value='false'),
+        DeclareLaunchArgument('return_home', default_value='false'),
+    ]
+
+    def node(exe, params=None, condition=None):
+        return Node(package='demo_mission', executable=exe, name=exe, output='screen',
+                    parameters=params or [], condition=condition, emulate_tty=True)
+
+    return LaunchDescription(args + [
+        node('skill_server', condition=IfCondition(LC('skill_server'))),
+        node('world_model_node'),
+        node('vlm_detector'),
+        node('llm_planner', [{
+            'backends': ParameterValue(LC('backends'), value_type=List[str]),
+            'ollama_model': 'qwen2.5:3b',
+            'ollama_timeout': 90.0,
+            'gemini_model': 'gemini-3.5-flash-lite',
+            'gemini_fallback_models': ['gemini-2.5-flash', 'gemini-3.1-flash-lite'],
+            'warmup': False,          # never preload ollama (2 GB RAM) while Nav2/YOLO run
+            'max_retries': 2,
+        }]),
+        node('tts_node'),
+        node('asr_node', [{'backend': 'whisper_server', 'model': 'base.en', 'gemini_fallback': True}],
+             condition=IfCondition(LC('asr'))),
+        node('mission_manager', [{
+            'skill_prefix': '/skill',
+            'use_asr': ParameterValue(LC('asr'), value_type=bool),
+            'dry_run': ParameterValue(LC('dry_run'), value_type=bool),
+            'skip_explore': ParameterValue(LC('skip_explore'), value_type=bool),
+            'return_home': ParameterValue(LC('return_home'), value_type=bool),
+            'speak_progress': True,
+            'max_retries': 1,
+            'plan_timeout': 240.0,
+        }]),
     ])

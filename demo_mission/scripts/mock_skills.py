@@ -77,6 +77,7 @@ class MockSkills(Node):
         self.asr_text = p('asr_text', '').value
         if self.asr_text:
             self.create_service(Trigger, '/asr/listen', self.asr_cb, callback_group=other)
+            self.cmd_pub = self.create_publisher(String, '/mission/command', 10)   # like the real asr_node
         self.publish()
         self.get_logger().info(f'mock skills at {prefix}/*, world={list(self.truth["zones"].items())}')
 
@@ -116,6 +117,7 @@ class MockSkills(Node):
 
     def asr_cb(self, req, res):
         time.sleep(2.0 * self.scale)
+        self.cmd_pub.publish(String(data=self.asr_text))
         res.success, res.message = True, self.asr_text
         self.get_logger().info(f'/asr/listen -> {self.asr_text!r}')
         return res
