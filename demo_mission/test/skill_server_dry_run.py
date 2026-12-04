@@ -168,7 +168,7 @@ class Sim(Node):
 
 def main():
     rclpy.init(args=['--ros-args', '-p', 'manip_dry_run:=true', '-p', f'zones_file:={ZONES.name}',
-                     '-p', 'skill_wait_s:=1.0', '-p', f'table_height:={TH}', '-p', 'reach_dr:=0.0'])
+                     '-p', 'skill_wait_s:=1.0', '-p', f'table_height:={TH}', '-p', 'reach_dr:=0.0', '-p', 'arm_calib_file:=none'])
     from demo_mission.skill_server import SkillServer
     srv = SkillServer()
     sim = Sim()

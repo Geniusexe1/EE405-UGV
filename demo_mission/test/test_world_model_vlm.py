@@ -151,3 +151,21 @@ def test_moved_cube_replaces_instead_of_averaging():
     assert len(it) == 1 and abs(it[0]['x'] - 0.03) < 1e-9 and abs(it[0]['y'] - 1.24) < 1e-9
     ws.merge({'label': 'cube_green', 'x': 0.04, 'y': 1.24, 'z': 0.18, 'conf': 0.9, 'source': 'yolo'})  # small: average
     assert 0.03 < it[0]['x'] < 0.04
+
+
+def test_arm_calibration_inverts_a_position_dependent_error():
+    import numpy as np
+    from demo_mission.skills_impl import Manipulation
+    m = Manipulation.__new__(Manipulation)
+
+    def real(c):   # fake arm: overshoots 1.5 cm forward + 5 % further out, drifts left with x
+        return np.array([c[0] * 1.05 + 0.015, c[1] + 0.03 * (c[0] - 0.2) + 0.002 * np.sin(20 * c[1])])
+    pts = []
+    for x in (0.20, 0.27, 0.34):
+        for y in (0.10, 0.0, -0.10):
+            r = real((x, y))
+            pts.append([x, y, float(r[0]), float(r[1])])
+    m.calib = {'points': pts}
+    for want in ([0.25, 0.05], [0.30, -0.07], [0.22, 0.0], [0.33, 0.09]):
+        got = real(m._calib_cmd(np.array(want)))
+        assert np.linalg.norm(got - want) < 0.002, (want, got)

@@ -171,7 +171,8 @@ class SkillServer(Node):
         self.table_height = p('table_height', 0.0).value
         # arm reach calibration (radial, m; see skills_impl PARAMS['reach_dr'])
         self.manip = Manipulation(self, dry_run=self.dry_run, table_height=self.table_height,
-                                  params={'reach_dr': p('reach_dr', -0.020).value})
+                                  params={'reach_dr': p('reach_dr', -0.020).value,
+                                          'arm_calib_file': p('arm_calib_file', '~/ros2_ws/src/demo_mission/config/arm_calib.yaml').value})
 
         skills = {
             'goto': self.goto,
@@ -180,6 +181,8 @@ class SkillServer(Node):
             'place_on': lambda a: self._manip(self.manip.place_on, a),
             'press_button': lambda a: self._manip(self.manip.press_button, a),
             'arm_default': lambda a: self._manip(self.manip.arm_default, a),
+            # 'hover x y' | 'measure' | 'save' | 'clear' | 'off' | 'status'  (scripts/arm_calib.py)
+            'arm_calib': lambda a: self._manip(self.manip.arm_calib, a),
         }
         for name, fn in skills.items():
             self.create_service(SetString, f'/skill/{name}',
@@ -385,6 +388,8 @@ class SkillServer(Node):
         status = result.result().status
         if status == GoalStatus.STATUS_SUCCEEDED:
             return True, 'ok'
+        if self.aborted():      # /skill/stop cancelled the goal (result may arrive before the flag check)
+            return False, 'stopped'
         return False, f'navigation ended with status {status}'
 
     # ---------------- straight-line creep with 1 cm lidar buffer ----------------

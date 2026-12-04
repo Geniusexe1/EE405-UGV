@@ -25,6 +25,15 @@ ros2 topic echo /world_model/items                                     # watch
 ```
 Never call skills by hand while `mission_manager` is running.
 
+## Arm calibration (do first, and again if the desk height changes)
+Robot docked at a zone, skill_server + YOLO running, no mission:
+```
+python3 ~/ros2_ws/src/demo_mission/scripts/arm_calib.py
+```
+At each of 9 grid points the closed gripper hovers just above cube height; slide a cube centred under the
+fingertips, press Enter (hands off), the camera measures it. Saved to `config/arm_calib.yaml` and used at once
+(replaces `reach_dr`). Commit the yaml.
+
 ## Steps
 1. **Stop with nothing running**
    ```

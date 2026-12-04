@@ -36,10 +36,12 @@ the gripper read (used by test/manip_dry_run.py).
 """
 import json
 import math
+import os
 import threading
 import time
 
 import numpy as np
+import yaml
 from geometry_msgs.msg import Pose
 from interfaces.srv import SetString
 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -109,6 +111,7 @@ PARAMS = {
     # then still grabbing the far edge of the cube -> -0.020.
     # Tune with skill_server -p reach_dr:=...  (+ = reach further).
     'reach_dr': -0.020,
+    'arm_calib_file': '~/ros2_ws/src/demo_mission/config/arm_calib.yaml',  # '' = none; replaces reach_dr when loaded
     'max_cube_range': 0.50,    # m from the robot centre: scan_zone ignores cubes further away (desk ends ~0.47)
 }
 
@@ -142,6 +145,10 @@ class Manipulation:
         # (grasp/place heights, ray-plane intersections, stack levels). 0.0 = items on the floor.
         self.table_height = float(table_height)
         self.p['floor_z'] = float(self.p['floor_z']) + self.table_height
+        self.calib = None               # {'points': [[cmd_x, cmd_y, act_x, act_y], ...]} base frame
+        self._calib_new = []            # points collected by /skill/arm_calib this session
+        self._calib_hover = None
+        self._load_calib()
         cb = ReentrantCallbackGroup()
         # set by /skill/stop; checked before every step. skill_server shares its own Event (node.skill_abort).
         ev = getattr(node, 'skill_abort', None)
@@ -559,12 +566,17 @@ class Manipulation:
         cl.sort(key=lambda c: (-c['n'], np.linalg.norm(c['p'][:2] - p_base[:2])))
         return cl[0], f'close-up {cl[0]["n"]} hits'
 
-    def _plan_vertical(self, p_low, up, yaw=None, q5=None):
+    def _plan_vertical(self, p_low, up, yaw=None, q5=None, raw=False):
         """(q_pre, q_low) with the same tilt, tool down; or (None, reason)."""
         p_low = np.asarray(p_low, float).copy()
-        r = math.hypot(p_low[0], p_low[1])
-        if r > 0.05 and self.p['reach_dr']:
-            p_low[:2] *= (r + self.p['reach_dr']) / r
+        if raw:
+            pass
+        elif self.calib:
+            p_low[:2] = self._calib_cmd(p_low[:2])
+        else:
+            r = math.hypot(p_low[0], p_low[1])
+            if r > 0.05 and self.p['reach_dr']:
+                p_low[:2] *= (r + self.p['reach_dr']) / r
         q_low, tilt = arm.ik_down(p_low, yaw=yaw, q5=q5)
         if q_low is None:
             return None, f'unreachable ({tilt}) at base ({p_low[0]:.3f}, {p_low[1]:.3f}, {p_low[2]:.3f})'
@@ -602,6 +614,101 @@ class Manipulation:
 
     def scan_zone(self, arg='', zone=None):
         return self._locked(self._scan_zone, arg, zone)
+
+    # ======================= arm calibration =======================
+    # Commanded fingertip xy != real xy by up to ~2 cm and the error depends on where on the desk.
+    # /skill/arm_calib: hover the closed gripper at a commanded point, the user slides a cube centred
+    # under it, the close-up camera (same look as pick) measures where the cube = the fingertips really
+    # are. The fitted map (affine + inverse-distance residuals) turns a wanted xy into a commanded xy.
+    def _load_calib(self):
+        path = os.path.expanduser(str(self.p.get('arm_calib_file') or ''))
+        self.calib = None
+        if path and os.path.exists(path):
+            try:
+                with open(path) as f:
+                    c = yaml.safe_load(f) or {}
+                if len(c.get('points') or []) >= 1:
+                    self.calib = c
+                    self.log.info(f'arm calibration: {len(c["points"])} points from {path} (reach_dr ignored)')
+            except Exception as e:
+                self.log.error(f'arm calibration {path}: {e}')
+
+    def _calib_cmd(self, xy):
+        """Wanted (real) fingertip xy -> xy to command."""
+        P = np.asarray(self.calib['points'], float)
+        C, A = P[:, :2], P[:, 2:4]
+        xy = np.asarray(xy, float)
+        if len(P) >= 4:
+            X = np.hstack([A, np.ones((len(A), 1))])
+            M, *_ = np.linalg.lstsq(X, C, rcond=None)
+            base = np.append(xy, 1.0) @ M
+            res = C - X @ M
+        else:
+            base = xy + (C - A).mean(0)
+            res = (C - A) - (C - A).mean(0)
+        d = np.linalg.norm(A - xy, axis=1)
+        if d.min() < 1e-6:
+            return base + res[d.argmin()]
+        w = 1.0 / d ** 2
+        return base + (w[:, None] * res).sum(0) / w.sum()
+
+    def arm_calib(self, arg='', zone=None):
+        return self._locked(self._arm_calib, arg, zone)
+
+    def _arm_calib(self, arg, zone):
+        a = arg.split()
+        cmd = a[0] if a else 'status'
+        fz, cs = self.p['floor_z'], self.p['cube_size']
+        if cmd == 'hover':
+            x, y = float(a[1]), float(a[2])
+            p_hov = np.array([x, y, fz + cs + 0.006])        # fingertips 6 mm above a cube's top
+            plan, msg = self._plan_vertical(p_hov, 0.05, q5=0.0, raw=True)
+            if plan is None:
+                return False, f'hover ({x:.3f}, {y:.3f}): {msg}'
+            self._gripper(arm.GRIPPER_CLOSE)
+            self._move(plan[0], 1.2)
+            self._move(plan[1], 1.2, check_path=False)
+            self._calib_hover = (x, y, plan[0])
+            return True, f'hovering at commanded ({x:.3f}, {y:.3f}): slide a cube centred under the fingers, then measure'
+        if cmd == 'measure':
+            if self._calib_hover is None:
+                return False, 'hover first'
+            x, y, q_pre = self._calib_hover
+            self._move(q_pre, 1.0, check_path=False)
+            q = arm.closeup_pose(np.array([x, y, fz]))
+            if q is None:
+                return False, 'no close-up pose'
+            self._move(q, 1.0)
+            dets = [d for d in self.collect_cubes() if np.linalg.norm(d['p'][:2] - [x, y]) < 0.06]
+            if not dets:
+                return False, 'no cube seen within 6 cm of the hover point'
+            cl = self._cluster(dets, 1)
+            cl.sort(key=lambda c: -c['n'])
+            act = cl[0]['p'][:2]
+            self._calib_new.append([round(x, 4), round(y, 4), round(float(act[0]), 4), round(float(act[1]), 4)])
+            self._calib_hover = None
+            e = act - [x, y]
+            return True, (f'point {len(self._calib_new)}: commanded ({x:.3f}, {y:.3f}) -> real ({act[0]:.3f}, {act[1]:.3f}): '
+                          f'error forward {e[0] * 1000:+.0f} mm, left {e[1] * 1000:+.0f} mm ({cl[0]["n"]} hits)')
+        if cmd == 'save':
+            if len(self._calib_new) < 3:
+                return False, f'only {len(self._calib_new)} points; need >= 3'
+            path = os.path.expanduser(str(self.p['arm_calib_file']))
+            with open(path, 'w') as f:
+                yaml.safe_dump({'table_height': self.table_height, 'stamp': time.strftime('%Y-%m-%d %H:%M'),
+                                'points': self._calib_new,
+                                'note': 'cmd_x, cmd_y, real_x, real_y (base_footprint, m); /skill/arm_calib'}, f)
+            self._load_calib()
+            fit = [np.linalg.norm(self._calib_cmd(pt[2:4]) - pt[:2]) for pt in self._calib_new]
+            return True, f'saved {len(self._calib_new)} points to {path} (fit residual max {max(fit) * 1000:.1f} mm)'
+        if cmd == 'clear':
+            self._calib_new = []
+            return True, 'session points cleared (saved file untouched)'
+        if cmd == 'off':
+            self.calib = None
+            return True, 'calibration disabled until restart (reach_dr used)'
+        return True, (f'{len(self._calib_new)} new points; loaded file: '
+                      f'{len(self.calib["points"]) if self.calib else 0} points')
 
     def pick(self, arg, zone=None):
         return self._locked(self._pick, arg, zone)
