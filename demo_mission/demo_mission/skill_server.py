@@ -548,6 +548,18 @@ class SkillServer(Node):
             return False, f'unknown zone {zone!r}; known: {sorted(zones)}'
         t0 = time.time()
         steps = []
+        # skill_server (re)started while the robot sits docked at a zone: it doesn't remember that,
+        # so infer it from the pose (Nav2 can't start from inside its own buffer)
+        if self.docked_at is None:
+            try:
+                rx, ry, _ = self.robot_pose()
+                for zn, zz in zones.items():
+                    if math.hypot(rx - float(zz['x']), ry - float(zz['y'])) < 0.12 and self.staging_pose(zz)[3]:
+                        self.docked_at = zn
+                        steps.append(f'robot found docked at {zn}')
+                        break
+            except Exception:
+                pass
         # already docked at this zone (e.g. a mission's first exploration goto): don't drive, just
         # re-check the position by scan matching. Driving off would start Nav2 inside its own buffer.
         if self.docked_at == zone:
