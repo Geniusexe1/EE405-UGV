@@ -117,11 +117,13 @@ PARAMS = {
     'reach_dr': -0.020,
     'arm_calib_file': '~/ros2_ws/src/demo_mission/config/arm_calib.yaml',  # '' = none; replaces reach_dr when loaded
     'calib_residual_weight': 0.5,
-    # extra grab offset per stack level, base frame [forward, left, up] m, on top of the calibration.
-    # Hardware 2026-12-05: level-1 grabs held the cube by its top back corner -> 1 cm forward, 1.5 cm down.
+    # Correction of the calibration's bias at each cube level, base frame [forward, left, up] m. Applied to every
+    # fingertip target at that level: pick of a level-L cube AND place that puts the held cube at level L
+    # (place on a level-(L-1) cube, or level 1 on the desk). Hardware 2026-12-05: level-1 grabs held the top back
+    # corner -> [+1, 0, -1.5] cm; with it green-on-red (level 2) was good. Same offset at every level (user).
     'grasp_offset_l1': [0.010, 0.0, -0.015],
-    'grasp_offset_l2': [0.0, 0.0, 0.0],
-    'grasp_offset_l3': [0.0, 0.0, 0.0],
+    'grasp_offset_l2': [0.010, 0.0, -0.015],
+    'grasp_offset_l3': [0.010, 0.0, -0.015],
     'calib_grip_pulse': 430,   # arm_calib: gripper open just wider than a cube (held cube reads ~510)
     # arm sags when stretched: fingertips end lower the further out (real robot 2026-12-05, 16.5 cm desk:
     # 0 mm at 0.20 m, ~5 mm at 0.27 m, ~10 mm at 0.34 m) -> command this much higher per m beyond r0
@@ -190,7 +192,6 @@ class Manipulation:
             self._tfl = TransformListener(self.tf, node)
         self.lock = threading.Lock()
         self.holding = None             # colour held, 'unknown', or None
-        self.held_offset = np.zeros(3)  # grasp_offset used when the held cube was picked (place repeats it)
         self.world = None               # last /world_model/items dict
         self.last_scan = {}             # zone -> list of cube detections (map frame) from our last scan
         self._cubes = []                # (t_recv, [det dicts]) from /yolo_detector/cubes
@@ -702,6 +703,9 @@ class Manipulation:
                 extra = f', yaw {math.degrees(yaw_cv):.0f} deg from image'
         return best, f'close-up {best["n"]} hits' + extra
 
+    def _level_offset(self, level):
+        return np.asarray(self.p.get(f'grasp_offset_l{int(level)}', [0.0, 0.0, 0.0]), float)
+
     def _plan_vertical(self, p_low, up, yaw=None, q5=None, raw=False):
         """(q_pre, q_low) with the same tilt, tool down; or (None, reason)."""
         p_low = np.asarray(p_low, float).copy()
@@ -1074,7 +1078,7 @@ class Manipulation:
             return False, f'{color} cube not confirmed: {cmsg}'
         fz, cs = self.p['floor_z'], self.p['cube_size']
         bottom = fz + (level - 1) * cs         # from the stack level, not the (noisy) detection z
-        off = np.asarray(self.p.get(f'grasp_offset_l{level}', [0.0, 0.0, 0.0]), float)
+        off = self._level_offset(level)
         p_grasp = np.array([pb[0], pb[1], bottom + self.p['grasp_height']]) + off
         plan, pmsg = self._plan_vertical(p_grasp, self.p['approach'], yaw=yaw, q5=None if yaw is not None else 0.0)
         if plan is None:
@@ -1100,7 +1104,6 @@ class Manipulation:
             self.holding = None
             return False, f'pick {color}: dropped while lifting (gripper reads {g2})'
         self.holding = color
-        self.held_offset = off
         # one cube per colour in the arena: drop every world-model copy of it (place_on re-adds it)
         self._wm_remove(f'cube_{color}')
         pm = self._apply(Tmb, pb)
@@ -1145,6 +1148,7 @@ class Manipulation:
         clearance = self.p['place_clearance']
         info = ''
         place_yaw = None       # cube targets: the target's measured yaw (held cube gets turned to it)
+        place_level = 1        # level the held cube will sit at
         if target.startswith('cube_'):
             col = target[5:]
             if col not in COLORS:
@@ -1159,6 +1163,7 @@ class Manipulation:
                 return False, (f'{target} already has {", ".join(o["label"] for o in above)} on top; '
                                f'place on the top cube instead')
             level = self._level(item.get('z'))   # 1 = target on the floor, 2 = on one cube, ...
+            place_level = level + 1
             c, info = self._closeup(pb, col, level)
             if c is not None:
                 pb = c['p']
@@ -1209,8 +1214,8 @@ class Manipulation:
         else:
             return False, f'unknown target {target!r} (cube_<c>|hole|next_to:<picture>|zone_N)'
 
-        # the fingers hold the cube where pick gripped it: same offset from the cube's reference point
-        p_rel = spot + [0, 0, clearance + self.p['grasp_height']] + self.held_offset
+        # level the placed cube ends up at -> that level's correction (pick used its own level's)
+        p_rel = spot + [0, 0, clearance + self.p['grasp_height']] + self._level_offset(place_level)
         plan, pmsg = self._plan_vertical(p_rel, self.p['approach'], yaw=place_yaw,
                                          q5=None if place_yaw is not None else 0.0)
         if plan is None:
@@ -1226,7 +1231,6 @@ class Manipulation:
         self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
         placed = self.holding
         self.holding = None
-        self.held_offset = np.zeros(3)
         pm = self._apply(Tmb, spot)
         if placed in COLORS:
             z_c = spot[2] + cs / 2 if target != 'hole' else spot[2]   # resting centre (after the drop)
