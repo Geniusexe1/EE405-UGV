@@ -75,10 +75,18 @@ NUM = {'one': '1', 'won': '1', 'two': '2', 'to': '2', 'too': '2', 'three': '3', 
 FIXES = [  # common whisper confusions in this domain
     (r'\b(read|rad|rid)\b(?=\s+(cube|block|one)\b)', 'red'),
     (r'\bblew\b', 'blue'), (r'\bgrey?n\b', 'green'),
-    (r'\bq(?:ue)?be?s?\b|\bcubic\b|\bkube\b', 'cube'),
-    (r'\bstuck\b', 'stack'), (r'\bwhole\b', 'hole'),
-    (r'\bzones?\b', 'zone'),
+    (r'\bq(?:ue)?be?s?\b|\bcubic\b|\bkube\b|\bcoob\b', 'cube'),
+    (r'\b(stuck|sack|snack|stag)\b', 'stack'), (r'\bwhole\b', 'hole'),
+    (r'\bzones\b', 'zone'),
 ]
+
+
+def fix_words(text):
+    """Apply FIXES (case-insensitive) but keep the sentence as is: 'Sack blue on red' -> 'stack blue on red'.
+    This is what goes to /mission/command (unless publish_normalized)."""
+    for pat, rep in FIXES:
+        text = re.sub(pat, rep, text, flags=re.I)
+    return text
 
 
 def clean_transcript(text):
@@ -222,6 +230,17 @@ class Mic:
 def rms_db(frame):
     x = frame.astype(np.float32)
     return 20 * np.log10(np.sqrt(np.mean(x * x)) + 1e-3) - 90.3  # dBFS
+
+
+def speech_seconds(pcm, margin_db=5.0, min_db=-55.0):
+    """Seconds of 30 ms frames louder than max(noise floor + margin, min_db). The floor is the 10th
+    percentile frame level. Used to skip silent clips: whisper hallucinates its prompt on silence."""
+    n = len(pcm) // FRAME
+    if n == 0:
+        return 0.0
+    db = np.array([rms_db(pcm[i * FRAME:(i + 1) * FRAME]) for i in range(n)])
+    floor = np.percentile(db, 10)
+    return float(np.sum(db > max(floor + margin_db, min_db))) * FRAME / SR
 
 
 class EnergyVAD:
@@ -521,6 +540,7 @@ def main():
                                  end_silence_s=p('vad_end_silence', 0.8).value,
                                  max_utt_s=p('max_utterance', 12.0).value)
 
+            self.min_speech_s = float(p('min_speech_s', 0.25).value)  # quieter clips are not transcribed
             http_port = int(p('http_port', 8765).value)             # remote mic (PC client); 0 = off
             http_host = p('http_host', '0.0.0.0').value
 
@@ -596,6 +616,13 @@ def main():
             info = {} if info is None else info
             t0 = time.monotonic()
             backend = self.backend
+            sp = speech_seconds(pcm)
+            if sp < self.min_speech_s:
+                self.get_logger().info(f'ASR [{source}]: {len(pcm) / SR:.1f}s clip has only {sp:.2f}s of '
+                                       'speech-level audio -> ignored (silence)')
+                info.update(text='', normalized='', backend='none', audio_s=round(len(pcm) / SR, 2),
+                            latency_s=0.0, published=False, error='no speech (too quiet)')
+                return ''
             with self.engine_lock:
                 try:
                     raw = clean_transcript(self.engine.transcribe(pcm))
@@ -626,7 +653,7 @@ def main():
                 'text': raw, 'normalized': norm, 'backend': backend,
                 'audio_s': round(len(pcm) / SR, 2), 'latency_s': round(dt, 2)})))
             if publish and raw:
-                cmd = norm if self.publish_normalized else raw
+                cmd = norm if self.publish_normalized else fix_words(raw)
                 if self.wake_word:
                     if not norm.startswith(self.wake_word):
                         self.get_logger().info('no wake word -> not a command')

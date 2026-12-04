@@ -134,6 +134,9 @@ def send(robot, port, wav_bytes, publish=True, timeout=60):
     if r.status_code != 200:
         print(f'  robot: HTTP {r.status_code}: {j.get("error")}')
         return j
+    if j.get('error'):
+        print(f'  robot: {j["error"]} (speak louder / closer, or check --list-devices)')
+        return j
     sent = 'sent to mission' if j.get('published') else 'NOT a command (not published)'
     print(f'  "{j.get("text", "")}"   [{j.get("backend")}, asr {j.get("latency_s")} s, round trip {dt:.2f} s, '
           f'{sent}]')
