@@ -104,6 +104,10 @@ PARAMS = {
     'hint_dist': 0.06,         # m, detection <-> known stacked cube (world model z) match radius
     'on_top_xy': 0.025,        # m, a cube within this xy of another and >= half a cube higher sits on it
     'optical_frame': 'depth_cam_color_optical_frame',
+    # arm calibration: radial correction of every commanded tcp position (pick/place/press). Real robot
+    # 2026-12-04, table 16.5 cm, cube 28 cm out: fingertips closed 1.2 cm beyond the cube -> -0.012.
+    # Tune with skill_server -p reach_dr:=...  (+ = reach further).
+    'reach_dr': -0.012,
 }
 
 
@@ -555,6 +559,10 @@ class Manipulation:
 
     def _plan_vertical(self, p_low, up, yaw=None, q5=None):
         """(q_pre, q_low) with the same tilt, tool down; or (None, reason)."""
+        p_low = np.asarray(p_low, float).copy()
+        r = math.hypot(p_low[0], p_low[1])
+        if r > 0.05 and self.p['reach_dr']:
+            p_low[:2] *= (r + self.p['reach_dr']) / r
         q_low, tilt = arm.ik_down(p_low, yaw=yaw, q5=q5)
         if q_low is None:
             return None, f'unreachable ({tilt}) at base ({p_low[0]:.3f}, {p_low[1]:.3f}, {p_low[2]:.3f})'

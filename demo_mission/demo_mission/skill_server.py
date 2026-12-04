@@ -169,7 +169,9 @@ class SkillServer(Node):
         self.dry_run = p('manip_dry_run', False).value
         # zone items stand on tables: table_height (m above the floor) raises every grasp/place/look plane
         self.table_height = p('table_height', 0.0).value
-        self.manip = Manipulation(self, dry_run=self.dry_run, table_height=self.table_height)
+        # arm reach calibration (radial, m; see skills_impl PARAMS['reach_dr'])
+        self.manip = Manipulation(self, dry_run=self.dry_run, table_height=self.table_height,
+                                  params={'reach_dr': p('reach_dr', -0.012).value})
 
         skills = {
             'goto': self.goto,

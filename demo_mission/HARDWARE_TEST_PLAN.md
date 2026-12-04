@@ -61,6 +61,9 @@ Never call skills by hand while `mission_manager` is running.
 10. **press_button.** Watch the close-up VLM refinement. The reply should say `top NN mm from depth`, which is the button top measured from the depth image; compare it with a ruler. The press goes **6 mm** below that top (`press_depth`). If the real button needs more travel to click, raise it a little at a time (`Manipulation(node, params={'press_depth': 0.009})`); never go deeper than the button's travel.
 11. **Stop during pick.** The arm should freeze after its current move. Recover with `/skill/arm_default` or goto.
 
+## Before demo day
+- **Re-record all zones** (`zone_recorder`) once the arena is final. Give a good 2D Pose Estimate first and check the lidar points sit on the map walls: the recorder saves AMCL's pose.
+
 ## Watch throughout
 - **Servo end-stop warnings:** there should be none.
 - **RViz:** TF should follow the arm.
