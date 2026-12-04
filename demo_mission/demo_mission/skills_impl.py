@@ -117,6 +117,11 @@ PARAMS = {
     'reach_dr': -0.020,
     'arm_calib_file': '~/ros2_ws/src/demo_mission/config/arm_calib.yaml',  # '' = none; replaces reach_dr when loaded
     'calib_residual_weight': 0.5,
+    # extra grab offset per stack level, base frame [forward, left, up] m, on top of the calibration.
+    # Hardware 2026-12-05: level-1 grabs held the cube by its top back corner -> 1 cm forward, 1.5 cm down.
+    'grasp_offset_l1': [0.010, 0.0, -0.015],
+    'grasp_offset_l2': [0.0, 0.0, 0.0],
+    'grasp_offset_l3': [0.0, 0.0, 0.0],
     'calib_grip_pulse': 430,   # arm_calib: gripper open just wider than a cube (held cube reads ~510)
     # arm sags when stretched: fingertips end lower the further out (real robot 2026-12-05, 16.5 cm desk:
     # 0 mm at 0.20 m, ~5 mm at 0.27 m, ~10 mm at 0.34 m) -> command this much higher per m beyond r0
@@ -184,6 +189,7 @@ class Manipulation:
             self._tfl = TransformListener(self.tf, node)
         self.lock = threading.Lock()
         self.holding = None             # colour held, 'unknown', or None
+        self.held_offset = np.zeros(3)  # grasp_offset used when the held cube was picked (place repeats it)
         self.world = None               # last /world_model/items dict
         self.last_scan = {}             # zone -> list of cube detections (map frame) from our last scan
         self._cubes = []                # (t_recv, [det dicts]) from /yolo_detector/cubes
@@ -969,7 +975,8 @@ class Manipulation:
             return False, f'{color} cube not confirmed: {cmsg}'
         fz, cs = self.p['floor_z'], self.p['cube_size']
         bottom = fz + (level - 1) * cs         # from the stack level, not the (noisy) detection z
-        p_grasp = np.array([pb[0], pb[1], bottom + self.p['grasp_height']])
+        off = np.asarray(self.p.get(f'grasp_offset_l{level}', [0.0, 0.0, 0.0]), float)
+        p_grasp = np.array([pb[0], pb[1], bottom + self.p['grasp_height']]) + off
         plan, pmsg = self._plan_vertical(p_grasp, self.p['approach'], yaw=yaw, q5=None if yaw is not None else 0.0)
         if plan is None:
             self.arm_default()
@@ -994,6 +1001,7 @@ class Manipulation:
             self.holding = None
             return False, f'pick {color}: dropped while lifting (gripper reads {g2})'
         self.holding = color
+        self.held_offset = off
         # one cube per colour in the arena: drop every world-model copy of it (place_on re-adds it)
         self._wm_remove(f'cube_{color}')
         pm = self._apply(Tmb, pb)
@@ -1102,7 +1110,8 @@ class Manipulation:
         else:
             return False, f'unknown target {target!r} (cube_<c>|hole|next_to:<picture>|zone_N)'
 
-        p_rel = spot + [0, 0, clearance + self.p['grasp_height']]
+        # the fingers hold the cube where pick gripped it: same offset from the cube's reference point
+        p_rel = spot + [0, 0, clearance + self.p['grasp_height']] + self.held_offset
         plan, pmsg = self._plan_vertical(p_rel, self.p['approach'], yaw=place_yaw,
                                          q5=None if place_yaw is not None else 0.0)
         if plan is None:
@@ -1118,6 +1127,7 @@ class Manipulation:
         self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
         placed = self.holding
         self.holding = None
+        self.held_offset = np.zeros(3)
         pm = self._apply(Tmb, spot)
         if placed in COLORS:
             z_c = spot[2] + cs / 2 if target != 'hole' else spot[2]   # resting centre (after the drop)
