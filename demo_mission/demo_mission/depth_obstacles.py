@@ -17,9 +17,16 @@ from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
-from sensor_msgs.msg import CameraInfo, Image, PointCloud2, PointField
+import math
+import os
+
+import yaml
+from sensor_msgs.msg import CameraInfo, Image, JointState, PointCloud2, PointField
 from std_msgs.msg import Header
 from tf2_ros import Buffer, TransformListener
+
+
+RAD_PER_TICK = 240 / 360 * 2 * math.pi / 1000
 
 
 def quat_to_R(q):
@@ -44,16 +51,42 @@ class DepthObstacles(Node):
         self.max_height = p('max_height', 0.5).value        # above this: not an obstacle for us
         self.body = p('body_box', [-0.21, 0.21, -0.16, 0.16]).value  # x0,x1,y0,y1 to drop (footprint+4 cm)
         self.body_top = p('body_top', 0.55).value            # arm/gripper can be in view up to here
+        # Only the 'nav' arm pose is TF-verified (camera backward). In other poses (startup: camera
+        # 30 deg down at the floor with a ~8 deg TF pitch error; zones; picking) the floor or the arm's
+        # own work would be marked as obstacles, so we publish nothing unless the arm is in 'nav'.
+        self.require_pose = p('require_pose', 'nav').value      # '' = always publish
+        self.pose_tol = p('pose_tolerance_rad', 0.06).value      # ~14 servo pulses
+        self.pose_q = self._load_pose_q(self.require_pose) if self.require_pose else None
+        self.in_pose = self.pose_q is None
         self.K = None
         self.grid = None
         self.last_pub = 0.0
         self.tf = Buffer()
         TransformListener(self.tf, self)
         self.pub = self.create_publisher(PointCloud2, '/depth_obstacles/points', 2)
+        if self.pose_q is not None:
+            self.create_subscription(JointState, '/controller_manager/joint_states', self.joints_cb, 10)
         self.create_subscription(CameraInfo, self.info_topic, self.info_cb, qos_profile_sensor_data)
         self.create_subscription(Image, self.depth_topic, self.depth_cb, qos_profile_sensor_data)
         self.n = 0
         self.get_logger().info(f'{self.depth_topic} -> /depth_obstacles/points (step {self.step}, {self.rate} Hz)')
+
+    def _load_pose_q(self, name):
+        path = os.path.expanduser('~/ros2_ws/src/demo_mission/config/arm_poses.yaml')
+        try:
+            servos = (yaml.safe_load(open(path)) or {})[name]['servos']
+        except Exception as e:
+            self.get_logger().error(f'arm pose {name!r} not in {path} ({e}): camera obstacles DISABLED')
+            return {}
+        # servo_controller: all arm joints flipped, init 500 (see scripts/record_arm_pose.py)
+        return {f'joint{i}': (500 - servos[f'id{i}']) * RAD_PER_TICK for i in range(1, 6)}
+
+    def joints_cb(self, m):
+        js = dict(zip(m.name, m.position))
+        ok = bool(self.pose_q) and all(abs(js.get(j, 99.0) - q) < self.pose_tol for j, q in self.pose_q.items())
+        if ok != self.in_pose:
+            self.get_logger().info('arm in %r pose: camera obstacles %s' % (self.require_pose, 'ON' if ok else 'PAUSED'))
+        self.in_pose = ok
 
     def info_cb(self, m):
         if self.K is None:
@@ -63,7 +96,7 @@ class DepthObstacles(Node):
 
     def depth_cb(self, m):
         now = self.get_clock().now().nanoseconds * 1e-9
-        if self.K is None or now - self.last_pub < 1.0 / self.rate:
+        if self.K is None or not self.in_pose or now - self.last_pub < 1.0 / self.rate:
             return
         if m.encoding not in ('16UC1', 'mono16', '32FC1'):
             self.get_logger().warn(f'unsupported depth encoding {m.encoding}', throttle_duration_sec=10)
