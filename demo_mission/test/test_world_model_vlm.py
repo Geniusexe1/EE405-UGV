@@ -1,0 +1,121 @@
+"""Unit tests for world_model_node.WorldState and the pure vlm_detector helpers (no ROS graph needed).
+
+  cd ~/ros2_ws/src/demo_mission && PYTHONPATH=. python3 -m pytest -q test/test_world_model_vlm.py
+"""
+import numpy as np
+
+from demo_mission.vlm_detector import backproject, depth_in_box, parse_detections, to_label
+from demo_mission.world_model_node import WorldState
+
+
+def det(label, x=None, y=None, z=0.015, conf=0.9, zone='zone_1', source='yolo'):
+    return {'label': label, 'zone': zone, 'x': x, 'y': y, 'z': z if x is not None else None,
+            'conf': conf, 'source': source}
+
+
+def test_merge_same_cube_weighted_average():
+    w = WorldState()
+    w.merge(det('cube_red', 1.00, 0.00, conf=0.9))
+    w.merge(det('cube_red', 1.03, 0.00, conf=0.3))
+    items = w.snapshot()['items']
+    assert len(items) == 1
+    assert abs(items[0]['x'] - (0.9 * 1.0 + 0.3 * 1.03) / 1.2) < 1e-4
+    assert items[0]['n'] == 2 and items[0]['conf'] == 0.9
+
+
+def test_two_cubes_same_colour_far_apart():
+    w = WorldState()
+    w.merge(det('cube_red', 1.0, 0.0))
+    w.merge(det('cube_red', 1.2, 0.0))
+    w.merge(det('cube_blue', 1.0, 0.0))
+    assert [i['label'] for i in w.snapshot()['items']] == ['cube_red', 'cube_red', 'cube_blue']
+
+
+def test_moved_object_converges_because_weight_is_capped():
+    w = WorldState(merge_dist={'hole': 0.15})
+    for _ in range(20):
+        w.merge(det('hole', 1.0, 0.0, source='vlm'))
+    for _ in range(6):
+        w.merge(det('hole', 1.1, 0.0, source='vlm'))
+    (it,) = w.snapshot()['items']
+    assert it['x'] > 1.07   # 23 % per observation with max_weight 3, conf 0.9
+
+
+def test_picture_votes_and_zone_map():
+    w = WorldState()
+    w.merge(det('pic_horse', 2.0, 1.0, conf=0.9, source='vlm'))
+    w.merge(det('pic_pony', 2.1, 1.0, conf=0.5, source='vlm'))
+    w.merge(det('pic_dog', 0.0, 3.0, conf=0.8, zone='zone_2', source='vlm'))
+    s = w.snapshot()
+    assert [i['label'] for i in s['items']] == ['pic_horse', 'pic_dog']
+    assert s['zones'] == {'zone_1': {'picture': 'horse'}, 'zone_2': {'picture': 'dog'}}
+    # two more "pony" votes overturn the name
+    w.merge(det('pic_pony', 2.05, 1.0, conf=0.5, source='vlm'))
+    w.merge(det('pic_pony', None, conf=0.5, source='vlm'))
+    assert w.snapshot()['zones']['zone_1']['picture'] == 'pony'
+    assert len(w.snapshot()['items']) == 2
+
+
+def test_detection_without_xyz():
+    w = WorldState()
+    w.merge(det('button', None, source='vlm'))
+    w.merge(det('button', 0.5, 0.5, source='vlm'))       # same zone -> fills in position
+    w.merge(det('button', None, zone='zone_3', source='vlm'))
+    items = w.snapshot()['items']
+    assert len(items) == 2 and items[0]['x'] == 0.5 and items[0]['n'] == 2
+
+
+def test_remove_variants_and_rescan():
+    w = WorldState()
+    w.merge(det('cube_red', 1.0, 0.0))
+    w.merge(det('cube_blue', 1.5, 0.0))
+    w.merge(det('pic_cat', 1.2, 0.5, source='vlm'))
+    w.merge(det('cube_red', 3.0, 0.0, zone='zone_2'))
+    assert w.remove('zone_2:cube_red') == 1
+    assert w.remove('cube_blue') == 1
+    assert w.remove('zone_1') == 2
+    s = w.snapshot()
+    assert s['items'] == [] and s['zones'] == {'zone_1': {'picture': 'cat'}}   # picture name kept
+    w.merge(det('cube_green', 1.0, 0.0))
+    assert w.remove(f"id:{w.snapshot()['items'][0]['id']}") == 1
+    w.reset()
+    assert w.snapshot() == {'items': [], 'zones': {}}
+
+
+def test_deterministic_output():
+    seq = [det('cube_red', 1.0, 0.0), det('pic_cat', 1.2, 0.5), det('cube_red', 1.01, 0.0), det('hole', 2, 2)]
+    a, b = WorldState(), WorldState()
+    for d in seq:
+        a.merge(d)
+        b.merge(d)
+    sa, sb = a.snapshot(), b.snapshot()
+    for s in (sa, sb):
+        for it in s['items']:
+            it.pop('stamp')
+    assert sa == sb
+
+
+def test_parse_detections_variants():
+    raw = '```json\n[{"label":"picture","name":"Horse","box_2d":[100,200,300,400],"confidence":0.9},' \
+          '{"label":"hole","box_2d":[500,500,600,700]},{"label":"cube","box_2d":[1,2,3,4]},' \
+          '{"label":"button","box_2d":[5,5,1,1]}]\n```'
+    d = parse_detections(raw)
+    assert [to_label(x) for x in d] == ['pic_horse', 'hole']
+    assert parse_detections('[]') == []
+    assert parse_detections('{"label":"picture","box_2d":[0,0,10,10]}') == []   # no name -> dropped
+    assert parse_detections('[{"label":"picture","name":"paper","box_2d":[0,0,10,10]}]') == []
+
+
+def test_depth_in_box_and_backprojection():
+    depth = np.zeros((360, 640), np.float32)
+    depth[100:200, 200:300] = 0.5
+    u, v, d, how = depth_in_box(depth, [100 / 360 * 1000, 200 / 640 * 1000, 200 / 360 * 1000, 300 / 640 * 1000])
+    assert how == 'box_median' and abs(d - 0.5) < 1e-6 and abs(u - 250) < 1 and abs(v - 150) < 1
+    # box over invalid depth -> nearest valid pixel within the search margin
+    u, v, d, how = depth_in_box(depth, [100 / 360 * 1000, 320 / 640 * 1000, 200 / 360 * 1000, 360 / 640 * 1000])
+    assert how == 'nearest' and abs(d - 0.5) < 1e-6
+    _, _, d, how = depth_in_box(np.zeros((360, 640), np.float32), [0, 0, 100, 100])
+    assert d is None and how == 'none'
+    K = [500.0, 0, 320, 0, 500.0, 180, 0, 0, 1]
+    p = backproject(320 + 50, 180 - 25, 1.0, K)
+    assert np.allclose(p, [0.1, -0.05, 1.0])
