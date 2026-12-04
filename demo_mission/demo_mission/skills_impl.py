@@ -120,12 +120,16 @@ def _yaw_of(q):
 
 
 class Manipulation:
-    def __init__(self, node, dry_run=False, params=None):
+    def __init__(self, node, dry_run=False, params=None, table_height=0.0):
         self.node = node
         self.log = node.get_logger()
         self.dry_run = dry_run
         self.p = dict(PARAMS)
         self.p.update(params or {})
+        # items stand on a table table_height m above the floor: every support plane moves up with it
+        # (grasp/place heights, ray-plane intersections, stack levels). 0.0 = items on the floor.
+        self.table_height = float(table_height)
+        self.p['floor_z'] = float(self.p['floor_z']) + self.table_height
         cb = ReentrantCallbackGroup()
         # set by /skill/stop; checked before every step. skill_server shares its own Event (node.skill_abort).
         ev = getattr(node, 'skill_abort', None)

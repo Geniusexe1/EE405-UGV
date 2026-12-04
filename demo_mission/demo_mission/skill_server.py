@@ -106,6 +106,8 @@ class SkillServer(Node):
         super().__init__('skill_server')
         p = self.declare_parameter
         p('zones_file', DEFAULT_ZONES_FILE)
+        p('scans_dir', SCANS_DIR)              # zone_recorder reference scans <zone>.npy (fine dock)
+        p('arm_poses_file', ARM_POSES_FILE)    # named arm poses ('nav', ...)
         p('nav_timeout', 120.0)
         self.hl = p('footprint_half_length', 0.16).value    # measured 32 x 25 cm
         self.hw = p('footprint_half_width', 0.125).value
@@ -158,7 +160,9 @@ class SkillServer(Node):
         self.at_zone = None                   # zone of the last successful goto (None while driving)
         # manip_dry_run: log servo commands instead of publishing (test/skill_server_dry_run.py, domain 77)
         self.dry_run = p('manip_dry_run', False).value
-        self.manip = Manipulation(self, dry_run=self.dry_run)  # reuses self.tf; reentrant group inside
+        # zone items stand on tables: table_height (m above the floor) raises every grasp/place/look plane
+        self.table_height = p('table_height', 0.0).value
+        self.manip = Manipulation(self, dry_run=self.dry_run, table_height=self.table_height)
 
         skills = {
             'goto': self.goto,
@@ -422,7 +426,7 @@ class SkillServer(Node):
         return voxel_downsample(np.vstack([scan_to_points(m, self.lidar_tf) for m in scans]), 0.01)
 
     def fine_dock(self, zone):
-        path = os.path.join(SCANS_DIR, f'{zone}.npy')
+        path = os.path.join(os.path.expanduser(self.get_parameter('scans_dir').value), f'{zone}.npy')
         if not os.path.exists(path):
             return True, 'no reference scan (re-record zone for mm docking)'
         ref = np.load(path).astype(float)
@@ -470,7 +474,7 @@ class SkillServer(Node):
 
     # ---------------- goto ----------------
     def load_zones(self):
-        path = self.get_parameter('zones_file').value
+        path = os.path.expanduser(self.get_parameter('zones_file').value)
         with open(path) as f:
             return (yaml.safe_load(f) or {}).get('zones', {}) or {}
 
@@ -484,9 +488,11 @@ class SkillServer(Node):
             servos = DEFAULT_ARM_POSE
         else:
             try:
-                servos = (yaml.safe_load(open(ARM_POSES_FILE)) or {})[name]['servos']
+                poses_file = os.path.expanduser(self.get_parameter('arm_poses_file').value)
+                with open(poses_file) as f:
+                    servos = (yaml.safe_load(f) or {})[name]['servos']
             except Exception as e:
-                return False, f'arm pose {name!r} not found in {ARM_POSES_FILE}: {e}'
+                return False, f'arm pose {name!r} not found in {poses_file}: {e}'
         msg = ServosPosition()
         msg.duration = float(self.arm_move_s)
         msg.position_unit = 'pulse'
