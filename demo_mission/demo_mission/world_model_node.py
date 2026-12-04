@@ -128,6 +128,11 @@ class WorldState:
             if d['x'] is not None:
                 jumped = (self.unique_cubes and self.kind(d['label']) == 'cube' and it['x'] is not None
                           and math.hypot(d['x'] - it['x'], d['y'] - it['y']) >= self.merge_dist['cube'])
+                if d.get('level_checked') and it.get('placed') and d['z'] is not None and it['z'] is not None \
+                        and abs(d['z'] - it['z']) > 0.015:
+                    # scan_zone checked the stack level and disagrees with our placed height: the cube was
+                    # moved (by hand / knocked off). Take the scan's position (real robot 2026-12-05).
+                    jumped = True
                 if it['x'] is None or placed or jumped:
                     # our own place_on knows exactly where it put the cube: take it as is.
                     # jumped: the one cube of this colour is seen far from its stored spot -> it moved

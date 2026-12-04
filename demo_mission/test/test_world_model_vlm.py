@@ -212,3 +212,20 @@ def test_anchor_ignores_amcl_jumps_but_follows_odom():
     assert abs(np.linalg.norm(m.T_map_base()[:2, 3] - T0[:2, 3]) - 0.10) < 1e-9
     m.clear_anchor()
     assert np.allclose(m.T_map_base()[:2, 3], [1.3, 1.8])          # after goto: live AMCL again
+
+
+def test_scan_checked_level_overrides_placed_height():
+    from demo_mission.world_model_node import WorldState
+    ws = WorldState(unique_cubes=True)
+    ws.merge({'label': 'cube_green', 'x': 0.15, 'y': 1.52, 'z': 0.217, 'conf': 1.0, 'source': 'place'})   # on red
+    it = [v for v in ws.items.values() if v['label'] == 'cube_green'][0]
+    ws.merge({'label': 'cube_green', 'x': 0.16, 'y': 1.53, 'z': 0.187, 'conf': 0.9, 'source': 'yolo'})   # plain YOLO
+    assert abs(it['z'] - 0.217) < 1e-9                       # placed height kept against unchecked YOLO z
+    ws.merge({'label': 'cube_green', 'x': 0.17, 'y': 1.55, 'z': 0.187, 'conf': 0.9, 'source': 'yolo',
+              'level_checked': True})                         # moved by hand back onto the desk, 3 cm away
+    assert abs(it['z'] - 0.187) < 1e-9 and not it.get('placed')
+    ws.merge({'label': 'cube_blue', 'x': 0.30, 'y': 1.40, 'z': 0.217, 'conf': 1.0, 'source': 'place'})
+    ws.merge({'label': 'cube_blue', 'x': 0.305, 'y': 1.40, 'z': 0.218, 'conf': 0.9, 'source': 'yolo',
+              'level_checked': True})                         # scan agrees: still on the tower
+    b = [v for v in ws.items.values() if v['label'] == 'cube_blue'][0]
+    assert b['placed'] and abs(b['z'] - 0.217) < 1e-9
