@@ -142,7 +142,11 @@ def launch_setup(context):
     wheel_limiter = Node(package='demo_mission', executable='wheel_limiter', name='wheel_limiter',
                          output='screen', remappings=remappings)
 
-    return [wheel_limiter,
+    # Team5: depth camera -> filtered obstacle cloud for both costmaps' voxel layers
+    depth_obstacles = Node(package='demo_mission', executable='depth_obstacles', name='depth_obstacles',
+                           output='screen', remappings=remappings)
+
+    return [wheel_limiter, depth_obstacles,
             stdout_linebuf_envvar,
             declare_namespace_cmd,
             declare_use_namespace_cmd,

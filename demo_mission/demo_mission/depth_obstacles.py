@@ -39,9 +39,9 @@ class DepthObstacles(Node):
         self.base = p('base_frame', 'base_footprint').value
         self.step = int(p('step', 4).value)
         self.rate = float(p('rate', 8.0).value)
-        self.min_range = p('min_range', 0.12).value
-        self.max_range = p('max_range', 2.0).value
-        self.max_height = p('max_height', 0.45).value       # above this: not an obstacle for us
+        self.min_range = p('min_range', 0.25).value   # Dabai depth is invalid closer than ~0.2-0.3 m
+        self.max_range = p('max_range', 2.5).value
+        self.max_height = p('max_height', 0.5).value        # above this: not an obstacle for us
         self.body = p('body_box', [-0.21, 0.21, -0.16, 0.16]).value  # x0,x1,y0,y1 to drop (footprint+4 cm)
         self.body_top = p('body_top', 0.55).value            # arm/gripper can be in view up to here
         self.K = None

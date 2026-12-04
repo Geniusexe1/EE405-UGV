@@ -151,7 +151,20 @@ local_costmap:
         z_voxels: 16
         max_obstacle_height: 2.0
         mark_threshold: 0
-        observation_sources: scan
+        observation_sources: scan depth_cam
+        depth_cam:   # Team5: depth camera (arm 'nav' pose looks backward) via demo_mission/depth_obstacles
+          topic: /depth_obstacles/points
+          data_type: "PointCloud2"
+          sensor_frame: depth_cam_color_optical_frame
+          marking: True
+          clearing: True
+          min_obstacle_height: 0.05
+          max_obstacle_height: 0.5
+          obstacle_max_range: 2.5
+          obstacle_min_range: 0.0
+          raytrace_max_range: 3.0
+          raytrace_min_range: 0.0
+          expected_update_rate: 0.0
         scan:
           topic: /scan
           max_obstacle_height: 2.0
@@ -185,11 +198,30 @@ global_costmap:
       footprint: "[[0.165, 0.125], [0.165, -0.125], [-0.165, -0.125], [-0.165, 0.125]]"   # measured 33x25 cm, base centred
       resolution: 0.05
       track_unknown_space: true
-      plugins: ["static_layer", "inflation_layer"]
-      obstacle_layer:
-        plugin: "nav2_costmap_2d::ObstacleLayer"
+      plugins: ["static_layer", "voxel_layer", "inflation_layer"]   # Team5: live lidar + camera obstacles
+      voxel_layer:
+        plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: True
-        observation_sources: scan
+        publish_voxel_map: False
+        origin_z: 0.0
+        z_resolution: 0.05
+        z_voxels: 16
+        max_obstacle_height: 2.0
+        mark_threshold: 0
+        observation_sources: scan depth_cam
+        depth_cam:   # Team5: depth camera (arm 'nav' pose looks backward) via demo_mission/depth_obstacles
+          topic: /depth_obstacles/points
+          data_type: "PointCloud2"
+          sensor_frame: depth_cam_color_optical_frame
+          marking: True
+          clearing: True
+          min_obstacle_height: 0.05
+          max_obstacle_height: 0.5
+          obstacle_max_range: 2.5
+          obstacle_min_range: 0.0
+          raytrace_max_range: 3.0
+          raytrace_min_range: 0.0
+          expected_update_rate: 0.0
         scan:
           topic: /scan
           max_obstacle_height: 2.0
