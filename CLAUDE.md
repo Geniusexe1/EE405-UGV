@@ -119,6 +119,7 @@ cd manipulation_experiment && python3 run_iql.py
 Legend: ✅ done · 🟡 partial/untested · ⬜ stub exists · ⏳ not started · ❌ blocked
 
 ## Changelog (newest first)
+- 2026-12-04 A(+Claude): local inflation 0.08 m (user), global 0.18/15, MPPI batch 700, gap test by perpendicular search (< 0.44 m). Collisions rely on MPPI footprint check + gap assist. Next: retest gap.
 - 2026-12-04 A(+Claude): reverted camera-marks-at-lidar-height (not the cause). Global inflation 0.26/10 → 0.18/15 (smaller aura, hug obstacles). Next: retest gap.
 - 2026-12-04 A(+Claude): gap still hit walls → wheel_limiter gap assist (lidar side clearance: slow 0.12 m/s, centre, no sliding into < 1.5 cm). Footprint 32×25 cm (measured). Next: retest gap.
 - 2026-12-04 A(+Claude): tight gap: global plan went through, MPPI refused (inscribed-band penalty 300/pt). CostCritic critical_cost 300→20; local costmap 2.5 cm; camera pad 0; camera only in local costmap. Next: retest gap.
