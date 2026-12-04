@@ -5,8 +5,8 @@
 import json
 import os
 
-from demo_mission.llm_planner import (Planner, WorldIndex, normalize_and_repair, parse_llm_output,
-                                      validate_plan)
+from demo_mission.llm_planner import (Planner, WorldIndex, _sanitize_skill, normalize_and_repair,
+                                      parse_llm_output, parse_stack_goals, validate_plan)
 
 WORLD_JSON = json.load(open(os.path.join(os.path.dirname(__file__), '..', 'scripts', 'mock_world.json')))
 WORLD = WorldIndex(WORLD_JSON)
@@ -112,3 +112,129 @@ def test_wrong_zones_repaired():
     raw = P(('goto', 'zone_1'), ('pick', 'blue'), ('goto', 'zone_2'), ('place_on', 'cube_red'), ('done', ''))
     fixed, _ = normalize_and_repair(raw, WORLD, 'zone_3')
     assert fixed == P(('goto', 'zone_2'), ('pick', 'blue'), ('goto', 'zone_1'), ('place_on', 'cube_red'), ('done', ''))
+
+
+def test_sanitize_copied_signatures():
+    # real qwen2.5:3b output (2026-12-04 bench): signature copied into the skill field
+    assert _sanitize_skill('goto(zone): zone_1', 'zone_1') == ('goto', 'zone_1')
+    assert _sanitize_skill('pick(color): red', '') == ('pick', 'red')
+    assert _sanitize_skill('press_button()', '') == ('press_button', '')
+    assert _sanitize_skill('place_on(target): next_to:horse', '') == ('place_on', 'next_to:horse')
+    steps, _, _ = parse_llm_output('{"plan": [{"skill": "goto(zone): zone_2", "arg": "zone_2"}, '
+                                   '{"skill": "pick(color): blue", "arg": "blue"}]}')
+    assert [(s['skill'], s['arg']) for s in steps] == [('goto', 'zone_2'), ('pick', 'blue')]
+
+
+def test_no_redundant_goto_after_repair():
+    # qwen: goto zone_2 before place_on hole (hole is in zone_1, robot already there)
+    raw = P(('goto', 'zone_1'), ('pick', 'red'), ('goto', 'zone_2'), ('place_on', 'hole'), ('press_button', ''),
+            ('done', ''))
+    fixed, _ = normalize_and_repair(raw, WORLD, 'zone_3')
+    assert fixed == P(('goto', 'zone_1'), ('pick', 'red'), ('place_on', 'hole'), ('goto', 'zone_2'),
+                      ('press_button', ''), ('done', ''))
+
+
+# ------------------------------------------------------------------ multi-level stacks
+STACK_CMDS = {
+    'stack blue on red': [['red', 'blue']],
+    'Stack blue on red, then place green cube next to the horse': [['red', 'blue']],
+    'stack all cubes red then blue then green': [['red', 'blue', 'green']],
+    'stack all the cubes': [['*']],
+    'make a tower blue green red': [['blue', 'green', 'red']],
+    'stack red on blue on green': [['green', 'blue', 'red']],
+    'put the red cube on the green one, then press the button': [['green', 'red']],
+    'put the red cube in the hole and press the button': [],
+    'stack red, blue and green': [['red', 'blue', 'green']],
+}
+
+# mock world: red zone_1, blue zone_2, green zone_3 (robot starts in zone_3)
+RBG = P(('goto', 'zone_2'), ('pick', 'blue'), ('goto', 'zone_1'), ('place_on', 'cube_red'),
+        ('goto', 'zone_3'), ('pick', 'green'), ('goto', 'zone_1'), ('place_on', 'cube_blue'), ('done', ''))
+
+
+def test_parse_stack_goals():
+    for cmd, goal in STACK_CMDS.items():
+        assert parse_stack_goals(cmd) == goal, cmd
+
+
+def test_three_level_stack_valid():
+    assert validate_plan(RBG, WORLD, 'zone_3', 'stack all cubes red then blue then green') is None
+    assert validate_plan(RBG, WORLD, 'zone_3', 'stack green on blue on red') is None
+    assert validate_plan(RBG, WORLD, 'zone_3', 'stack all the cubes') is None
+
+
+def test_three_level_stack_wrong_order_rejected():
+    # builds red<green<blue, command wants red<blue<green
+    wrong = P(('goto', 'zone_3'), ('pick', 'green'), ('goto', 'zone_1'), ('place_on', 'cube_red'),
+              ('goto', 'zone_2'), ('pick', 'blue'), ('goto', 'zone_1'), ('place_on', 'cube_green'), ('done', ''))
+    assert validate_plan(wrong, WORLD, 'zone_3') is None          # physically fine
+    err = validate_plan(wrong, WORLD, 'zone_3', 'stack all cubes red then blue then green')
+    assert 'Wrong stack' in err and 'pick blue -> place_on cube_red' in err
+    # reversed: top named first
+    err = validate_plan(RBG, WORLD, 'zone_3', 'make a tower green blue red')
+    assert 'Wrong stack' in err
+
+
+def test_place_on_covered_cube_invalid_top_valid():
+    bad = P(('goto', 'zone_2'), ('pick', 'blue'), ('goto', 'zone_1'), ('place_on', 'cube_red'),
+            ('goto', 'zone_3'), ('pick', 'green'), ('goto', 'zone_1'), ('place_on', 'cube_red'), ('done', ''))
+    assert 'already has the blue cube on top' in validate_plan(bad, WORLD, 'zone_3')
+    assert validate_plan(RBG, WORLD, 'zone_3') is None              # on the top cube = fine
+
+
+def test_stack_all_incomplete_rejected():
+    two = P(('goto', 'zone_2'), ('pick', 'blue'), ('goto', 'zone_1'), ('place_on', 'cube_red'), ('done', ''))
+    assert 'ALL cubes' in validate_plan(two, WORLD, 'zone_3', 'stack all the cubes')
+
+
+def test_stack_missing_colour_needs_infeasible():
+    w = WorldIndex({'items': [it for it in WORLD_JSON['items'] if it['label'] != 'cube_green'],
+                    'zones': WORLD_JSON['zones']})
+    two = P(('goto', 'zone_2'), ('pick', 'blue'), ('goto', 'zone_1'), ('place_on', 'cube_red'), ('done', ''))
+    assert 'feasible' in validate_plan(two, w, 'zone_3', 'make a tower red blue green')
+
+
+def _world_with_stack():
+    """Blue already placed on red in zone_1 (as skills_impl publishes after place_on cube_red), green in the hole
+    variant is tested separately."""
+    items = [dict(it) for it in WORLD_JSON['items']]
+    red = next(it for it in items if it['label'] == 'cube_red')
+    blue = next(it for it in items if it['label'] == 'cube_blue')
+    blue.update(zone='zone_1', x=red['x'] + 0.005, y=red['y'] - 0.004, z=red['z'] + 0.031, source='place')
+    return {'items': items, 'zones': WORLD_JSON['zones']}
+
+
+def test_world_stack_in_summary_and_simulation():
+    w = WorldIndex(_world_with_stack())
+    assert w.on == {'red': 'blue'}
+    assert 'zone_1: picture=horse; cubes=red,blue; stack=red<blue (bottom<top); hole=yes' in w.summary()
+    # red is under blue: cannot pick; placing green on blue (the top) is fine, on red is not
+    assert 'stacked' in validate_plan(P(('goto', 'zone_1'), ('pick', 'red'), ('done', '')), w)
+    top = P(('goto', 'zone_3'), ('pick', 'green'), ('goto', 'zone_1'), ('place_on', 'cube_blue'), ('done', ''))
+    assert validate_plan(top, w, 'zone_3', 'stack green on blue') is None
+    assert validate_plan(top, w, 'zone_3', 'stack all cubes red then blue then green') is None
+    under = P(('goto', 'zone_3'), ('pick', 'green'), ('goto', 'zone_1'), ('place_on', 'cube_red'), ('done', ''))
+    assert 'already has' in validate_plan(under, w, 'zone_3')
+
+
+def test_cube_in_hole_not_usable():
+    items = [dict(it) for it in WORLD_JSON['items']]
+    hole = next(it for it in items if it['label'] == 'hole')
+    red = next(it for it in items if it['label'] == 'cube_red')
+    red.update(x=hole['x'] + 0.01, y=hole['y'], z=0.0, source='place')
+    w = WorldIndex({'items': items, 'zones': WORLD_JSON['zones']})
+    assert w.cubes['red'] == [] and w.in_hole == ['red']
+    assert 'Already in the hole' in w.summary()
+
+
+def test_wrong_stack_order_retried():
+    wrong = ('{"plan": [{"skill": "goto", "arg": "zone_1"}, {"skill": "pick", "arg": "red"}, '
+             '{"skill": "goto", "arg": "zone_2"}, {"skill": "place_on", "arg": "cube_blue"}, '
+             '{"skill": "done", "arg": ""}], "say": "x"}')
+    good = ('{"plan": [{"skill": "goto", "arg": "zone_2"}, {"skill": "pick", "arg": "blue"}, '
+            '{"skill": "goto", "arg": "zone_1"}, {"skill": "place_on", "arg": "cube_red"}, '
+            '{"skill": "done", "arg": ""}], "say": "ok"}')
+    b = FakeBackend([wrong, good])
+    ok, out = Planner([b], max_retries=2, log=lambda s: None).plan('stack blue on red', WORLD_JSON, 'zone_3')
+    assert ok and out['attempts'] == 2
+    assert 'Wrong stack' in b.seen[1][-1]['content']

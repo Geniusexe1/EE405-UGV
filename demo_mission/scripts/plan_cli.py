@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline planner test (no ROS, no robot): runs demo_mission.llm_planner.Planner on test commands.
 
-  PYTHONPATH=~/ros2_ws/src/demo_mission python3 plan_cli.py                       # all test commands, ollama then gemini
+  PYTHONPATH=~/ros2_ws/src/demo_mission python3 plan_cli.py                       # all test commands, gemini then ollama
   PYTHONPATH=~/ros2_ws/src/demo_mission python3 plan_cli.py --backends gemini
   PYTHONPATH=~/ros2_ws/src/demo_mission python3 plan_cli.py --backends ollama "stack blue on red"
 Options: --world <json file> (default mock_world.json next to this script), --robot-zone zone_3, -q (quiet)
@@ -26,7 +26,7 @@ COMMANDS = [
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('commands', nargs='*', default=COMMANDS)
-    ap.add_argument('--backends', default='ollama,gemini')
+    ap.add_argument('--backends', default='gemini,ollama')
     ap.add_argument('--world', default=os.path.join(HERE, 'mock_world.json'))
     ap.add_argument('--robot-zone', default='zone_3')
     ap.add_argument('--ollama-model', default='qwen2.5:3b')

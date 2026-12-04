@@ -7,6 +7,10 @@
     ok, msg = manip.place_on('cube_blue' | 'hole' | 'next_to:horse' | 'zone_2', zone='zone_1')
     ok, msg = manip.press_button('', zone='zone_1')
     ok, msg = manip.arm_default()
+    manip.abort.set()                                # running skill fails at its next step ("aborted")
+
+skill_server shares ONE abort Event with Manipulation (``manip.abort``): /skill/stop sets it, the next skill
+call clears it. A set abort never moves the arm; it only stops further commands.
 
 Every method returns (success: bool, message: str) and never raises on expected failures. Nothing moves
 until the whole motion (all IK solutions + collision checks) has been planned.
@@ -47,8 +51,10 @@ from demo_mission.common import LATCHED, dumps
 
 COLORS = ('red', 'green', 'blue')
 
-# Default pose after goto (driver/controller/config/init_pose.yaml servo section). Gripper untouched.
-DEFAULT_PULSES = [500, 750, 0, 375, 500]
+# Default pose = vendor startup pose (driver/controller/config/init_pose.yaml servo section) = the zone pose
+# skill_server.arm_to('default') sends (skill_server imports this list). Gripper untouched.
+# (500/750/0/375 is the vendor "horizontal" preset, NOT the startup pose.)
+DEFAULT_PULSES = [500, 765, 15, 220, 500]
 
 # Look poses, pulses for servos 1-5 (camera footprints computed with arm.camera_footprint, floor, base frame):
 LOOK_POSES = {
@@ -89,12 +95,18 @@ PARAMS = {
     'vlm_timeout': 40.0,       # s
     'button_refine': True,     # second /vlm/detect from close by before pressing
     'detect_stacked': False,   # True: use the detection's 3D z to decide floor / on-a-cube (PnP z is noisy)
+    'hint_dist': 0.06,         # m, detection <-> known stacked cube (world model z) match radius
+    'on_top_xy': 0.025,        # m, a cube within this xy of another and >= half a cube higher sits on it
     'optical_frame': 'depth_cam_color_optical_frame',
 }
 
 
 def _now():
     return time.monotonic()
+
+
+class Aborted(Exception):
+    """/skill/stop was called. Not a RuntimeError, so 'skip this look' handlers don't swallow it."""
 
 
 def _wait_future(fut, timeout):
@@ -115,7 +127,11 @@ class Manipulation:
         self.p = dict(PARAMS)
         self.p.update(params or {})
         cb = ReentrantCallbackGroup()
+        # set by /skill/stop; checked before every step. skill_server shares its own Event (node.skill_abort).
+        ev = getattr(node, 'skill_abort', None)
+        self.abort = ev if isinstance(ev, threading.Event) else threading.Event()
         self.io = arm.ArmIO(node, cb)
+        self.io.abort = self.abort
         if dry_run:
             self._sim_q = arm.pulses_to_q(DEFAULT_PULSES)
             self._sim_grip = 500
@@ -177,6 +193,14 @@ class Manipulation:
             elif i == arm.GRIPPER_ID:
                 self._sim_grip = self.sim_grip_closed_reading if v >= arm.GRIPPER_CLOSE else v
 
+    def check_abort(self):
+        if self.abort.is_set():
+            raise Aborted('stopped (/skill/stop)')
+
+    def _sleep(self, t):
+        if self.abort.wait(max(0.0, t)):
+            raise Aborted('stopped (/skill/stop)')
+
     # ======================= frames =======================
     def T_map_base(self):
         """4x4 map <- base_footprint, or None."""
@@ -213,13 +237,18 @@ class Manipulation:
         return R @ np.asarray(vec, float) + [tr.x, tr.y, tr.z]
 
     # ======================= perception =======================
-    def collect_cubes(self, window=None, settle=None):
+    def collect_cubes(self, window=None, settle=None, hints=()):
         """Detections taken from the current (static) arm pose, in base frame:
-        list of {'color', 'p' (cube centre, base), 'conf', 'yaw' (base, or None)}."""
+        list of {'color', 'p' (cube centre, base), 'conf', 'yaw' (base, or None), 'level'}.
+
+        Only the ray direction is trusted, so the cube's stack level picks the plane it is intersected
+        with. Default level 1 (on the floor). hints = [(color, xy_base, level)] for cubes known to be
+        stacked (world model z, e.g. towers we built): a detection of that colour (or without colour)
+        whose ray hits the hint's level plane within hint_dist of the hint xy gets that level."""
         window = self.p['look_window'] if window is None else window
         settle = self.p['settle'] if settle is None else settle
         t0 = _now() + settle
-        time.sleep(settle + window)
+        self._sleep(settle + window)
         q = self.io.joints()
         if q is None:
             return []
@@ -240,6 +269,20 @@ class Manipulation:
             direct = self._apply(C, v)
             level = int(np.clip(round((direct[2] - fz) / cs), 1, 3)) if self.p['detect_stacked'] else 1
             hit = arm.ray_floor_hit(C, v, fz + level * cs)
+            col = d.get('color')
+            col = col.lower().replace('_cube', '').replace('cube_', '') if isinstance(col, str) else None
+            best = None
+            for hcol, hxy, hlev in hints:
+                if col not in (hcol, None):
+                    continue
+                h = arm.ray_floor_hit(C, v, fz + hlev * cs)
+                if h is None:
+                    continue
+                dist = float(np.linalg.norm(h[:2] - np.asarray(hxy[:2], float)))
+                if dist < self.p['hint_dist'] and (best is None or dist < best[0]):
+                    best = (dist, hlev, h)
+            if best is not None:
+                level, hit = best[1], best[2]
             if hit is None:
                 continue
             centre = hit - np.array([0, 0, cs / 2])
@@ -252,8 +295,6 @@ class Manipulation:
                 xb = C[:3, :3] @ Rm[:, 0]
                 if abs(xb[2]) < 0.5:
                     yaw = math.atan2(xb[1], xb[0])
-            col = d.get('color')
-            col = col.lower().replace('_cube', '').replace('cube_', '') if isinstance(col, str) else None
             out.append({'color': col, 'p': centre, 'conf': float(d.get('conf', 0.5) or 0.5),
                         'yaw': yaw, 'level': level})
         return out
@@ -288,7 +329,10 @@ class Manipulation:
         req = SetString.Request()
         req.data = zone or ''
         fut = self.vlm.call_async(req)
-        if not _wait_future(fut, self.p['vlm_timeout']) or fut.result() is None:
+        t_end = _now() + self.p['vlm_timeout']
+        while not fut.done() and _now() < t_end:
+            self._sleep(0.05)
+        if not fut.done() or fut.result() is None:
             return None, 'vlm timeout'
         res = fut.result()
         dets = None
@@ -326,16 +370,28 @@ class Manipulation:
                 else:
                     raise RuntimeError(f'no collision-free path ({why})')
         for target in legs:
+            self.check_abort()
             d = self._duration(cur, target, min_d)
             self.io.move_q(target, d)
             cur = target
 
     def _gripper(self, pulse, d=0.8):
+        self.check_abort()
         self.io.gripper(pulse, d)
 
+    def at_default(self, tol=3):
+        """True if the last commanded servos 1-5 are within tol pulses of DEFAULT_PULSES (None: unknown)."""
+        q = self.io.joints()
+        if q is None:
+            return None
+        return bool(np.abs(arm.q_to_pulses(q) - np.asarray(DEFAULT_PULSES)).max() <= tol)
+
     def arm_default(self, arg='', zone=None):
-        """Servos 1-5 to the default (navigation) pose; the gripper is not touched."""
+        """Servos 1-5 to the default (zone / vendor startup) pose with a collision-checked path; no-op if
+        already there. The gripper is not touched."""
         try:
+            if self.at_default():
+                return True, 'arm already in default pose'
             self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
             return True, 'arm in default pose'
         except Exception as e:
@@ -364,13 +420,44 @@ class Manipulation:
                 best = (d, it, pb)
         return (best[1], best[2]) if best else (None, None)
 
-    def _closeup(self, p_base, color=None):
-        """Look at p_base from close by; return the matching detection (base frame) or None."""
+    def _level(self, z):
+        """Stack level of a cube from its centre z (1 = on the floor, 2 = on one cube, ...)."""
+        if z is None:
+            return 1
+        fz, cs = self.p['floor_z'], self.p['cube_size']
+        return int(np.clip(round((float(z) - fz) / cs + 0.5), 1, 4))
+
+    def _cubes_on_top(self, item):
+        """World-model cubes sitting on ``item`` (xy within on_top_xy, centre >= half a cube higher)."""
+        z0 = item.get('z') if item.get('z') is not None else self.p['floor_z'] + self.p['cube_size'] / 2
+        out = []
+        for o in self._items():
+            if o is item or not str(o.get('label', '')).startswith('cube_') or o.get('label') == item.get('label'):
+                continue
+            if math.hypot(o['x'] - item['x'], o['y'] - item['y']) < self.p['on_top_xy'] and \
+                    (o.get('z') or 0.0) > z0 + self.p['cube_size'] / 2:
+                out.append(o)
+        return out
+
+    def _stack_hints(self, Tbm):
+        """[(color, xy_base, level)] for world-model cubes above the floor (towers)."""
+        hints = []
+        for it in self._items():
+            lab = str(it.get('label', ''))
+            if lab.startswith('cube_') and self._level(it.get('z')) > 1:
+                pb = self._apply(Tbm, [it['x'], it['y'], it.get('z') or 0.0])
+                hints.append((lab[5:], pb[:2], self._level(it.get('z'))))
+        return hints
+
+    def _closeup(self, p_base, color=None, level=1):
+        """Look at p_base from close by; return the matching detection (base frame) or None.
+        level = known stack level of the cube (its ray is intersected with that top plane)."""
         q = arm.closeup_pose(p_base)
         if q is None:
             return None, 'no close-up pose'
         self._move(q, 1.0)
-        dets = self.collect_cubes()
+        hints = [(color, np.asarray(p_base[:2], float), level)] if level > 1 else []
+        dets = self.collect_cubes(hints=hints)
         cand = [d for d in dets if (color is None or d['color'] in (color, None))
                 and np.linalg.norm(d['p'][:2] - p_base[:2]) < self.p['closeup_match']]
         if not cand:
@@ -436,14 +523,16 @@ class Manipulation:
         if Tmb is None:
             return False, 'no TF map <- base_footprint (is navigation/AMCL running?)'
         notes, dets = [], []
+        hints = self._stack_hints(np.linalg.inv(Tmb))
         for name in SCAN_SEQUENCE:
+            self.check_abort()
             try:
                 self._move(arm.pulses_to_q(LOOK_POSES[name]), 1.2)
             except RuntimeError as e:
                 notes.append(f'{name}: skipped ({e})')
                 continue
             if name in CUBE_LOOKS or name in VLM_LOOKS:
-                got = self.collect_cubes()
+                got = self.collect_cubes(hints=hints)
                 dets += got
             if name in VLM_LOOKS:
                 _, m = self._call_vlm(zone)
@@ -481,6 +570,15 @@ class Manipulation:
         Tbm = np.linalg.inv(Tmb)
         item, pb = self._nearest(self._items(f'cube_{color}', zone), Tbm)
         src = 'world model'
+        level = 1
+        if item is not None:
+            above = self._cubes_on_top(item)
+            if above:
+                return False, (f'{color} cube has {", ".join(o["label"] for o in above)} on top; '
+                               f'pick the top cube first')
+            level = self._level(item.get('z'))
+            if level > 1:
+                src += f', stack level {level}'
         if item is None:
             # not in the world model: look ourselves
             self._move(arm.pulses_to_q(LOOK_POSES['near']), 1.2)
@@ -493,7 +591,7 @@ class Manipulation:
             return False, (f'{color} cube is out of arm reach at base ({pb[0]:.2f}, {pb[1]:.2f}) '
                            f'[zone {item.get("zone") if item else zone}]; goto its zone first')
         self._gripper(arm.GRIPPER_OPEN)
-        c, cmsg = self._closeup(pb, color)
+        c, cmsg = self._closeup(pb, color, level)
         yaw = None
         if c is not None:
             delta = np.linalg.norm(c['p'][:2] - pb[:2])
@@ -503,8 +601,7 @@ class Manipulation:
             self.arm_default()
             return False, f'{color} cube not confirmed: {cmsg}'
         fz, cs = self.p['floor_z'], self.p['cube_size']
-        bottom = pb[2] - cs / 2 if c is not None else fz
-        bottom = max(fz, bottom)
+        bottom = fz + (level - 1) * cs         # from the stack level, not the (noisy) detection z
         p_grasp = np.array([pb[0], pb[1], bottom + self.p['grasp_height']])
         plan, pmsg = self._plan_vertical(p_grasp, self.p['approach'], yaw=yaw, q5=None if yaw is not None else 0.0)
         if plan is None:
@@ -516,7 +613,7 @@ class Manipulation:
         self._move(q_pre, 1.2)
         self._move(q_grasp, 1.2, check_path=False)       # path checked in _plan_vertical
         self._gripper(arm.GRIPPER_CLOSE, 1.0)
-        time.sleep(0.3)
+        self._sleep(0.3)
         held, g = self._gripper_held()
         if held is False:
             self._gripper(arm.GRIPPER_OPEN)
@@ -530,8 +627,8 @@ class Manipulation:
             self.holding = None
             return False, f'pick {color}: dropped while lifting (gripper reads {g2})'
         self.holding = color
-        if item is not None and item.get('id') is not None:
-            self._wm_remove(f'id:{item["id"]}')
+        # one cube per colour in the arena: drop every world-model copy of it (place_on re-adds it)
+        self._wm_remove(f'cube_{color}')
         pm = self._apply(Tmb, pb)
         return True, (f'picked {color} at map ({pm[0]:.2f}, {pm[1]:.2f}) [{src}; {cmsg}; {pmsg}; '
                       f'gripper {g if g is not None else "unread"}]')
@@ -582,15 +679,20 @@ class Manipulation:
             item, pb = self._nearest(self._items(target, zone), Tbm)
             if item is None:
                 return False, f'no {target} in the world model ({zone}); scan_zone first'
-            c, info = self._closeup(pb, col)
+            above = self._cubes_on_top(item)
+            if above:
+                return False, (f'{target} already has {", ".join(o["label"] for o in above)} on top; '
+                               f'place on the top cube instead')
+            level = self._level(item.get('z'))   # 1 = target on the floor, 2 = on one cube, ...
+            c, info = self._closeup(pb, col, level)
             if c is not None:
                 pb = c['p']
             elif self.p['require_closeup']:
                 self.arm_default()
                 return False, f'{target} not confirmed: {info}'
-            support_top = (pb[2] + cs / 2) if c is not None else fz + cs
-            support_top = max(support_top, fz + cs)
+            support_top = fz + level * cs          # top face of the target (tower height from the level)
             spot = np.array([pb[0], pb[1], support_top])
+            info += f'; target level {level}, top z {support_top:.3f}'
         elif target == 'hole':
             item, pb = self._nearest(self._items('hole', zone), Tbm)
             if item is None:
@@ -637,14 +739,14 @@ class Manipulation:
         self._move(q_pre, 1.2)
         self._move(q_rel, 1.5, check_path=False)
         self._gripper(self.p['release_pulse'], 0.8)
-        time.sleep(0.3)
+        self._sleep(0.3)
         self._move(q_up if q_up is not None else q_pre, 1.2, check_path=q_up is None)
         self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
         placed = self.holding
         self.holding = None
         pm = self._apply(Tmb, spot)
         if placed in COLORS:
-            z_c = spot[2] + clearance + cs / 2 if target != 'hole' else spot[2]
+            z_c = spot[2] + cs / 2 if target != 'hole' else spot[2]   # resting centre (after the drop)
             self._publish([{'label': f'cube_{placed}', 'zone': zone, 'x': round(float(pm[0]), 4),
                             'y': round(float(pm[1]), 4), 'z': round(float(self._apply(Tmb, [spot[0], spot[1], z_c])[2]), 4),
                             'conf': 0.6, 'source': 'place'}])
@@ -669,7 +771,7 @@ class Manipulation:
             q = arm.closeup_pose(np.array([pb[0], pb[1], fz]))
             if q is not None:
                 self._move(q, 1.0)
-                time.sleep(self.p['settle'])
+                self._sleep(self.p['settle'])
                 dets, m = self._call_vlm(zone)
                 best = None
                 for d in dets or []:
@@ -694,7 +796,7 @@ class Manipulation:
         self._gripper(arm.GRIPPER_CLOSE, 0.8)
         self._move(q_pre, 1.2)
         self._move(q_press, 1.5, check_path=False)
-        time.sleep(0.6)
+        self._sleep(0.6)
         self._move(q_pre, 1.0, check_path=False)
         self._gripper(500, 0.6)
         self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)

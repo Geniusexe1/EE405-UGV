@@ -310,6 +310,13 @@ class ArmIO:
         self._js_time = 0.0
         self.lock = threading.Lock()
         self.grip_cmd = None                # last gripper pulse WE commanded (None = unknown)
+        self.abort = None                   # threading.Event (Manipulation.abort): cuts the post-move wait
+
+    def _wait(self, t):
+        if self.abort is not None:
+            self.abort.wait(t)              # returns early on /skill/stop; the caller checks the flag
+        else:
+            time.sleep(t)
 
     def _js_cb(self, m):
         d = dict(zip(m.name, m.position))
@@ -373,11 +380,11 @@ class ArmIO:
             raise ValueError(f'pulses out of range: {p.tolist()}')
         with self.lock:
             self.send_pulses([(i + 1, int(v)) for i, v in enumerate(p)], duration)
-            time.sleep(duration + 0.25)
+            self._wait(duration + 0.25)
         self.q_cmd = pulses_to_q(p)
 
     def gripper(self, pulse, duration=0.8):
         self.grip_cmd = int(pulse)
         with self.lock:
             self.send_pulses([(GRIPPER_ID, pulse)], duration)
-            time.sleep(duration + 0.3)
+            self._wait(duration + 0.3)

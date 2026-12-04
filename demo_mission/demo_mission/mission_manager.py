@@ -8,12 +8,17 @@ State machine: IDLE -> EXPLORING -> PLANNING -> EXECUTING -> DONE | FAILED | CAN
   EXECUTING  each plan step via <skill_prefix>/<skill> (SetString); say/done handled locally
 
 Interfaces (frozen, see NODE_MAP.md):
-  sub  /mission/command     std_msgs/String   raw command text (from asr_node or typed)
+  sub  /mission/command     std_msgs/String   raw command text (from asr_node or typed) -> starts a mission
   sub  /world_model/items   std_msgs/String   JSON world model (latched)
-  pub  /tts/say             std_msgs/String   text to speak
+  pub  /tts/say             std_msgs/String   text to speak, ONE AT A TIME (queued here, next one after /tts/done)
+  sub  /tts/done            std_msgs/Bool     tts_node finished an utterance (timeout if tts_node is absent)
   pub  /mission/state       std_msgs/String   JSON {"state","command","step","n_steps","current","plan","detail","robot_zone","t"} (latched)
-  srv  /mission/cancel      std_srvs/Trigger  stop after the current skill returns
+  srv  /mission/start       std_srvs/Trigger  use_asr:=true -> LISTENING: /asr/listen gives the command, mission starts;
+                                              message = the command heard. use_asr:=false -> starts `default_command`
+  srv  /mission/cancel      std_srvs/Trigger  cancel: calls <skill_prefix>/stop at once, aborts the running skill
   cli  <skill_prefix>/*     interfaces/srv/SetString   (skill_prefix default /skill)
+  cli  <skill_prefix>/stop  std_srvs/Trigger  stop the robot; called on cancel and on a skill timeout (optional)
+  cli  /asr/listen          std_srvs/Trigger  record + transcribe one utterance (only with use_asr)
   cli  /llm_planner/plan    interfaces/srv/SetString
   cli  /world_model/reset   std_srvs/Trigger
 
@@ -25,6 +30,10 @@ Parameters:
   timeout_<skill>        per-skill timeouts [s]; plan_timeout [s]
   max_retries (1)        retries per failed skill (a failed pick does scan_zone before retrying)
   speak_progress (true), return_home (false), world_settle_s (1.0)
+  use_asr (false)        /mission/start listens via /asr/listen; asr_timeout (40 s), asr_attempts (2)
+  default_command ("")   command for /mission/start when use_asr is false
+  tts_timeout_s (4.0)    extra wait for /tts/done on top of the estimated speaking time (0.45 s/word)
+  stop_grace_s (10.0)    after cancel/stop, how long to wait for the running skill to return
 
 Test: ros2 topic pub --once /mission/command std_msgs/String "{data: 'stack blue on red'}"
 """
@@ -37,7 +46,7 @@ from interfaces.srv import SetString
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
-from std_msgs.msg import String
+from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 
 from demo_mission.common import LATCHED
@@ -52,6 +61,78 @@ class Cancelled(Exception):
 
 class MissionFailed(Exception):
     pass
+
+
+def speech_time(text):
+    """Rough speaking time [s] of `text` at piper's default speed."""
+    return 0.5 + 0.45 * len(text.split())
+
+
+class Speaker:
+    """Queues /tts/say so utterances never overlap: the next text is published only after /tts/done
+    (or a timeout, so a missing tts_node never blocks anything). After 2 timeouts in a row tts_node is
+    treated as absent (no waiting) until a /tts/done arrives again."""
+
+    def __init__(self, node, extra_timeout=4.0, max_queue=10):
+        self.node, self.extra, self.max_queue = node, extra_timeout, max_queue
+        self.pub = node.create_publisher(String, '/tts/say', 10)
+        self.q, self.cv = [], threading.Condition()
+        self.done_evt = threading.Event()
+        self.speaking = False
+        self.misses = 0
+        threading.Thread(target=self._worker, daemon=True).start()
+
+    def done_cb(self, _msg):
+        if self.misses >= 2:
+            self.node.get_logger().info('tts_node is back (/tts/done received)')
+        self.misses = 0
+        self.done_evt.set()
+
+    def say(self, text, wait=False, timeout=None):
+        with self.cv:
+            if len(self.q) >= self.max_queue:
+                self.node.get_logger().warn(f'speech queue full, dropped: {self.q.pop(0)!r}')
+            self.q.append(text)
+            self.cv.notify_all()
+        if wait:
+            self.wait_idle(timeout)
+
+    def flush(self):
+        """Drop everything not yet sent (e.g. progress messages after a cancel)."""
+        with self.cv:
+            self.q.clear()
+
+    def wait_idle(self, timeout=None):
+        t_end = time.time() + (timeout if timeout is not None else 60.0)
+        with self.cv:
+            while (self.q or self.speaking) and time.time() < t_end:
+                self.cv.wait(0.1)
+        return not (self.q or self.speaking)
+
+    def _worker(self):
+        while rclpy.ok():
+            with self.cv:
+                while not self.q:
+                    self.cv.wait(0.5)
+                    if not rclpy.ok():
+                        return
+                text = self.q.pop(0)
+                self.speaking = True
+            try:
+                self.done_evt.clear()
+                self.pub.publish(String(data=text))
+                if self.misses < 2:
+                    if self.done_evt.wait(speech_time(text) + self.extra):
+                        self.misses = 0
+                    else:
+                        self.misses += 1
+                        self.node.get_logger().warn(
+                            f'no /tts/done for {text!r}' + (' -> assuming tts_node is absent, not waiting'
+                                                           if self.misses >= 2 else ''))
+            finally:
+                with self.cv:
+                    self.speaking = False
+                    self.cv.notify_all()
 
 
 def _spoken(target):
@@ -80,16 +161,26 @@ class MissionManager(Node):
         self.speak_progress = p('speak_progress', True).value
         self.return_home = p('return_home', False).value
         self.world_settle_s = float(p('world_settle_s', 1.0).value)
+        self.use_asr = p('use_asr', False).value
+        self.asr_timeout = float(p('asr_timeout', 40.0).value)
+        self.asr_attempts = int(p('asr_attempts', 2).value)
+        self.default_command = p('default_command', '').value
+        self.stop_grace_s = float(p('stop_grace_s', 10.0).value)
 
         cbg = ReentrantCallbackGroup()
         self.world, self.world_stamp = {}, 0.0
-        self.say_pub = self.create_publisher(String, '/tts/say', 10)
+        self.speaker = Speaker(self, float(p('tts_timeout_s', 4.0).value))
         self.state_pub = self.create_publisher(String, '/mission/state', LATCHED)
         self.create_subscription(String, '/world_model/items', self.world_cb, LATCHED, callback_group=cbg)
         self.create_subscription(String, '/mission/command', self.command_cb, 10, callback_group=cbg)
+        self.create_subscription(Bool, '/tts/done', self.speaker.done_cb, 10, callback_group=cbg)
         self.create_service(Trigger, '/mission/cancel', self.cancel_cb, callback_group=cbg)
+        self.create_service(Trigger, '/mission/start', self.start_cb, callback_group=cbg)
         self.skill_cli = {s: self.create_client(SetString, f'{self.prefix}/{s}', callback_group=cbg)
                           for s in ROBOT_SKILLS}
+        self.stop_cli = self.create_client(Trigger, f'{self.prefix}/stop', callback_group=cbg)
+        self.asr_cli = self.create_client(Trigger, '/asr/listen', callback_group=cbg)
+        self.ignore_cmd = ('', 0.0)    # (text, until): asr_node also publishes what /asr/listen heard
         self.plan_cli = self.create_client(SetString, '/llm_planner/plan', callback_group=cbg)
         self.reset_cli = self.create_client(Trigger, '/world_model/reset', callback_group=cbg)
 
@@ -101,7 +192,7 @@ class MissionManager(Node):
                        'detail': '', 'robot_zone': self.robot_zone}
         self.set_state('IDLE')
         self.get_logger().info(f'mission_manager ready (dry_run={self.dry_run}, skip_explore={self.skip_explore}, '
-                               f'skills at {self.prefix}/*)')
+                               f'use_asr={self.use_asr}, skills at {self.prefix}/*)')
 
     # ------------------------------------------------------------------ io
     def set_state(self, state=None, **kw):
@@ -112,10 +203,27 @@ class MissionManager(Node):
         if state:
             self.get_logger().info(f'[{state}] {self.status.get("detail", "")}')
 
-    def say(self, text):
+    def say(self, text, wait=False):
         if text:
             self.get_logger().info(f'SAY: {text}')
-            self.say_pub.publish(String(data=text))
+            self.speaker.say(text, wait=wait)
+
+    def stop_robot(self, why, wait=0.0):
+        """Call <prefix>/stop if skill_server offers it (tolerated if absent). wait>0: wait for the answer."""
+        if self.dry_run:
+            return
+        if not self.stop_cli.service_is_ready():
+            self.get_logger().warn(f'{self.prefix}/stop not available ({why}); cannot stop the robot actively')
+            return
+        self.get_logger().warn(f'calling {self.prefix}/stop ({why})')
+        fut = self.stop_cli.call_async(Trigger.Request())
+        if wait > 0:
+            done = threading.Event()
+            fut.add_done_callback(lambda _f: done.set())
+            if done.wait(wait) and fut.exception() is None:
+                self.get_logger().info(f'stop -> {fut.result().message}')
+            else:
+                self.get_logger().warn('stop did not answer')
 
     def world_cb(self, msg):
         try:
@@ -129,34 +237,109 @@ class MissionManager(Node):
             res.success, res.message = False, 'no mission running'
         else:
             self.cancel_evt.set()
-            res.success, res.message = True, 'cancel requested; stopping after the current skill returns'
+            self.speaker.flush()
+            self.stop_robot('cancel')
+            res.success, res.message = True, 'cancel requested; robot stop sent, aborting the current skill'
         self.get_logger().warn(res.message)
         return res
+
+    def _claim(self):
+        with self.lock:
+            if self.busy:
+                return False
+            self.busy = True
+            self.cancel_evt.clear()
+            return True
 
     def command_cb(self, msg):
         cmd = msg.data.strip()
         if not cmd:
             return
-        with self.lock:
-            if self.busy:
-                self.get_logger().warn(f'busy ({self.status["state"]}), ignoring command {cmd!r}')
-                self.say('I am busy with the current task.')
-                return
-            self.busy = True
-            self.cancel_evt.clear()
+        text, until = self.ignore_cmd
+        if self.status['state'] == 'LISTENING' or (cmd == text and time.time() < until):
+            self.get_logger().info(f'/mission/command {cmd!r} ignored (already taken from /asr/listen)')
+            return
+        if not self._claim():
+            self.get_logger().warn(f'busy ({self.status["state"]}), ignoring command {cmd!r}')
+            self.say('I am busy with the current task.')
+            return
         threading.Thread(target=self.run_mission, args=(cmd,), daemon=True).start()
 
+    def start_cb(self, req, res):
+        """/mission/start: get the command by voice (use_asr) or use default_command, then run the mission."""
+        if not self._claim():
+            res.success, res.message = False, f'busy ({self.status["state"]})'
+            return res
+        cmd = ''
+        try:
+            if self.use_asr:
+                cmd = self.listen()
+            else:
+                cmd = self.default_command.strip()
+                if not cmd:
+                    res.success, res.message = False, ('use_asr is false and no default_command set: '
+                                                       'publish /mission/command instead')
+        except Exception as e:  # noqa: BLE001
+            self.get_logger().error(f'listen failed: {e!r}')
+        if not cmd:
+            with self.lock:
+                self.busy = False
+            if self.status['state'] == 'LISTENING':
+                self.set_state('IDLE', detail='no command heard', current='')
+            if not res.message:
+                res.success, res.message = False, 'no command heard'
+            return res
+        threading.Thread(target=self.run_mission, args=(cmd,), daemon=True).start()
+        res.success, res.message = True, cmd
+        return res
+
+    def listen(self):
+        """Ask asr_node for one utterance. Returns the command text or ''."""
+        self.status.update(command='', step=0, n_steps=0, plan=[])
+        self.set_state('LISTENING', detail='waiting for a voice command', current='')
+        if not self.asr_cli.wait_for_service(timeout_sec=2.0):
+            self.say('My microphone is not ready.')
+            self.get_logger().error('/asr/listen not available (start with asr:=true)')
+            return ''
+        for attempt in range(self.asr_attempts):
+            # finish speaking first: asr_node mutes the mic while we talk
+            self.say('I am listening.' if attempt == 0 else 'Sorry, I did not catch that. Please say it again.',
+                     wait=True)
+            if self.cancel_evt.is_set():
+                return ''
+            try:
+                r = self._call(self.asr_cli, Trigger.Request(), self.asr_timeout, 'asr listen')
+            except (TimeoutError, MissionFailed) as e:
+                self.get_logger().warn(f'asr: {e}')
+                continue
+            text = (r.message or '').strip() if r.success else ''
+            self.get_logger().info(f'asr heard: {text!r} (ok={r.success}, {r.message!r})')
+            if text:
+                self.ignore_cmd = (text, time.time() + 5.0)
+                return text
+        self.say('I did not hear a command.')
+        return ''
+
     # ------------------------------------------------------------------ service calls
-    def _call(self, client, req, timeout, what):
+    def _call(self, client, req, timeout, what, abortable=True, grace=0.0):
         """Blocking call from the worker thread. Returns the response or raises MissionFailed."""
         if not client.wait_for_service(timeout_sec=3.0):
             raise MissionFailed(f'service {client.srv_name} not available')
         done = threading.Event()
         fut = client.call_async(req)
         fut.add_done_callback(lambda _f: done.set())
-        if not done.wait(timeout):
-            client.remove_pending_request(fut)
-            raise TimeoutError(f'{what} timed out after {timeout:.0f}s')
+        t_end = time.time() + timeout
+        while not done.wait(0.1):
+            if self.cancel_evt.is_set() and abortable:
+                # cancel_cb already sent <prefix>/stop: give the skill a moment to return cleanly
+                if grace > 0:
+                    done.wait(grace)
+                if not done.is_set():
+                    client.remove_pending_request(fut)
+                raise Cancelled()
+            if time.time() > t_end:
+                client.remove_pending_request(fut)
+                raise TimeoutError(f'{what} timed out after {timeout:.0f}s')
         if fut.exception() is not None:
             raise MissionFailed(f'{what} raised {fut.exception()}')
         return fut.result()
@@ -171,9 +354,13 @@ class MissionManager(Node):
         else:
             t = time.time()
             try:
-                r = self._call(self.skill_cli[skill], SetString.Request(data=arg), self.timeouts[skill], what)
+                r = self._call(self.skill_cli[skill], SetString.Request(data=arg), self.timeouts[skill], what,
+                               grace=self.stop_grace_s)
                 ok, msg = r.success, r.message
-            except (TimeoutError, MissionFailed) as e:
+            except TimeoutError as e:
+                ok, msg = False, str(e)
+                self.stop_robot(f'{what} timed out', wait=3.0)
+            except MissionFailed as e:
                 ok, msg = False, str(e)
             self.get_logger().info(f'{what} -> ok={ok} ({time.time() - t:.1f}s) {msg}')
         if ok and skill == 'goto':
@@ -215,6 +402,7 @@ class MissionManager(Node):
             self.set_state('DONE', detail='task complete', current='')
             self.say('Task complete.')
         except Cancelled:
+            self.speaker.flush()
             self.set_state('CANCELLED', detail='cancelled by request', current='')
             self.say('Mission cancelled.')
         except MissionFailed as e:
@@ -235,7 +423,7 @@ class MissionManager(Node):
             self.get_logger().info('DRY-RUN would call /world_model/reset')
         else:
             try:
-                self._call(self.reset_cli, Trigger.Request(), 5.0, 'world_model reset')
+                self._call(self.reset_cli, Trigger.Request(), 5.0, 'world_model reset', abortable=False)
             except (TimeoutError, MissionFailed) as e:
                 self.get_logger().warn(f'world model reset failed: {e} (continuing)')
         reached = []

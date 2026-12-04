@@ -3,10 +3,28 @@
 
 All skills use interfaces/srv/SetString (request: data, response: success + message):
     /skill/goto          data = "zone_1" | "zone_2" | "zone_3" | "home"
-    /skill/scan_zone     data = "" (current zone)                  TODO (Member B)
-    /skill/pick          data = "red" | "green" | "blue"           TODO (Member B)
-    /skill/place_on      data = "cube_red" | "hole" | "next_to:horse" | "zone_2"   TODO (Member B)
-    /skill/press_button  data = ""                                 TODO (Member B)
+    /skill/scan_zone     data = "" (current zone)                  -> skills_impl.Manipulation
+    /skill/pick          data = "red" | "green" | "blue"
+    /skill/place_on      data = "cube_red" | "hole" | "next_to:horse" | "zone_2"
+    /skill/press_button  data = ""
+    /skill/arm_default   data = ""   (servos 1-5 -> default pose, collision-checked; for tests/recovery)
+    /skill/stop          std_srvs/Trigger: abort whatever skill is running (see below)
+
+Only one skill runs at a time (a second call waits up to skill_wait_s for the first to finish, else
+"busy"). /skill/stop is served while a skill runs (MultiThreadedExecutor, reentrant group): it sets the
+shared abort flag (checked in the Nav2 wait, creep/fine-dock loops, arm waits and before every
+Manipulation step), cancels the active Nav2 goal and publishes zero /controller/cmd_vel. It never moves
+the arm: an arm move already sent to the servos finishes, the following ones are not sent.
+
+Arm state (self.arm_state, all moves go through /servo_controller so TF follows the commanded joints):
+    None      startup / unknown-but-untouched (vendor init pose expected)
+    'nav'     drive pose (camera backward)        set by arm_to
+    'default' zone pose = vendor startup pose      set by arm_to, or after a manipulation skill that
+                                                   ended with the commanded joints at DEFAULT_PULSES
+    'manip'   somewhere else (manipulation skill failed/aborted mid-way): goto first returns the arm to
+              default via Manipulation.arm_default (collision-checked path), never straight to 'nav'.
+A manipulation skill starting in 'nav' first moves the arm to default with arm_to (the same nav<->default
+swing goto uses).
 
 goto is two-stage, because zone poses are ~0-4 cm from the zone items and Nav2's wall buffer
 (inflation) would never let the robot get there:
@@ -46,11 +64,14 @@ from sensor_msgs.msg import LaserScan
 from tf2_ros import Buffer, TransformListener
 
 from servo_controller_msgs.msg import ServoPosition, ServosPosition
+from std_srvs.srv import Trigger
 
 from demo_mission.common import LATCHED, icp_2d, scan_to_points, voxel_downsample
+from demo_mission.skills_impl import DEFAULT_PULSES, Manipulation
 
 ARM_POSES_FILE = os.path.expanduser('~/ros2_ws/src/demo_mission/config/arm_poses.yaml')
-DEFAULT_ARM_POSE = {'id1': 500, 'id2': 765, 'id3': 15, 'id4': 220, 'id5': 500}  # vendor startup pose
+# vendor startup pose 500/765/15/220/500; ONE definition shared with skills_impl
+DEFAULT_ARM_POSE = {f'id{i + 1}': int(v) for i, v in enumerate(DEFAULT_PULSES)}
 
 DEFAULT_ZONES_FILE = os.path.expanduser('~/ros2_ws/src/demo_mission/config/arena_zones.yaml')
 SCANS_DIR = os.path.join(os.path.dirname(DEFAULT_ZONES_FILE), 'zone_scans')
@@ -128,32 +149,87 @@ class SkillServer(Node):
         self.arm_state = None  # unknown at start: the first goto always sends the pose
         self.arm_done_at = 0.0
         self.arm_near_dist = p('arm_switch_distance', 0.6).value  # m before staging: arm -> zone pose
+        self.skill_wait_s = p('skill_wait_s', 10.0).value  # a 2nd skill call waits this long for the 1st
+
+        self.skill_abort = threading.Event()  # /skill/stop; shared with Manipulation (manip.abort)
+        self.skill_lock = threading.Lock()    # one skill at a time
+        self.running = None                   # name of the running skill
+        self.nav_handle = None                # active Nav2 goal handle (for /skill/stop)
+        self.at_zone = None                   # zone of the last successful goto (None while driving)
+        # manip_dry_run: log servo commands instead of publishing (test/skill_server_dry_run.py, domain 77)
+        self.dry_run = p('manip_dry_run', False).value
+        self.manip = Manipulation(self, dry_run=self.dry_run)  # reuses self.tf; reentrant group inside
 
         skills = {
             'goto': self.goto,
-            'scan_zone': self.not_implemented,
-            'pick': self.not_implemented,
-            'place_on': self.not_implemented,
-            'press_button': self.not_implemented,
+            'scan_zone': lambda a: self._manip(self.manip.scan_zone, a),
+            'pick': lambda a: self._manip(self.manip.pick, a),
+            'place_on': lambda a: self._manip(self.manip.place_on, a),
+            'press_button': lambda a: self._manip(self.manip.press_button, a),
+            'arm_default': lambda a: self._manip(self.manip.arm_default, a),
         }
         for name, fn in skills.items():
             self.create_service(SetString, f'/skill/{name}',
                                 lambda req, res, fn=fn, name=name: self._wrap(name, fn, req, res),
                                 callback_group=cb)
-        self.get_logger().info(f'skills ready: {list(skills)}')
+        self.create_service(Trigger, '/skill/stop', self._stop_cb, callback_group=cb)
+        self.get_logger().info(f'skills ready: {list(skills) + ["stop"]}')
 
     def _wrap(self, name, fn, req, res):
         self.get_logger().info(f'[{name}] {req.data!r}')
+        if not self.skill_lock.acquire(timeout=self.skill_wait_s):
+            res.success, res.message = False, f'busy: {self.running} still running (call /skill/stop first)'
+            self.get_logger().warn(f'[{name}] -> {res.message}')
+            return res
         try:
+            self.running = name
+            self.skill_abort.clear()   # a stop only aborts skills that were running when it came
             res.success, res.message = fn(req.data.strip())
         except Exception as e:  # never kill the server on a bad call
             self.stop()
             res.success, res.message = False, f'{type(e).__name__}: {e}'
+        finally:
+            self.running = None
+            self.skill_lock.release()
         self.get_logger().info(f'[{name}] -> {res.success} {res.message}')
         return res
 
-    def not_implemented(self, arg):
-        return False, 'not implemented yet'
+    def _stop_cb(self, req, res):
+        """Abort the running skill: flag, cancel Nav2, zero velocity. Never moves the arm."""
+        self.skill_abort.set()
+        h = self.nav_handle
+        if h is not None:
+            h.cancel_goal_async()
+        self.stop()
+        res.success = True
+        res.message = f'stop sent ({self.running or "nothing"} was running' + \
+            (', Nav2 goal cancelled)' if h is not None else ')')
+        self.get_logger().warn(f'[stop] {res.message}')
+        return res
+
+    def aborted(self):
+        return self.skill_abort.is_set()
+
+    def _manip(self, fn, arg):
+        """Run a Manipulation skill at the current zone and keep self.arm_state truthful."""
+        self.arm_wait()                    # a goto arm swing may still be running
+        if self.aborted():
+            return False, 'stopped'
+        if self.arm_state == 'nav':        # camera backward: back to default by the known swing
+            ok, msg = self.arm_to('default')
+            if not ok:
+                return False, msg
+        if self.aborted():
+            return False, 'stopped'
+        self.arm_state = 'manip'           # unknown until the skill says otherwise
+        try:
+            return fn(arg, zone=self.at_zone)
+        finally:
+            at = self.manip.at_default()
+            self.arm_state = 'default' if at else 'manip'
+            if not at:
+                self.get_logger().warn('[arm] not in default pose after the skill; '
+                                       'next goto first runs arm_default')
 
     # ---------------- sensors ----------------
     def _map_cb(self, m):
@@ -251,12 +327,26 @@ class SkillServer(Node):
         send = self.nav.send_goal_async(goal, feedback_callback=feedback)
         if not wait_future(send, 10.0) or not send.result().accepted:
             return False, 'goal rejected'
+        if self.aborted():             # stop arrived while the goal was being sent
+            send.result().cancel_goal_async()
+            return False, 'stopped'
         handle = send.result()
-        result = handle.get_result_async()
-        timeout = self.get_parameter('nav_timeout').value
-        if not wait_future(result, timeout):
-            handle.cancel_goal_async()
-            return False, f'nav timeout after {timeout:.0f}s'
+        self.nav_handle = handle
+        try:
+            result = handle.get_result_async()
+            timeout = self.get_parameter('nav_timeout').value
+            t_end = time.time() + timeout
+            while not result.done():
+                if self.aborted():
+                    handle.cancel_goal_async()
+                    self.stop()
+                    return False, 'stopped'
+                if time.time() > t_end:
+                    handle.cancel_goal_async()
+                    return False, f'nav timeout after {timeout:.0f}s'
+                time.sleep(0.05)
+        finally:
+            self.nav_handle = None
         status = result.result().status
         if status == GoalStatus.STATUS_SUCCEEDED:
             return True, 'ok'
@@ -267,6 +357,9 @@ class SkillServer(Node):
         t0 = time.time()
         dt_pred = 0.3
         while rclpy.ok():
+            if self.aborted():
+                self.stop()
+                return False, 'stopped'
             if time.time() - t0 > self.dock_timeout:
                 self.stop()
                 return False, 'dock timeout'
@@ -335,6 +428,9 @@ class SkillServer(Node):
         ref = np.load(path).astype(float)
         gain, last_d = 1.0, None
         for it in range(int(self.fine_iters)):
+            if self.aborted():
+                self.stop()
+                return False, 'fine dock: stopped'
             cur = self.fresh_points()
             if cur is None:
                 return False, 'fine dock: no scan'
@@ -366,7 +462,7 @@ class SkillServer(Node):
             tw = Twist()
             tw.linear.x, tw.linear.y, tw.angular.z = float(vx), float(vy), float(wz)
             t_end = time.monotonic() + T
-            while time.monotonic() < t_end:
+            while time.monotonic() < t_end and not self.aborted():
                 self.cmd.publish(tw)
                 time.sleep(0.05)
             self.stop()
@@ -380,6 +476,8 @@ class SkillServer(Node):
 
     # ---------------- arm poses (through /servo_controller, so TF stays in sync) ----------------
     def arm_to(self, name, wait=True):
+        if self.aborted():
+            return False, 'stopped'
         if name == self.arm_state:
             return True, 'arm already in ' + name
         if name == 'default':
@@ -397,7 +495,10 @@ class SkillServer(Node):
             if not 0 <= p <= 1000:
                 return False, f'arm pose {name} servo {i}={p} outside 0..1000'
             msg.position.append(ServoPosition(id=i, position=float(p)))
-        self.arm_pub.publish(msg)
+        if self.dry_run:
+            self.manip._dry_send([(s.id, int(s.position)) for s in msg.position], msg.duration)
+        else:
+            self.arm_pub.publish(msg)
         self.get_logger().info(f'[arm] -> {name} ({self.arm_move_s:.1f} s{"" if wait else ", robot keeps moving"})')
         self.arm_state = name
         self.arm_done_at = time.time() + self.arm_move_s + 0.3
@@ -409,7 +510,7 @@ class SkillServer(Node):
         """Block until the last arm move has finished (no-op if it already has)."""
         left = self.arm_done_at - time.time()
         if left > 0:
-            time.sleep(left)
+            self.skill_abort.wait(left)   # returns early on /skill/stop (the servos still finish)
         return max(0.0, left)
 
     def goto(self, zone):
@@ -418,6 +519,15 @@ class SkillServer(Node):
             return False, f'unknown zone {zone!r}; known: {sorted(zones)}'
         t0 = time.time()
         steps = []
+        self.at_zone = None
+
+        # a manipulation skill left the arm somewhere unknown: collision-checked path back to default
+        # first, never a blind swing to 'nav'
+        if self.arm_state == 'manip':
+            ok, msg = self.manip.arm_default()
+            if not ok:
+                return False, f'arm not in a known pose and {msg}'
+            self.arm_state = 'default'
 
         # arm to the driving pose: camera looks backward, covering the lidar's blind rear
         # (sweep checked collision-free with arm.path_free; never > 3 mm past the front edge)
@@ -472,13 +582,15 @@ class SkillServer(Node):
         steps.append(msg)
         if not ok:
             return False, f'{zone}: ' + '; '.join(steps)
+        self.at_zone = zone
         return True, f'reached {zone} in {time.time() - t0:.1f}s (' + '; '.join(steps) + ')'
 
 
 def main():
     rclpy.init()
     node = SkillServer()
-    ex = MultiThreadedExecutor(num_threads=4)
+    # 8 threads: a running skill (1) + a waiting 2nd call (1) + /skill/stop + Nav2/VLM futures + sensor subs
+    ex = MultiThreadedExecutor(num_threads=8)
     ex.add_node(node)
     try:
         ex.spin()

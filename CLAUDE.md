@@ -119,6 +119,7 @@ cd manipulation_experiment && python3 run_iql.py
 Legend: ✅ done · 🟡 partial/untested · ⬜ stub exists · ⏳ not started · ❌ blocked
 
 ## Changelog (newest first)
+- 2026-12-04 A(+Claude): user away for hours, approved all decisions that don't move the robot. Mic is on the user's PC (asr_node HTTP endpoint + `scripts/pc_mic_client.py` in progress). 4th agent building a Python simulator (`team5_sim`, ROS_DOMAIN_ID=50): sim base/lidar/arm/camera/physics + real Nav2 and demo stack. Arena facts: pictures horse/apple/cat/bicycle/cow/bird/zebra/dog/airplane (1 per zone), 3 cubes RGB, 1 red button, 1 hole (takes a whole table), items on a table per zone. OPEN QUESTION: table height.
 - 2026-12-04 A(+Claude): user away; 3 agents started: (1) wire skills_impl into skill_server + /skill/stop, (2) llm_planner fixes + clean ollama benchmark + mission_manager TTS queue/stop + full mission.launch.py, (3) finish whisper.cpp + piper TTS. No robot motion without the user.
 - 2026-12-04 A(+Claude): REVERTED gap mode/assist (wheel_limiter back to wheel limit + goal approach) and narrow-gap critic mode (narrow_half_width 0): made gaps worse. Kept: forward preference, map walls in local costmap, start-area map fix, 32×25 footprint, local inflation 0.18. Gap passing is still open.
 - 2026-12-04 A(+Claude): robot didn't move = it started "inside" the map wall (wall behind start drawn 10 cm thick, now in the local costmap). Cleared inner wall column behind start (backup `arena.pgm.bak_pre_startfix`), removed arm notch from footprint. Next: test gap mode.

@@ -12,7 +12,8 @@ Interfaces (frozen, see NODE_MAP.md):
        success = False  -> message JSON {"plan": [], "say": "<reason to speak>", "error": "..."}
                            (error == "infeasible" when the command cannot be done with this world)
 
-Backends (param `backends`, tried in order): "ollama" (local qwen2.5:3b) then "gemini" (Flash only).
+Backends (param `backends`, tried in order; default gemini (Flash only) then ollama (local qwen2.5:3b): same
+latency on 2026-12-04, Gemini plans need no repair, and ollama would load 2 GB of RAM next to Nav2/YOLO).
 Every backend answer is normalised + repaired (missing goto inserted, `done` appended), then validated
 by simulating the plan against the world model. Invalid -> the error goes back to the same backend
 (max `max_retries` retries), then the next backend, then a clear failure.
@@ -21,6 +22,7 @@ The core (`Planner`, `normalize_and_repair`, `validate_plan`, `WorldIndex`) has 
 so it can be tested offline: see demo_mission/scripts/plan_cli.py and demo_mission/test/.
 """
 import json
+import math
 import os
 import re
 import time
@@ -42,8 +44,20 @@ def _norm_pic(name):
     return re.sub(r'[\s\-]+', '_', n.strip(' ."\''))
 
 
+STACK_XY = 0.035          # m: a cube whose centre is this close (xy) to another and higher sits on it
+STACK_DZ = (0.012, 0.08)  # m: z difference range for "on top of"
+HOLE_XY = 0.05            # m: a cube this close (xy) to a hole is in the hole (not usable any more)
+
+
+def _xy(it):
+    try:
+        return float(it['x']), float(it['y']), float(it.get('z') or 0.0)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 class WorldIndex:
-    """Which zone holds which cube / hole / button / picture."""
+    """Which zone holds which cube / hole / button / picture, and which cubes are stacked (from xyz)."""
 
     def __init__(self, world):
         if isinstance(world, str):
@@ -52,12 +66,22 @@ class WorldIndex:
         self.cubes = {c: [] for c in COLORS}      # colour -> list of zones (duplicates allowed)
         self.holes, self.buttons = set(), set()
         self.pics = {}                            # picture name -> set(zones)
-        for it in world.get('items', []) or []:
+        self.on = {}                              # bottom colour -> colour directly on top of it
+        self.in_hole = []                         # colours already dropped into a hole
+        items = [it for it in (world.get('items', []) or []) if it.get('zone') in ZONES]
+        holes_xyz = [(it['zone'], _xy(it)) for it in items if str(it.get('label', '')).lower() == 'hole']
+        cube_xyz = []                             # (colour, zone, xyz)
+        for it in items:
             label, zone = str(it.get('label', '')).lower(), it.get('zone')
-            if zone not in ZONES:
-                continue
             if label.startswith('cube_') and label[5:] in self.cubes:
+                p = _xy(it)
+                if p and any(hz == zone and h and math.hypot(p[0] - h[0], p[1] - h[1]) < HOLE_XY
+                             for hz, h in holes_xyz):
+                    self.in_hole.append(label[5:])
+                    continue
                 self.cubes[label[5:]].append(zone)
+                if p:
+                    cube_xyz.append((label[5:], zone, p))
             elif label == 'hole':
                 self.holes.add(zone)
             elif label == 'button':
@@ -68,6 +92,28 @@ class WorldIndex:
             pic = (info or {}).get('picture')
             if zone in ZONES and pic:
                 self.pics.setdefault(_norm_pic(pic), set()).add(zone)
+        # stacks: each cube sits on the nearest lower cube within STACK_XY (one cube per colour assumed)
+        for c, z, p in cube_xyz:
+            below = [(p[2] - q[2], b) for b, zb, q in cube_xyz
+                     if b != c and zb == z and math.hypot(p[0] - q[0], p[1] - q[1]) < STACK_XY
+                     and STACK_DZ[0] < p[2] - q[2] < STACK_DZ[1]]
+            if below:
+                b = min(below)[1]
+                if b not in self.on:
+                    self.on[b] = c
+
+    def stacks(self):
+        """Lists of colours bottom -> top for every stack of >= 2 cubes."""
+        tops = set(self.on.values())
+        out = []
+        for b in self.on:
+            if b in tops:
+                continue
+            chain = [b]
+            while chain[-1] in self.on and self.on[chain[-1]] not in chain:
+                chain.append(self.on[chain[-1]])
+            out.append(chain)
+        return out
 
     def match_pic(self, name):
         """Exact or loose (plural/substring) match to a known picture name, else None."""
@@ -82,11 +128,15 @@ class WorldIndex:
         for z in ZONES:
             pics = sorted(p for p, zs in self.pics.items() if z in zs)
             cubes = [c for c in COLORS for zz in self.cubes[c] if zz == z]
+            stacks = [st for st in self.stacks() if st[0] in cubes]
             lines.append(f'{z}: picture={",".join(pics) or "none"}; '
                          f'cubes={",".join(cubes) or "none"}; '
-                         f'hole={"yes" if z in self.holes else "no"}; '
+                         + (f'stack={" ; ".join("<".join(st) for st in stacks)} (bottom<top); ' if stacks else '')
+                         + f'hole={"yes" if z in self.holes else "no"}; '
                          f'button={"yes" if z in self.buttons else "no"}')
         missing = [c for c in COLORS if not self.cubes[c]]
+        if self.in_hole:
+            lines.append(f'Already in the hole (cannot be used): {", ".join(c + " cube" for c in self.in_hole)}')
         if missing:
             lines.append(f'NOT in the arena (cannot be used): {", ".join(c + " cube" for c in missing)}')
         if not self.holes:
@@ -107,6 +157,24 @@ def _extract_json(text):
         if m:
             return json.loads(m.group(0))
         raise
+
+
+def _sanitize_skill(skill, arg):
+    """Small models copy the signature into the skill field: "pick(color): red", "press_button()",
+    "goto(zone_2)", "place_on(target): next_to:horse". Keep the bare name; recover the arg if missing."""
+    s = str(skill).strip().lower()
+    m = re.match(r'\s*([a-z_ ]*[a-z_])\s*(?:\((.*?)\))?\s*(?::\s*(.*))?$', s, re.S)
+    if not m:
+        return s, arg
+    name = m.group(1).strip()
+    if str(arg).strip() == '':
+        after, inner = (m.group(3) or '').strip(), (m.group(2) or '').strip()
+        # "pick(color): red" -> red ; "goto(zone_2)" -> zone_2 ; "pick(color)" -> '' (placeholder)
+        if after:
+            arg = after
+        elif inner and inner not in ('zone', 'color', 'colour', 'target', 'text', 'cube_color'):
+            arg = inner
+    return name, arg
 
 
 def parse_llm_output(text):
@@ -132,8 +200,8 @@ def parse_llm_output(text):
                 arg = next(iter(arg.values()), '')
         else:
             raise ValueError(f'cannot parse step {s!r}')
-        steps.append({'skill': str(skill).strip().lower(),
-                      'arg': '' if arg is None else str(arg).strip().strip('\'"')})
+        skill, arg = _sanitize_skill(skill, '' if arg is None else arg)
+        steps.append({'skill': skill, 'arg': str(arg).strip().strip('\'"')})
     feasible = obj.get('feasible', True)
     if isinstance(feasible, str):
         feasible = feasible.lower() not in ('false', 'no', '0')
@@ -238,16 +306,96 @@ def normalize_and_repair(steps, world, robot_zone=None):
             notes.append(f'dropped useless goto {kept[-1]["arg"]}')
             kept.pop()
         kept.append(s)
-    return kept, notes
+    # removing a goto can leave a goto to the zone the robot is already in: drop those too
+    final, cur = [], robot_zone if robot_zone in GOTO_TARGETS else None
+    for s in kept:
+        if s['skill'] == 'goto':
+            if s['arg'] == cur:
+                notes.append(f'dropped redundant goto {cur}')
+                continue
+            cur = s['arg']
+        final.append(s)
+    return final, notes
 
 
-def validate_plan(plan, world, robot_zone=None):
-    """Simulate the plan against the world. Returns an error message, or None if valid."""
+_C = r'(red|green|blue)(?:\s+(?:cube|block|one))?'
+_ON = r'\s+(?:on\s+top\s+of|onto|on|upon|above)\s+(?:the\s+)?'
+_CHAIN = re.compile(_C + r'(?:' + _ON + _C + r')+')
+_STACK_WORD = re.compile(r'\b(stack|tower|pile)\b')
+_CLAUSE_END = re.compile(r'[,.;]?\s*(?:and\s+)?(?:then\s+)?\b(put|place|press|push|drop|move|go|pick|bring|say|'
+                         r'tell)\b')
+
+
+def parse_stack_goals(command):
+    """Stacks the command asks for, as lists of colours BOTTOM -> TOP; ['*'] = "stack all the cubes" (any order).
+      "stack blue on red"                         -> [['red', 'blue']]
+      "stack red on blue on green"                -> [['green', 'blue', 'red']]
+      "stack all cubes red then blue then green"  -> [['red', 'blue', 'green']]   (first named = bottom)
+      "make a tower blue green red"               -> [['blue', 'green', 'red']]
+      "stack all the cubes"                       -> [['*']]"""
+    text = re.sub(r'\s+', ' ', command.lower())
+    goals, spans = [], []
+    for m in _CHAIN.finditer(text):
+        cols = re.findall(r'red|green|blue', m.group(0))
+        goals.append(cols[::-1])
+        spans.append((m.start(), m.end()))
+    for m in _STACK_WORD.finditer(text):
+        start = m.end()
+        end_m = _CLAUSE_END.search(text, start)
+        end = end_m.start() if end_m else len(text)
+        if any(a < end and b > m.start() for a, b in spans):
+            continue      # "stack blue on red" -> already an on-chain
+        seg = text[start:end]
+        cols = re.findall(r'red|green|blue', seg)
+        if len(cols) >= 2:
+            goals.append(cols)
+        elif not cols and re.search(r'\ball\b|\bthe cubes\b|\bevery', text[max(0, m.start() - 12):end]):
+            goals.append(['*'])
+    return goals
+
+
+def check_stack_goals(goals, world, covered):
+    """Error message if the final stacks (covered: bottom -> top colour) do not match the command, else None."""
+    for g in goals:
+        if g == ['*']:
+            avail = [c for c in COLORS if world.cubes[c]]
+            if len(avail) < 2:
+                return 'The command asks to stack all cubes, but there are fewer than 2 cubes.'
+            bottoms = [c for c in avail if c not in covered.values()]
+            best = []
+            for b in bottoms:
+                chain = [b]
+                while chain[-1] in covered and covered[chain[-1]] not in chain:
+                    chain.append(covered[chain[-1]])
+                best = max(best, chain, key=len)
+            if len(best) < len(avail):
+                return (f'The command asks to stack ALL cubes ({", ".join(avail)}) into ONE stack, but the plan ends '
+                        f'with stack {"<".join(best) or "none"} (bottom<top). Pick each cube and place_on the cube '
+                        f'that is currently on top of the stack.')
+            continue
+        missing = [c for c in g if not world.cubes[c]]
+        if missing:
+            return (f'The command needs the {missing[0]} cube, which is not in WORLD. Reply with an empty plan and '
+                    f'"feasible": false.')
+        wrong = [(lo, hi) for lo, hi in zip(g, g[1:]) if covered.get(lo) != hi]
+        if wrong:
+            steps = ', then '.join(f'pick {hi} -> place_on cube_{lo}' for lo, hi in zip(g, g[1:]))
+            have = '; '.join(f'{v} on {k}' for k, v in covered.items()) or 'no stacks'
+            zone = world.cubes[g[0]][0]
+            return (f'Wrong stack. The command wants (bottom to top) {" < ".join(g)}: the FIRST colour is the '
+                    f'bottom. Leave the {g[0]} cube where it is ({zone}) and do: {steps}. '
+                    f'Your plan ends with: {have}.')
+    return None
+
+
+def validate_plan(plan, world, robot_zone=None, command=None):
+    """Simulate the plan against the world. Returns an error message, or None if valid.
+    With `command`, also checks that stacks asked for in the command are built in the right order."""
     if not plan or all(s['skill'] in ('done', 'say') for s in plan):
         return 'The plan has no actions.'
     cur = robot_zone if robot_zone in GOTO_TARGETS else None
     cube_zones = {c: list(z) for c, z in world.cubes.items()}
-    covered = {}          # colour -> colour stacked on top of it
+    covered = dict(world.on)   # colour -> colour stacked on top of it (stacks already in the world)
     holding = None
     for i, s in enumerate(plan):
         skill, arg = s['skill'], s['arg']
@@ -329,6 +477,8 @@ def validate_plan(plan, world, robot_zone=None):
         return 'The plan must end with done.'
     if holding:
         return f'The plan ends while still holding the {holding} cube. Add a place_on step.'
+    if command:
+        return check_stack_goals(parse_stack_goals(command), world, covered)
     return None
 
 
@@ -356,6 +506,12 @@ Rules:
 2. The gripper holds one cube at a time: pick, then place_on, then the next pick.
 3. To move a cube to another zone: goto <cube zone>, pick, goto <target zone>, place_on <target>.
 4. "stack X on Y" / "put X on Y" means: pick X, then place_on cube_Y.
+   Stacks of 3: "stack X on Y on Z" means Z is the bottom, Y in the middle, X on top.
+   "stack (all cubes) A then B then C" / "tower A B C" / "stack A, B, C": the FIRST colour A is the BOTTOM:
+   pick B, place_on cube_A, then pick C, place_on cube_B. Build the stack where the bottom cube is: never move
+   the bottom cube.
+   "all cubes" = every cube in WORLD. Never place on a cube that already has a cube on top, and never pick a
+   cube that has a cube on top (stack=red<blue in WORLD means blue is on top of red).
 5. Only use things that are in WORLD. If the command needs a cube, picture, hole or button that is not in WORLD,
    reply {"plan": [], "say": "<short reason>", "feasible": false}.
 6. Do exactly what the command asks, in order, nothing more. End with done.
@@ -368,6 +524,10 @@ Robot is in: zone_3
 COMMAND: put the red cube on the green one, then press the button
 Answer:
 {"plan": [{"skill": "goto", "arg": "zone_2"}, {"skill": "pick", "arg": "red"}, {"skill": "goto", "arg": "zone_1"}, {"skill": "place_on", "arg": "cube_green"}, {"skill": "press_button", "arg": ""}, {"skill": "done", "arg": ""}], "say": "I will stack red on green and press the button.", "feasible": true}
+
+Example 2 (same WORLD, robot in zone_1). COMMAND: stack all cubes blue then green then red
+Answer:
+{"plan": [{"skill": "goto", "arg": "zone_1"}, {"skill": "pick", "arg": "green"}, {"skill": "goto", "arg": "zone_3"}, {"skill": "place_on", "arg": "cube_blue"}, {"skill": "goto", "arg": "zone_2"}, {"skill": "pick", "arg": "red"}, {"skill": "goto", "arg": "zone_3"}, {"skill": "place_on", "arg": "cube_green"}, {"skill": "done", "arg": ""}], "say": "I will build a tower: blue at the bottom, then green, then red.", "feasible": true}
 """
 
 
@@ -380,7 +540,7 @@ def user_prompt(command, world, robot_zone):
 class OllamaBackend:
     name = 'ollama'
 
-    def __init__(self, url='http://localhost:11434', model='qwen2.5:3b', timeout=90.0, keep_alive='30m'):
+    def __init__(self, url='http://localhost:11434', model='qwen2.5:3b', timeout=90.0, keep_alive='2m'):
         self.url, self.model, self.timeout, self.keep_alive = url.rstrip('/'), model, timeout, keep_alive
 
     def available(self):
@@ -404,11 +564,15 @@ class OllamaBackend:
         return self._post('/api/chat', {
             'model': self.model, 'messages': messages, 'stream': False, 'format': 'json',
             'keep_alive': self.keep_alive,
-            'options': {'temperature': 0, 'num_ctx': 4096, 'num_predict': 512}})['message']['content']
+            # CLAUDE.md rule: num_gpu 99 or ollama spills half the layers to the CPU under RAM pressure
+            'options': {'num_gpu': 99, 'num_ctx': 4096, 'temperature': 0,
+                        'num_predict': 512}})['message']['content']
 
     def warmup(self):
         """Load the model into RAM so the first real plan is fast."""
-        self._post('/api/generate', {'model': self.model, 'prompt': '', 'keep_alive': self.keep_alive})
+        self._post('/api/generate', {'model': self.model, 'prompt': '', 'keep_alive': self.keep_alive,
+                                     'format': 'json',
+                                     'options': {'num_gpu': 99, 'num_ctx': 4096, 'temperature': 0}})
 
 
 class GeminiBackend:
@@ -491,7 +655,7 @@ class Planner:
                         self.log(f'[{be.name}] says infeasible: {say}')
                         break
                     plan, notes = normalize_and_repair(steps, world, robot_zone)
-                    err = validate_plan(plan, world, robot_zone)
+                    err = validate_plan(plan, world, robot_zone, command)
                     if err is None:
                         return True, {'plan': plan, 'say': say or 'Starting the task.', 'backend': be.name,
                                       'attempts': attempt + 1, 'notes': notes,
@@ -533,7 +697,7 @@ def main():
         def __init__(self):
             super().__init__('llm_planner')
             p = self.declare_parameter
-            backends = list(p('backends', ['ollama', 'gemini']).value)
+            backends = list(p('backends', ['gemini', 'ollama']).value)
             self.planner = Planner(make_backends(
                 backends,
                 p('ollama_url', 'http://localhost:11434').value,
@@ -545,7 +709,8 @@ def main():
                 log=lambda s: self.get_logger().info(s),
                 backend_budget_s=float(p('backend_budget_s', 120.0).value))
             self.create_service(SetString, '/llm_planner/plan', self.plan_cb)
-            if p('warmup', True).value:
+            # default False: loading the model takes ~2 GB of shared RAM while Nav2/YOLO run
+            if p('warmup', False).value:
                 threading.Thread(target=self._warmup, daemon=True).start()
             self.get_logger().info(f'llm_planner ready, backends={backends}')
 
