@@ -72,9 +72,14 @@ LOOK_POSES = {
     # vendor "init" action pose: camera (0.09, 0, 0.375) 30 deg below horizontal: x 0.34 -> horizon.
     # Sees standing pictures / walls; used for the VLM.
     'wide': [500, 765, 15, 220, 500],
+    # 'wide' with the wrist tipped up (servo 4: 220 -> 315): camera ~7 deg below horizontal, so the WHOLE
+    # picture sheet behind the desk is in view (in 'wide' its top half is cut off: Gemini was unsure about
+    # the apple, the local detector called half a dog a cat). Model only, check on hardware.
+    'high': [500, 765, 15, 315, 500],
 }
-SCAN_SEQUENCE = ['wide', 'far', 'near', 'near_left', 'near_right']
+SCAN_SEQUENCE = ['wide', 'high', 'far', 'near', 'near_left', 'near_right']
 VLM_LOOKS = ['wide', 'near']            # where /vlm/detect is called during scan_zone
+PICTURE_LOOKS = ['high']                # where only the zone PICTURE is looked for (whole sheet in view)
 CUBE_LOOKS = ['far', 'near', 'near_left', 'near_right']
 
 PARAMS = {
@@ -652,11 +657,12 @@ class Manipulation:
                                 'yaw': float(np.median(yaws)) if yaws else None})
         return out
 
-    def _call_vlm(self, zone):
+    def _call_vlm(self, zone, mode=''):
+        """mode 'pictures': only the zone picture is wanted (Gemini, else the local detector)."""
         if not self.vlm.wait_for_service(timeout_sec=2.0):
             return None, '/vlm/detect not available'
         req = SetString.Request()
-        req.data = zone or ''
+        req.data = (zone or '') + (f' {mode}' if mode else '')
         fut = self.vlm.call_async(req)
         t_end = _now() + self.p['vlm_timeout']
         while not fut.done() and _now() < t_end:
@@ -1133,6 +1139,9 @@ class Manipulation:
             if name in CUBE_LOOKS or name in VLM_LOOKS:
                 got = self.collect_cubes(hints=hints)
                 dets += got
+            if name in PICTURE_LOOKS:
+                _, m = self._call_vlm(zone, 'pictures')
+                notes.append(f'{name}: {m}')
             if name in VLM_LOOKS:
                 vd, m = self._call_vlm(zone)
                 notes.append(f'{name}: {m}')

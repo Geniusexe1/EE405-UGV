@@ -468,7 +468,9 @@ class MissionManager(Node):
                 # the wide look names the zone's picture; if the VLM call failed (API 503 / timeout,
                 # hardware 12-08) the picture is missing and "next to the X" becomes impossible: look again
                 for _ in range(2):
-                    if not re.search(r'wide: (vlm failed|vlm timeout|/vlm/detect not available)', msg or ''):
+                    bad = r': (vlm failed|vlm timeout|/vlm/detect not available)'
+                    # both looks that can name the picture ('high' = whole sheet, 'wide') failed
+                    if not (re.search('wide' + bad, msg or '') and re.search('high' + bad, msg or '')):
                         break
                     self.get_logger().warn(f'{z}: picture look failed ({msg[:80]}...) -> scanning again')
                     self.say('Looking again.')

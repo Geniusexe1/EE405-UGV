@@ -232,6 +232,10 @@ def local_pictures(bgr, model, min_conf=0.5, imgsz=640):
         if name not in PICTURE_NAMES:
             continue
         x0, y0, x1, y1 = (float(v) for v in b)
+        if y0 < 0.02 * h or x0 < 0.01 * w or x1 > 0.99 * w:
+            # the picture is cut off by the image border: with only part of the animal in view this model
+            # mixes them up (lower half of the dog -> "cat", of the cow -> "horse"). No answer beats a wrong one.
+            continue
         det = {'label': 'picture', 'name': name, 'confidence': float(pr),
                'box_2d': [y0 / h * 1000, x0 / w * 1000, y1 / h * 1000, x1 / w * 1000]}
         if name not in best or det['confidence'] > best[name]['confidence']:
@@ -415,16 +419,18 @@ def main():
 
         def detect_cb(self, req, res):
             t_req = time.time()
-            zone = req.data.strip()
+            parts = req.data.split()
+            zone = parts[0] if parts and parts[0] != 'pictures' else ''
+            only_pictures = 'pictures' in parts      # "<zone> pictures": the high look at the picture sheet
             try:
-                dets = self.detect(zone, t_req)
+                dets = self.detect(zone, t_req, only_pictures)
                 res.success, res.message = True, dumps(dets)
             except Exception as e:  # noqa: BLE001 - always answer the service
                 self.get_logger().error(f'/vlm/detect failed: {e}')
                 res.success, res.message = False, f'error: {e}'
             return res
 
-        def detect(self, zone, t_req):
+        def detect(self, zone, t_req, only_pictures=False):
             if not self.api_key:
                 raise RuntimeError('API_KEY not set')
             rgb, depth = self.grab()
@@ -444,6 +450,8 @@ def main():
                     raw_dets, raw, dt, model = self.ask_local(img)
                 except Exception as e2:  # noqa: BLE001
                     raise RuntimeError(f'{e}; local: {e2}') from None
+            if only_pictures:
+                raw_dets = [d for d in raw_dets if d['label'] == 'picture']
             depth_m = None
             if depth is not None:
                 d = self.bridge.imgmsg_to_cv2(depth, 'passthrough')
