@@ -117,14 +117,15 @@ def main():
             good = bool(ok) and bool(check(run_plan(res['plan'], WorldIndex(wj))))
         calls = sum(1 for l in logs if ' attempt ' in l)
         rows.append((good, wk, cmd, dt, calls, res))
-        print(f'{"PASS" if good else "FAIL"} {dt:5.1f}s {calls} call(s) [{wk}] {cmd}', flush=True)
+        print(f'{"PASS" if good else "FAIL"} {dt:5.1f}s {calls} call(s) by {res.get("backend", "-"):6s} [{wk}] {cmd}', flush=True)
         if a.v or not good:
             print('      ' + (' -> '.join(f'{s["skill"]}({s["arg"]})' for s in res['plan']) or res.get('error', '')[:300]))
             if res.get('notes'):
                 print('      repaired: ' + '; '.join(res['notes']))
     n = len(rows)
     first = sum(1 for r in rows if r[0] and r[4] <= 1)
-    print(f'\n{sum(r[0] for r in rows)}/{n} passed ({first} on the first LLM call), '
+    by_rules = sum(1 for r in rows if r[0] and r[5].get('backend') == 'rules' and r[4] > 0)
+    print(f'\n{sum(r[0] for r in rows)}/{n} passed ({first} on the first LLM call, {by_rules} rescued by the rules), '
           f'mean {sum(r[3] for r in rows) / max(n, 1):.1f}s, max {max(r[3] for r in rows):.1f}s, '
           f'total {time.time() - t_all:.0f}s  [{a.backends}, {a.examples} examples, {a.rounds} rounds]')
 

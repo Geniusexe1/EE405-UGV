@@ -323,3 +323,27 @@ def test_infeasible_reply_is_not_accepted_when_everything_exists():
     llm = _FakeLLM(['{"plan": [], "say": "cannot", "feasible": false}', good])
     ok, res = Planner([llm], log=lambda *_: None).plan('stack blue on red', WORLD_JSON, 'zone_3')
     assert ok and llm.calls == 2 and res['plan'][3] == {'skill': 'place_on', 'arg': 'cube_red'}
+
+
+def test_rules_parse_pronouns_on_top_and_all():
+    from demo_mission.llm_planner import parse_actions, rule_plan
+    assert parse_actions('bring blue to the dog and stack it on green', WORLD) == [
+        ('move', 'blue', 'zone_3', 'next_to:dog'), ('stack', 'blue', 'green')]
+    assert parse_actions('stack blue on red, then put green on top', WORLD) == [
+        ('stack', 'blue', 'red'), ('stack', 'green', 'blue')]
+    assert parse_actions('put all cubes in the hole', WORLD) == [('hole', 'red'), ('hole', 'green'), ('hole', 'blue')]
+    assert parse_actions('dance for me', WORLD) is None
+    # a plan that forgets one cube of "all cubes" is rejected
+    two = P(('goto', 'zone_2'), ('pick', 'blue'), ('goto', 'zone_1'), ('place_on', 'hole'), ('pick', 'red'),
+            ('place_on', 'hole'), ('done', ''))
+    assert 'green cube in the hole' in validate_plan(two, WORLD, 'zone_3', 'put all cubes in the hole')
+    # and the rules can write the whole plan themselves
+    plan, why = rule_plan('swap the red and the blue cube then press the button twice', WORLD, 'zone_3')
+    assert plan and [s['skill'] for s in plan].count('press_button') == 2, why
+
+
+def test_rules_fallback_when_every_llm_attempt_fails():
+    llm = _FakeLLM(['nonsense'] * 20)
+    ok, res = Planner([llm], log=lambda *_: None).plan('stack all cubes red then blue then green', WORLD_JSON, 'zone_3')
+    assert ok and res['backend'] == 'rules'
+    assert validate_plan(res['plan'], WORLD, 'zone_3', 'stack all cubes red then blue then green') is None

@@ -501,6 +501,201 @@ def check_stack_goals(goals, world, covered, history=None):
     return None
 
 
+# =============================== command parser (rules) ===============================
+# Understands the common command shapes well enough to (a) check an LLM plan against what was asked and
+# (b) write the plan itself when every LLM failed. Anything it does not understand -> None (no rule checks).
+_VERBS = (r'put|place|press|push|hit|click|drop|throw|move|go|return|come|pick|bring|carry|take|stack|pile|'
+          r'build|make|swap|switch|exchange|replace|trade|unstack|dismantle|say|tell')
+_VERB_SPLIT = re.compile(rf'(?:[,;.]|\band\b|\bthen\b|\bafter that\b|\bafterwards\b|\bfirst\b|\bfinally\b|\bnext\b)+'
+                         rf'\s*(?=(?:please\s+)?(?:{_VERBS})\b)')
+_ALL = re.compile(r'\b(all|every|everything|each|both)\b')
+
+
+def resolve_pronouns(command):
+    """'bring blue to the cat and stack it on red' -> '... stack blue on red' (it/that one = last cube named)."""
+    out, last = [], None
+    for tok in re.findall(r'[a-z_0-9]+|[^a-z_0-9\s]+', _cube_text(command)):
+        if tok in COLORS:
+            last = tok
+        elif tok in ('it', 'that') and last:
+            tok = last
+        out.append(tok)
+    return re.sub(r'\s+([,;.])', r'\1', ' '.join(out))
+
+
+def parse_actions(command, world):
+    """Ordered high-level actions the command asks for, or None if a part is not understood:
+    ('stack', top, bottom) ('move', colour, zone, target_arg) ('hole', colour) ('press',) ('home',) ('unstack', colour)"""
+    text = resolve_pronouns(command)
+    acts = []
+    here = {c: (z[0] if z else None) for c, z in world.cubes.items()}   # where each cube will be
+    on = dict(world.on)
+    last_top = None
+
+    def top_of(c):
+        while c in on and on[c] != c:
+            c = on[c]
+        return c
+
+    def do_stack(hi, lo, any_order=False):
+        nonlocal last_top
+        for k in [k for k, v in on.items() if v == hi]:
+            del on[k]
+        on[lo] = hi
+        here[hi] = here[lo]
+        acts.append(('stack', hi, lo) + (('any',) if any_order else ()))   # 'any': order is free
+        last_top = hi
+
+    def do_move(c, zone, arg):
+        nonlocal last_top
+        for k in [k for k, v in on.items() if v == c]:
+            del on[k]
+        on.pop(c, None)
+        here[c] = zone
+        acts.append(('move', c, zone, arg))
+        last_top = c
+
+    present = [c for c in COLORS if world.cubes[c]]
+    for clause in [c.strip() for c in _VERB_SPLIT.split(text) if c.strip(' ,;.')]:
+        cols = [c for c in re.findall(r'\b(red|green|blue)\b', clause)]
+        everything = bool(_ALL.search(clause)) or bool(re.search(r'\b(the )?cubes\b', clause))
+        n0 = len(acts)
+        if re.search(r'\b(press|push|hit|click)\b', clause) and 'button' in clause:
+            n = 3 if re.search(r'\b(three times|3 times|thrice)\b', clause) else \
+                2 if re.search(r'\b(twice|two times|2 times|again)\b', clause) else 1
+            acts += [('press',)] * n
+            continue
+        m = re.search(r'\b(?:swap|switch|exchange|replace|trade)\b.*?\b(red|green|blue)\b.*?\b(red|green|blue)\b', clause)
+        if m and m.group(1) != m.group(2):
+            a, b = m.group(1), m.group(2)
+            za, zb = here.get(a), here.get(b)
+            if not za or not zb:
+                return None
+            if za != zb:
+                do_move(a, zb, zb)
+                do_move(b, za, za)
+            continue
+        if re.search(r'\b(apart|unstack|dismantle|take down|separate)\b', clause):
+            tops = []
+            for bottom in [b for b in on if b not in on.values()]:
+                chain = [bottom]
+                while chain[-1] in on:
+                    chain.append(on[chain[-1]])
+                tops += chain[:0:-1]
+            if not tops:
+                return None
+            for t in tops:
+                for k in [k for k, v in on.items() if v == t]:
+                    del on[k]
+                acts.append(('unstack', t))
+            continue
+        goals = parse_stack_goals(clause)
+        if goals:
+            for g in goals:
+                free = g == ['*']
+                if g == ['*']:
+                    if len(present) < 2:
+                        return None
+                    base = [c for c in present if c not in on.values()]       # keep an existing stack's bottom
+                    g = sorted(present, key=lambda c: (c not in on, c not in base))
+                    chain = [g[0]]
+                    while chain[-1] in on:
+                        chain.append(on[chain[-1]])
+                    g = chain + [c for c in present if c not in chain]
+                for lo, hi in zip(g, g[1:]):
+                    if on.get(lo) != hi:
+                        do_stack(hi, lo, free)
+            continue
+        if re.search(r'\bon top\b', clause) and len(set(cols)) == 1 and last_top and last_top != cols[0]:
+            do_stack(cols[0], top_of(last_top))
+            continue
+        who = present if (everything and not cols) else list(dict.fromkeys(cols))
+        if re.search(r'\b(in|into|inside|down)\s+(the\s+)?hole\b', clause) and who:
+            for c in who:
+                acts.append(('hole', c))
+                here[c] = 'hole'
+            continue
+        pics = [p_ for p_ in PICTURE_NAMES if re.search(rf'\b{p_}s?\b', clause) and p_ in world.pics]
+        zs = re.findall(r'\bzone[ _]?([123])\b', clause)
+        # "put red next to the bicycle and green next to the airplane": colour/destination pairs in order
+        pairs = re.findall(r'\b(red|green|blue)\b(?:(?!\b(?:red|green|blue)\b).)*?\b(?:(' + '|'.join(PICTURE_NAMES)
+                           + r')s?|zone[ _]?([123]))\b', clause)
+        if len(pairs) >= 2 and len(pairs) == len(cols) == len(pics) + len(zs):
+            for c, pic, zn in pairs:
+                zone = sorted(world.pics[pic])[0] if pic else f'zone_{zn}'
+                do_move(c, zone, f'next_to:{pic}' if pic else zone)
+            continue
+        if who and len(pics) + len(zs) == 1:
+            zone = sorted(world.pics[pics[0]])[0] if pics else f'zone_{zs[0]}'
+            arg = f'next_to:{pics[0]}' if pics else zone
+            for c in who:
+                if not (everything and not cols and here.get(c) == zone):   # "all cubes": those already there stay
+                    do_move(c, zone, arg)
+            continue
+        if re.search(r'\b(home|start|starting (position|point|pose))\b', clause) and not cols:
+            acts.append(('home',))
+            continue
+        if len(acts) == n0:
+            return None
+    return acts or None
+
+
+def rule_plan(command, world, robot_zone=None):
+    """Plan written by the rules alone (no LLM): (steps, None) or (None, why)."""
+    acts = parse_actions(command, world)
+    if not acts:
+        return None, 'command not understood by the rules'
+    steps = []
+    for a in acts:
+        if a[0] == 'stack':
+            steps += [{'skill': 'pick', 'arg': a[1]}, {'skill': 'place_on', 'arg': f'cube_{a[2]}'}]
+        elif a[0] == 'move':
+            steps += [{'skill': 'pick', 'arg': a[1]}, {'skill': 'goto', 'arg': a[2]}, {'skill': 'place_on', 'arg': a[3]}]
+        elif a[0] == 'hole':
+            if not world.holes:
+                return None, 'no hole'
+            steps += [{'skill': 'pick', 'arg': a[1]}, {'skill': 'goto', 'arg': sorted(world.holes)[0]},
+                      {'skill': 'place_on', 'arg': 'hole'}]
+        elif a[0] == 'unstack':
+            z = world.cubes[a[1]][0] if world.cubes[a[1]] else None
+            if not z:
+                return None, f'no {a[1]} cube'
+            steps += [{'skill': 'pick', 'arg': a[1]}, {'skill': 'place_on', 'arg': z}]
+        elif a[0] == 'press':
+            steps.append({'skill': 'press_button', 'arg': ''})
+        elif a[0] == 'home':
+            steps.append({'skill': 'goto', 'arg': 'home'})
+    plan, _ = normalize_and_repair(steps + [{'skill': 'done', 'arg': ''}], world, robot_zone)
+    # normalize drops a goto that is followed by another goto; a final "go home" must survive
+    if acts[-1] == ('home',) and (len(plan) < 2 or plan[-2] != {'skill': 'goto', 'arg': 'home'}):
+        plan.insert(len(plan) - 1, {'skill': 'goto', 'arg': 'home'})
+    err = validate_plan(plan, world, robot_zone, command)
+    return (plan, None) if err is None else (None, err)
+
+
+def check_actions(acts, events, history):
+    """LLM plan vs the parsed command: every asked stack / move / hole drop / button press must happen."""
+    presses = sum(1 for e in events if e[0] == 'press')
+    want = sum(1 for a in acts if a[0] == 'press')
+    if presses < want:
+        return f'The command asks to press the button {want} time(s); the plan has {presses} press_button step(s).'
+    for a in acts:
+        if a[0] == 'stack' and len(a) == 3 and not any(h.get(a[2]) == a[1] for h in history):
+            return (f'The command asks for the {a[1]} cube ON the {a[2]} cube, but the plan never does: '
+                    f'pick {a[1]}, goto the zone of the {a[2]} cube, place_on cube_{a[2]}.')
+        if a[0] == 'hole' and not any(e[0] == 'place' and e[1] == a[1] and e[3] == 'hole' for e in events):
+            return f'The command asks to put the {a[1]} cube in the hole: pick {a[1]}, goto the hole zone, place_on hole.'
+        if a[0] == 'move' and not any(e[0] == 'place' and e[1] == a[1] and e[2] == a[2] and e[3] != 'hole'
+                                      for e in events):
+            return (f'The command asks to bring the {a[1]} cube to {a[2]}, but the plan never puts it down there: '
+                    f'pick {a[1]}, goto {a[2]}, place_on {a[3]}.')
+        if a[0] == 'unstack' and not any(e[0] == 'place' and e[1] == a[1] and not str(e[3]).startswith('cube_')
+                                         for e in events):
+            return f'The command asks to take the stack apart: pick {a[1]} and place_on the zone it is in.'
+    return None
+
+
+
 def validate_plan(plan, world, robot_zone=None, command=None):
     """Simulate the plan against the world. Returns an error message, or None if valid.
     With `command`, also checks that stacks asked for in the command are built in the right order."""
@@ -607,8 +802,10 @@ def validate_plan(plan, world, robot_zone=None, command=None):
     if holding:
         return f'The plan ends while still holding the {holding} cube. Add a place_on step.'
     if command:
+        acts = parse_actions(command, world)
         return (check_stack_goals(parse_stack_goals(command), world, covered, history)
-                or check_move_goals(parse_move_goals(command, world), events))
+                or check_move_goals(parse_move_goals(command, world), events)
+                or (check_actions(acts, events, history) if acts else None))
     return None
 
 
@@ -683,8 +880,10 @@ def user_prompt(command, world, robot_zone, n_examples=3, hints=()):
     tail = ''
     if hints:
         tail = '\nAvoid these mistakes from earlier attempts: ' + ' | '.join(hints) + '\n'
+    plain = resolve_pronouns(command)
+    same = f' (= {plain})' if re.search(r'\b(it|that)\b', command.lower()) and plain != _cube_text(command) else ''
     return (f'{head}WORLD:\n{world.summary()}\nRobot is in: {robot_zone or "home"}\n'
-            f'COMMAND: {command}\n{tail}Answer:')
+            f'COMMAND: {command}{same}\n{tail}Answer:')
 
 
 # =============================== backends ===============================
@@ -770,9 +969,11 @@ class GeminiBackend:
 
 # =============================== planner core ===============================
 class Planner:
-    def __init__(self, backends, max_retries=2, log=print, backend_budget_s=120.0, rounds=2, n_examples=3):
+    def __init__(self, backends, max_retries=2, log=print, backend_budget_s=120.0, rounds=2, n_examples=3,
+                 rules_fallback=True):
         self.backends, self.max_retries, self.log = backends, max_retries, log
         self.backend_budget_s = backend_budget_s   # no more retries on a backend after this much time
+        self.rules_fallback = rules_fallback   # last resort: plan from the command rules (rule_plan)
         self.rounds = rounds          # passes over all backends (2nd pass gets the earlier errors as hints)
         self.n_examples = n_examples  # worked examples from planner_examples.py put in front of the command
 
@@ -843,6 +1044,17 @@ class Planner:
                     msgs += [{'role': 'assistant', 'content': text},
                              {'role': 'user', 'content': f'That plan is invalid: {err}\n'
                                                          f'Reply with the full corrected JSON object.'}]
+            # every LLM attempt of this round failed: the rules write the plan if they understand the
+            # command (before a slow second LLM round)
+            if self.rules_fallback:
+                plan, why = rule_plan(command, world, robot_zone)
+                if plan:
+                    self.log('[rules] all LLM attempts failed; plan written by the command rules')
+                    return True, {'plan': plan, 'say': 'Okay, I know what to do.', 'backend': 'rules', 'attempts': 0,
+                                  'notes': ['LLM failed: ' + '; '.join(errors[-2:])],
+                                  'latency_s': round(time.time() - t0, 2)}
+                if rnd == 0:
+                    self.log(f'[rules] no rule plan: {why}')
         return False, {'plan': [], 'say': 'Sorry, I could not make a plan for that command.',
                        'error': '; '.join(errors[-6:]) or 'no backend', 'latency_s': round(time.time() - t0, 2)}
 
