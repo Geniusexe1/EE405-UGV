@@ -297,3 +297,40 @@ def test_cube_position_from_colour_blob():
         assert p is not None, why
         worst = max(worst, float(np.hypot(p[0] - x, p[1] - y)))
     assert worst < 0.004, worst
+
+
+def test_hedged_detect_takes_the_first_good_model():
+    """Overloaded Gemini models must cost seconds, not a full timeout each (hardware 2026-12-08)."""
+    import time
+    import pytest
+    from demo_mission.vlm_detector import hedged_detect
+
+    def call(jpeg, m):
+        if m == 'slow':
+            time.sleep(3.0)
+            return [], 'slow', 3.0
+        if m == 'busy':
+            time.sleep(0.2)
+            raise RuntimeError('HTTP 503')
+        return [{'label': 'button'}], 'ok', 0.1
+
+    t0 = time.time()
+    dets, raw, dt, m = hedged_detect(b'', ['busy', 'slow', 'good'], call, stagger=0.5, deadline=5.0)
+    assert m == 'good' and dets and time.time() - t0 < 1.5        # busy fails -> slow starts -> 0.5 s -> good
+    with pytest.raises(RuntimeError):
+        hedged_detect(b'', ['busy', 'busy'], call, stagger=0.2, deadline=2.0)
+
+
+def test_calibration_drops_a_point_the_others_contradict():
+    """2026-12-08 recalibration: one camera measure was 4 cm off and bent the whole map."""
+    import numpy as np
+    from demo_mission.skills_impl import calib_inliers
+    rng = np.random.default_rng(0)
+    pts = []
+    for z in (0.19, 0.22, 0.25):
+        for x, y in ((0.22, 0.08), (0.22, -0.08), (0.26, 0.0), (0.30, 0.08), (0.30, -0.08)):
+            real = np.array([x + 0.02 + 0.1 * (x - 0.26), y * 1.05, z]) + rng.normal(0, 0.003, 3)
+            pts.append([x, y, z] + real.tolist())
+    pts[12][3] -= 0.04                      # the bad one
+    keep, dropped = calib_inliers(pts)
+    assert [i for i, _ in dropped] == [12] and len(keep) == 14

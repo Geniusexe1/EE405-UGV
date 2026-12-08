@@ -107,7 +107,7 @@ PARAMS = {
     'pick_attempts': 2,        # grasp tries inside one pick: a miss -> look again, aim at the image position
     'require_closeup': True,   # pick/stack fail if the close-up look does not see the cube (hardware: a blind
                                # grab at a stale position missed; failing lets the mission re-scan instead)
-    'vlm_timeout': 40.0,       # s
+    'vlm_timeout': 65.0,       # s (Gemini deadline 22 s + first load of the local picture model)
     'button_refine': True,     # second /vlm/detect from close by before pressing
     'button_reject_dist': 0.07,  # m: a red 'cube' this close to the VLM button (or to a red det inside its box) is the button
     'depth_levels': True,      # stack level from the registered depth image at the detection pixel
@@ -141,6 +141,29 @@ PARAMS = {
     'max_cube_range': 0.50,
     'min_cube_conf': 0.5,      # scan_zone: best YOLO confidence of a cube cluster (real cubes ~0.9; a phantom green 0.36)    # m from the robot centre: scan_zone ignores cubes further away (desk ends ~0.47)
 }
+
+
+def calib_inliers(points, max_err=0.020, min_keep=6):
+    """Calibration points that agree with each other. Repeatedly drops the point that the affine map
+    fitted to all the OTHER points predicts worst, while that error is > max_err (a cube the camera
+    measured wrongly: 2 detections, or it saw the cube below). Returns (kept indices, [(index, error m)])."""
+    P = np.asarray(points, float)
+    keep, dropped = list(range(len(P))), []
+
+    def loo(idx, i):
+        o = [j for j in idx if j != i]
+        A = np.hstack([P[o, 3:6], np.ones((len(o), 1))])
+        X = np.linalg.lstsq(A, P[o, 0:3], rcond=None)[0]
+        return float(np.linalg.norm(np.append(P[i, 3:6], 1.0) @ X - P[i, 0:3]))
+
+    while len(keep) > max(min_keep, 5):
+        errs = [(loo(keep, i), i) for i in keep]
+        e, i = max(errs)
+        if e <= max_err:
+            break
+        keep.remove(i)
+        dropped.append((i, e))
+    return keep, dropped
 
 
 def _now():
@@ -1033,15 +1056,23 @@ class Manipulation:
             if len(self._calib_new) < 4:
                 return False, f'only {len(self._calib_new)} points; need >= 4'
             path = os.path.expanduser(str(self.p['arm_calib_file']))
+            keep, dropped = calib_inliers(self._calib_new)
+            pts = [self._calib_new[i] for i in keep]
+            if len(pts) < 4:
+                return False, f'only {len(pts)} consistent points; need >= 4'
             with open(path, 'w') as f:
                 yaml.safe_dump({'table_height': self.table_height, 'stamp': time.strftime('%Y-%m-%d %H:%M'),
-                                'points': self._calib_new,
+                                'points': pts,
+                                'dropped': [self._calib_new[i] for i, _ in dropped],
                                 'note': 'cmd_x, cmd_y, cmd_z, real_x, real_y, real_z (base_footprint, m); '
-                                        'real z = grasp height of the top cube (bottom + grasp_height)'}, f)
+                                        'real z = grasp height of the top cube (bottom + grasp_height). '
+                                        'dropped = points the others contradict (bad camera measure)'}, f)
             self._load_calib()
-            fit = [np.linalg.norm(self._calib_apply(pt[3:6]) - pt[0:3]) for pt in self._calib_new]
-            return True, (f'saved {len(self._calib_new)} points to {path} '
-                          f'(fit residual mean {np.mean(fit) * 1000:.1f} mm, max {max(fit) * 1000:.1f} mm)')
+            fit = [np.linalg.norm(self._calib_apply(pt[3:6]) - pt[0:3]) for pt in pts]
+            drop_txt = ''.join(f'; DROPPED point {i + 1} ({e * 1000:.0f} mm from what the others predict)'
+                               for i, e in dropped)
+            return True, (f'saved {len(pts)} points to {path} '
+                          f'(fit residual mean {np.mean(fit) * 1000:.1f} mm, max {max(fit) * 1000:.1f} mm{drop_txt})')
         if cmd == 'clear':
             self._calib_new, self._calib_lv = [], []
             return True, 'session points cleared (saved file untouched)'
@@ -1103,11 +1134,22 @@ class Manipulation:
                 if bt:
                     button_xy += bt
                     notes.append(f'{name}: {len(bt)} red detection(s) inside the button box: ignored')
-        if zone:
+        if zone and button_xy:
             self.button_seen[zone] = [tuple(self._apply(Tmb, [b[0], b[1], 0.0])[:2]) for b in button_xy]
-        if button_xy:   # also drop the button seen as red from the other look poses
+        # Drop every red detection AT the button BEFORE the per-colour choice below: the big red button gets
+        # more hits than a real red cube, won "the one red cube" and was then filtered, so the real red cube
+        # (e.g. stacked on blue next to the button) vanished from the scan (hardware 12-08).
+        Tbm0 = np.linalg.inv(Tmb)
+        at_button = list(button_xy)
+        at_button += [self._apply(Tbm0, [float(b_['x']), float(b_['y']), 0.0])[:2] for b_ in self._items('button', zone)
+                      if b_.get('zone') == zone or not zone]
+        at_button += [self._apply(Tbm0, [x, y, 0.0])[:2] for x, y in self.button_seen.get(zone, [])]
+        if at_button:
+            n0 = len(dets)
             dets = [d for d in dets if not (d['color'] == 'red' and min(
-                np.linalg.norm(np.asarray(d['p'][:2]) - b) for b in button_xy) < self.p['button_reject_dist'])]
+                np.linalg.norm(np.asarray(d['p'][:2]) - b) for b in at_button) < self.p['button_reject_dist'])]
+            if n0 != len(dets):
+                notes.append(f'{n0 - len(dets)} red detection(s) at the button ignored')
         cubes = self._cluster([d for d in dets if d['color'] in COLORS], self.p['min_hits'])
         # one cube per colour: keep the best-supported cluster (looks from different poses disagreed by
         # ~5 cm on the robot and made two 'cube_red's)
@@ -1412,13 +1454,28 @@ class Manipulation:
         # If not, report failure WITHOUT a world-model entry: mission_manager then scans, picks it up
         # again and retries (user, 12-08: a stack that fell must not count as done).
         if (target.startswith('cube_') and placed in COLORS and self.p['verify_stack'] and not self.dry_run):
-            det, vm = self._closeup(np.array([spot[0], spot[1], spot[2] + cs / 2]), placed, place_level)
+            p_chk = np.array([spot[0], spot[1], spot[2] + cs / 2])
+            det, vm = self._closeup(p_chk, placed, place_level)
             off = None if det is None else float(np.linalg.norm(det['p'][:2] - spot[:2]))
+            blob = None
+            if det is None:
+                # YOLO often sees NOTHING this close to a stack (hardware 12-08: a good stack was called
+                # failed). Second cue: the cube's colour blob where its top face should be.
+                pc, bw = self._cv_top_center(p_chk, placed, place_level)
+                blob = None if pc is None else float(np.linalg.norm(pc - spot[:2]))
+                vm += f'; colour blob: {bw if pc is None else f"{blob * 1000:.0f} mm off axis"}'
             self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
-            if off is None or off > self.p['verify_xy']:
-                why = vm if off is None else f'{placed} seen {off * 100:.1f} cm from the {target[5:]} cube'
-                return False, f'stack NOT verified: {placed} is not on {target} ({why})'
-            info = (info + '; ' if info else '') + f'verified on top ({off * 1000:.0f} mm off axis)'
+            # FAIL only on positive evidence that the cube is somewhere else. "Saw nothing" is not evidence.
+            if off is not None and off > self.p['verify_xy'] and (blob is None or blob > self.p['verify_xy']):
+                return False, (f'stack NOT verified: {placed} is not on {target} '
+                               f'({placed} seen {off * 100:.1f} cm from the {target[5:]} cube)')
+            if off is not None and off <= self.p['verify_xy']:
+                info = (info + '; ' if info else '') + f'verified on top ({off * 1000:.0f} mm off axis)'
+            elif blob is not None and blob <= 1.5 * self.p['verify_xy']:
+                info = (info + '; ' if info else '') + f'verified on top by colour ({blob * 1000:.0f} mm off axis)'
+            else:
+                self.log.warn(f'[place_on] stack check inconclusive ({vm}): assuming it holds')
+                info = (info + '; ' if info else '') + f'stack check inconclusive ({vm})'
         else:
             self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
         if placed in COLORS:

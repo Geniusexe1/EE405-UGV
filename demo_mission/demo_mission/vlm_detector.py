@@ -15,7 +15,8 @@ Interfaces (frozen, see NODE_MAP.md):
                                    "depth_src": "box_median"|"nearest"|"none"}]
 Env: API_KEY (Gemini key, in ~/.zshrc - never commit / log it).
 Params: gemini_model, gemini_model_lite, use_lite, thinking, timeout_s, target_frame, debug_dir, ...
-Debug: last image + raw response + overlay saved in debug_dir (default /tmp/vlm_debug, NOT the repo).
+Debug: last image + raw response + overlay saved in debug_dir (default ~/vlm_debug, NOT the repo); every
+request frame is kept in debug_dir/frames (param archive).
 """
 import base64
 import collections
@@ -179,6 +180,66 @@ def depth_to_metres(img, encoding):
     return img.astype(np.float32)
 
 
+def hedged_detect(jpeg, models, call, stagger=2.5, deadline=22.0, log=None):
+    """Ask several models, staggered, and return the FIRST good answer: (dets, raw, dt, model).
+    models are tried in the given order: the first starts now, the next after `stagger` s or as soon as
+    one before it has failed (a 503 answers in ~1 s). One overloaded model then costs seconds, not a whole
+    timeout each (hardware 12-08: 3 models x 10 s timeouts in a row, zone scans took 60 s and lost the picture).
+    call(jpeg, model) -> (dets, raw, dt) or raises RuntimeError. Raises RuntimeError if none answers in time."""
+    import queue
+    import threading
+    q = queue.Queue()
+
+    def work(m):
+        try:
+            q.put((m, call(jpeg, m), None))
+        except Exception as e:  # noqa: BLE001
+            q.put((m, None, str(e)))
+
+    t0, started, done, errs = time.time(), 0, 0, []
+    next_start = 0.0
+    while time.time() - t0 < deadline:
+        if started < len(models) and time.time() - t0 >= next_start:
+            threading.Thread(target=work, args=(models[started],), daemon=True).start()
+            started += 1
+            next_start = time.time() - t0 + stagger
+        try:
+            m, res, err = q.get(timeout=0.1)
+        except queue.Empty:
+            if done == len(models):
+                break
+            continue
+        done += 1
+        if err is None:
+            return res[0], res[1], res[2], m
+        errs.append(f'{m}: {err}')
+        if log:
+            log(f'gemini failed: {m}: {err}')
+        next_start = 0.0                     # one failed: start the next model right away
+        if done == len(models):
+            break
+    raise RuntimeError('; '.join(errs[-3:]) or f'no model answered within {deadline:.0f} s')
+
+
+# COCO class names that are arena pictures (stock YOLO knows all nine)
+def local_pictures(bgr, model, min_conf=0.5, imgsz=640):
+    """Pictures found WITHOUT the network by a stock COCO YOLO model: list like parse_detections()."""
+    r = model.predict(bgr, imgsz=imgsz, conf=min_conf, device='cpu', verbose=False)[0]
+    h, w = bgr.shape[:2]
+    best = {}
+    for c, pr, b in zip(r.boxes.cls, r.boxes.conf, r.boxes.xyxy):
+        name = PICTURE_SYNONYMS.get(r.names[int(c)], r.names[int(c)])
+        if name not in PICTURE_NAMES:
+            continue
+        x0, y0, x1, y1 = (float(v) for v in b)
+        det = {'label': 'picture', 'name': name, 'confidence': float(pr),
+               'box_2d': [y0 / h * 1000, x0 / w * 1000, y1 / h * 1000, x1 / w * 1000]}
+        if name not in best or det['confidence'] > best[name]['confidence']:
+            best[name] = det
+    # one picture per zone: only the most confident one
+    return sorted(best.values(), key=lambda d: -d['confidence'])[:1]
+
+
 def to_label(det):
     return f"pic_{det['name']}" if det['label'] == 'picture' else det['label']
 
@@ -218,7 +279,15 @@ def main():
             p('gemini_model_lite', 'gemini-3.1-flash-lite')
             p('use_lite', False)              # true -> only gemini_model_lite
             # tried in order after gemini_model fails (503 "high demand", timeout, network)
-            p('fallback_models', ['gemini-3.5-flash', 'gemini-3.1-flash-lite'])
+            p('fallback_models', ['gemini-3-flash-preview', 'gemini-flash-lite-latest', 'gemini-3.5-flash',
+                                  'gemini-3.1-flash-lite'])
+            p('stagger_s', 2.5)               # start the next model this long after the previous one
+            p('deadline_s', 22.0)             # give up on Gemini for this look after this long
+            # all Gemini models failed: find the zone PICTURE with the stock COCO YOLO on the robot
+            # (no network; button and hole are not found this way). '' = off
+            p('local_model', '~/ros2_ws/src/yolo_detector/checkpoints/yolov8s.pt')
+            p('local_min_conf', 0.5)
+            p('archive', 80)                  # keep this many request frames in debug_dir/frames (0 = off)
             p('thinking', 'minimal')          # thinkingLevel for 3.x; dropped automatically if rejected
             p('timeout_s', 10.0)              # per Gemini request
             p('target_frame', 'map')
@@ -226,7 +295,7 @@ def main():
             p('min_conf', 0.5)
             p('frame_timeout_s', 3.0)         # wait this long for a fresh rgb+depth pair
             p('jpeg_quality', 90)
-            p('debug_dir', '/tmp/vlm_debug')
+            p('debug_dir', '~/vlm_debug')        # NOT /tmp: a reboot must not wipe the test frames
             p('rgb_topic', '/depth_cam/rgb/image_raw')
             p('depth_topic', '/depth_cam/depth/image_raw')
             p('info_topic', '/depth_cam/rgb/camera_info')
@@ -239,10 +308,14 @@ def main():
             self.pub = self.create_publisher(String, '/world_model/detections', 10)
             self.create_service(SetString, '/vlm/detect', self.detect_cb,
                                 callback_group=MutuallyExclusiveCallbackGroup())
+            self.rank = {}                    # model -> time of its last good answer (best first next time)
+            self.local = None
+            self.n_req = 0
             self.api_key = os.environ.get('API_KEY', '')
             if not self.api_key:
                 self.get_logger().error('env API_KEY not set -> /vlm/detect will fail')
-            os.makedirs(self.g('debug_dir'), exist_ok=True)
+            self._ddir = os.path.expanduser(self.g('debug_dir'))
+            os.makedirs(self._ddir, exist_ok=True)
             self._make_subs()
             self.get_logger().info(f'vlm_detector ready (models {self.models()})')
 
@@ -309,20 +382,36 @@ def main():
                 self.get_logger().warn(f'rgb/depth {abs(ns(best[1]) - ns(best[0])) / 1e9:.2f}s apart')
             return best
 
+        def _call(self, jpeg, m):
+            last = None
+            for thinking in ([self.g('thinking')] if self.g('thinking') else []) + [None]:
+                try:
+                    return gemini_detect(jpeg, m, self.api_key, timeout=self.g('timeout_s'), thinking=thinking)
+                except RuntimeError as e:
+                    last = e
+                    if 'HTTP 400' not in str(e) or thinking is None:  # 400 -> retry w/o thinkingConfig
+                        break
+            raise last
+
         def ask(self, jpeg):
-            err = None
-            for m in self.models():
-                for thinking in ([self.g('thinking')] if self.g('thinking') else []) + [None]:
-                    try:
-                        dets, raw, dt = gemini_detect(jpeg, m, self.api_key, timeout=self.g('timeout_s'),
-                                                      thinking=thinking)
-                        return dets, raw, dt, m
-                    except RuntimeError as e:
-                        err = f'{m}: {e}'
-                        self.get_logger().warn(f'gemini failed: {err}')
-                        if 'HTTP 400' not in str(e) or thinking is None:  # 400 -> retry w/o thinkingConfig
-                            break
-            raise RuntimeError(err)
+            # models that answered recently go first (which ones are overloaded changes by the hour)
+            order = sorted(self.models(), key=lambda m: -self.rank.get(m, 0.0))
+            dets, raw, dt, m = hedged_detect(jpeg, order, self._call, self.g('stagger_s'), self.g('deadline_s'),
+                                             self.get_logger().warn)
+            self.rank[m] = time.time()
+            return dets, raw, dt, m
+
+        def ask_local(self, img):
+            """Zone picture from the stock COCO YOLO (CPU). Loaded on first use (~15 s once)."""
+            path = os.path.expanduser(self.g('local_model') or '')
+            if not path or not os.path.exists(path):
+                raise RuntimeError('no local picture model')
+            t0 = time.time()
+            if self.local is None:
+                from ultralytics import YOLO
+                self.local = YOLO(path)
+            dets = local_pictures(img, self.local, self.g('local_min_conf'))
+            return dets, 'local COCO YOLO', time.time() - t0, 'local-yolo'
 
         def detect_cb(self, req, res):
             t_req = time.time()
@@ -345,7 +434,16 @@ def main():
             img = self.bridge.imgmsg_to_cv2(rgb, 'bgr8')
             h, w = img.shape[:2]
             _, jpg = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, int(self.g('jpeg_quality'))])
-            raw_dets, raw, dt, model = self.ask(jpg.tobytes())
+            self.archive(img, zone)
+            try:
+                raw_dets, raw, dt, model = self.ask(jpg.tobytes())
+            except RuntimeError as e:
+                # Gemini is down: at least find the zone's picture locally (button / hole need Gemini)
+                self.get_logger().warn(f'all Gemini models failed ({str(e)[:160]}) -> local picture detector')
+                try:
+                    raw_dets, raw, dt, model = self.ask_local(img)
+                except Exception as e2:  # noqa: BLE001
+                    raise RuntimeError(f'{e}; local: {e2}') from None
             depth_m = None
             if depth is not None:
                 d = self.bridge.imgmsg_to_cv2(depth, 'passthrough')
@@ -389,9 +487,25 @@ def main():
             self.pub.publish(String(data=dumps(out)))
             return out
 
+        def archive(self, img, zone):
+            """Keep the request frames (debug_dir/frames/NNNN_zone.jpg): offline tests of prompts / detectors."""
+            n = int(self.g('archive'))
+            if n <= 0:
+                return
+            try:
+                d = os.path.join(self._ddir, 'frames')
+                os.makedirs(d, exist_ok=True)
+                self.n_req += 1
+                cv2.imwrite(os.path.join(d, f'{int(time.time())}_{zone or "nozone"}.jpg'), img)
+                old = sorted(os.listdir(d))[:-n]
+                for f in old:
+                    os.remove(os.path.join(d, f))
+            except Exception as e:  # noqa: BLE001
+                self.get_logger().warn(f'frame archive failed: {e}')
+
         def save_debug(self, img, raw, dets, model, dt):
             try:
-                ddir = self.g('debug_dir')
+                ddir = self._ddir
                 vis = img.copy()
                 h, w = vis.shape[:2]
                 for d in dets:
