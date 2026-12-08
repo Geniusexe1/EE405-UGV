@@ -102,6 +102,8 @@ PARAMS = {
     'min_hits': 2,             # detections needed for a cube cluster during scan
     'cluster_dist': 0.05,      # m
     'closeup_match': 0.10,     # m, close-up detection must be this close to the expected position
+    'verify_stack': True,      # after place_on cube_<c>: close-up look, the cube must sit on the target
+    'verify_xy': 0.022,        # m: placed cube centre this close to the target's axis = stacked
     'require_closeup': True,   # pick/stack fail if the close-up look does not see the cube (hardware: a blind
                                # grab at a stale position missed; failing lets the mission re-scan instead)
     'vlm_timeout': 40.0,       # s
@@ -1302,10 +1304,22 @@ class Manipulation:
         self._gripper(self.p['release_pulse'], 0.8)
         self._sleep(0.3)
         self._move(q_up if q_up is not None else q_pre, 1.2, check_path=q_up is None)
-        self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
         placed = self.holding
         self.holding = None
         pm = self._apply(Tmb, spot)
+        # did the stack hold? Look at it from close by: the cube must be seen on the target's axis.
+        # If not, report failure WITHOUT a world-model entry: mission_manager then scans, picks it up
+        # again and retries (user, 12-08: a stack that fell must not count as done).
+        if (target.startswith('cube_') and placed in COLORS and self.p['verify_stack'] and not self.dry_run):
+            det, vm = self._closeup(np.array([spot[0], spot[1], spot[2] + cs / 2]), placed, place_level)
+            off = None if det is None else float(np.linalg.norm(det['p'][:2] - spot[:2]))
+            self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
+            if off is None or off > self.p['verify_xy']:
+                why = vm if off is None else f'{placed} seen {off * 100:.1f} cm from the {target[5:]} cube'
+                return False, f'stack NOT verified: {placed} is not on {target} ({why})'
+            info = (info + '; ' if info else '') + f'verified on top ({off * 1000:.0f} mm off axis)'
+        else:
+            self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
         if placed in COLORS:
             z_c = spot[2] + cs / 2 if target != 'hole' else spot[2]   # resting centre (after the drop)
             # in_hole: the world model / planner must treat it as gone (not pickable again)

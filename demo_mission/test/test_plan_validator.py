@@ -258,3 +258,68 @@ def test_stack_then_move_bottom_cube():
     assert validate_plan(plan, WORLD, 'zone_3', cmd) is None
     never = P(('goto', 'zone_1'), ('pick', 'red'), ('goto', 'zone_3'), ('place_on', 'zone_3'), ('done', ''))
     assert 'Wrong stack' in validate_plan(never, WORLD, 'zone_3', cmd)
+
+
+# ---------------- planner robustness (2026-12-08) ----------------
+def test_every_worked_example_is_a_valid_plan():
+    from demo_mission import planner_examples as pe
+    for e in pe.EXAMPLES:
+        w = WorldIndex(pe.world_json(e['world']))
+        steps = pe.steps_of(e)
+        fixed, notes = normalize_and_repair(steps, w, e['robot'])
+        assert fixed == steps and not notes, (e['command'], notes)
+        assert validate_plan(steps, w, e['robot'], e['command']) is None, e['command']
+
+
+def test_repair_unstacks_before_picking_a_covered_cube():
+    raw = P(('goto', 'zone_2'), ('pick', 'blue'), ('goto', 'zone_1'), ('place_on', 'cube_red'),
+            ('pick', 'red'), ('goto', 'zone_3'), ('place_on', 'zone_3'), ('done', ''))
+    fixed, notes = normalize_and_repair(raw, WORLD, 'zone_3')
+    assert [(s['skill'], s['arg']) for s in fixed][4:8] == [('pick', 'blue'), ('place_on', 'zone_1'), ('pick', 'red'),
+                                                           ('goto', 'zone_3')]
+    assert validate_plan(fixed, WORLD, 'zone_3', 'stack blue on red then put red in zone 3') is None
+
+
+def test_rules_say_what_is_missing_without_an_llm():
+    from demo_mission.llm_planner import missing_things
+    assert missing_things('put the yellow cube next to the dog', WORLD) == ['yellow cube']
+    assert missing_things('put red next to the zebra', WORLD) == ['zebra picture']
+    assert missing_things('stack blue on red then press the red button', WORLD) == []
+    ok, res = Planner([]).plan('bring the yellow cube to the horse', WORLD_JSON, 'zone_1')
+    assert not ok and res['error'] == 'infeasible' and 'yellow' in res['say']
+
+
+def test_move_goals_are_checked():
+    cmd = 'put the green cube next to the horse and press the button'
+    no_press = P(('pick', 'green'), ('goto', 'zone_1'), ('place_on', 'next_to:horse'), ('done', ''))
+    assert 'press' in validate_plan(no_press, WORLD, 'zone_3', cmd)
+    wrong_zone = P(('pick', 'green'), ('goto', 'zone_2'), ('place_on', 'zone_2'), ('press_button', ''), ('done', ''))
+    assert 'next to the horse' in validate_plan(wrong_zone, WORLD, 'zone_3', cmd)
+    good = P(('pick', 'green'), ('goto', 'zone_1'), ('place_on', 'next_to:horse'), ('goto', 'zone_2'),
+             ('press_button', ''), ('done', ''))
+    assert validate_plan(good, WORLD, 'zone_3', cmd) is None
+    swap = P(('goto', 'zone_1'), ('pick', 'red'), ('goto', 'zone_2'), ('place_on', 'zone_2'), ('done', ''))
+    assert 'where the red cube was' in validate_plan(swap, WORLD, 'zone_3', 'swap the red and blue cube')
+
+
+class _FakeLLM:
+    name = 'fake'
+
+    def __init__(self, replies):
+        self.replies, self.calls = list(replies), 0
+
+    def available(self):
+        return True
+
+    def chat(self, msgs):
+        self.calls += 1
+        return self.replies.pop(0)
+
+
+def test_infeasible_reply_is_not_accepted_when_everything_exists():
+    good = json.dumps({'plan': [{'skill': 'goto', 'arg': 'zone_2'}, {'skill': 'pick', 'arg': 'blue'},
+                                {'skill': 'goto', 'arg': 'zone_1'}, {'skill': 'place_on', 'arg': 'cube_red'},
+                                {'skill': 'done', 'arg': ''}], 'say': 'ok', 'feasible': True})
+    llm = _FakeLLM(['{"plan": [], "say": "cannot", "feasible": false}', good])
+    ok, res = Planner([llm], log=lambda *_: None).plan('stack blue on red', WORLD_JSON, 'zone_3')
+    assert ok and llm.calls == 2 and res['plan'][3] == {'skill': 'place_on', 'arg': 'cube_red'}

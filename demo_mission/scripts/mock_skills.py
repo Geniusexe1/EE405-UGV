@@ -13,7 +13,7 @@ REFUSES to run on ROS_DOMAIN_ID 11 (the real robot). Use a private domain:
   export ROS_DOMAIN_ID=42
   PYTHONPATH=~/ros2_ws/src/demo_mission python3 mock_skills.py [--ros-args -p fail_pick_times:=1 -p time_scale:=0.2]
 Params: world_file (mock_world.json), prefix (/mock/skill), time_scale (1.0 -> goto 3 s, pick 2 s ...),
-        fail_pick_times (0: first N picks fail), unreachable_zone ("" e.g. zone_2), hang_skill ("" e.g. pick),
+        fail_pick_times (0: first N picks fail), fail_stack_times (0: first N stacks fall off), unreachable_zone ("" e.g. zone_2), hang_skill ("" e.g. pick),
         prescanned (false: world model starts empty and fills as zones are scanned),
         mock_tts (true), tts_scale (1.0: speaking time multiplier), asr_text ("")
 NOTE: skill services share one callback group, so hang_skill also blocks the other skills (on purpose: worst
@@ -51,6 +51,7 @@ class MockSkills(Node):
             raise SystemExit('mock_skills: prefix /skill is reserved for the real skill_server')
         self.scale = float(p('time_scale', 1.0).value)
         self.fail_picks = int(p('fail_pick_times', 0).value)
+        self.fail_stacks = int(p('fail_stack_times', 0).value)   # first N stacks fall: cube ends on the desk
         self.unreachable = p('unreachable_zone', '').value
         self.hang = p('hang_skill', '').value
         self.zone, self.held, self.scanned, self.log = 'home', None, set(), []
@@ -177,6 +178,11 @@ class MockSkills(Node):
                 ok, msg = False, f'no picture {a[8:]} in {self.zone}'
             elif a.startswith('zone_') and a != self.zone:
                 ok, msg = False, f'robot is in {self.zone}, not {a}'
+            elif a.startswith('cube_') and self.fail_stacks > 0:
+                self.fail_stacks -= 1          # like the real skill: released, looked, the cube is not on top
+                self.cubes[self.held] = self.zone
+                ok, msg = False, f'stack NOT verified: {self.held} is not on {a} (mock)'
+                self.held = None
             else:
                 self.cubes[self.held] = 'hole' if a == 'hole' else self.zone
                 if a.startswith('cube_'):

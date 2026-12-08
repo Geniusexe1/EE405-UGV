@@ -1,9 +1,9 @@
 frame_id: map
 zones:
   home:
-    x: 0.841
-    y: -0.041
-    yaw: 1.575
+    x: 0.0
+    y: 0.0
+    yaw: 0.0
   zone_1:
     alt:
       x: 0.295

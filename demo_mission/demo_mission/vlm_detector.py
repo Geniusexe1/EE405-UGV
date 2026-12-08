@@ -218,7 +218,7 @@ def main():
             p('gemini_model_lite', 'gemini-3.1-flash-lite')
             p('use_lite', False)              # true -> only gemini_model_lite
             # tried in order after gemini_model fails (503 "high demand", timeout, network)
-            p('fallback_models', ['gemini-2.5-flash', 'gemini-3.1-flash-lite'])
+            p('fallback_models', ['gemini-3.5-flash', 'gemini-3.1-flash-lite'])
             p('thinking', 'minimal')          # thinkingLevel for 3.x; dropped automatically if rejected
             p('timeout_s', 10.0)              # per Gemini request
             p('target_frame', 'map')

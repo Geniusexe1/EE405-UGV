@@ -291,6 +291,7 @@ def normalize_and_repair(steps, world, robot_zone=None):
     notes, out = [], []
     cur = robot_zone if robot_zone in GOTO_TARGETS else None
     cube_zones = {c: list(z) for c, z in world.cubes.items()}
+    covered = dict(world.on)      # bottom colour -> colour on top of it
     holding = None
     for s in steps:
         skill = s['skill'].replace(' ', '_')
@@ -310,13 +311,28 @@ def normalize_and_repair(steps, world, robot_zone=None):
                 notes.append(f'inserted goto {z} before {skill}({arg})')
                 out.append({'skill': 'goto', 'arg': z})
                 cur = z
+            # a cube with other cubes on top: take those off first (top one first), onto this zone's desk.
+            # LLMs forget this all the time ("stack blue on red then put red next to the apple").
+            if skill == 'pick' and arg in cube_zones and cur in cube_zones[arg] and not holding and covered.get(arg):
+                chain = [arg]
+                while covered.get(chain[-1]) and covered[chain[-1]] not in chain:
+                    chain.append(covered[chain[-1]])
+                for top in reversed(chain[1:]):
+                    notes.append(f'inserted pick {top} + place_on {cur} (it was on top of the {arg} stack)')
+                    out += [{'skill': 'pick', 'arg': top}, {'skill': 'place_on', 'arg': cur}]
+                    for k in [k for k, v in covered.items() if v == top]:
+                        del covered[k]
             # cube bookkeeping so later gotos are inserted correctly
             if skill == 'pick' and arg in cube_zones and cur in cube_zones[arg]:
                 cube_zones[arg].remove(cur)
+                for k in [k for k, v in covered.items() if v == arg]:
+                    del covered[k]
                 holding = arg
             elif skill == 'place_on' and holding:
                 if arg != 'hole':
                     cube_zones[holding].append(cur)
+                if arg.startswith('cube_') and arg[5:] in COLORS and arg[5:] != holding:
+                    covered[arg[5:]] = holding
                 holding = None
         out.append({'skill': skill, 'arg': arg})
     out.append({'skill': 'done', 'arg': ''})
@@ -373,6 +389,78 @@ def parse_stack_goals(command):
         elif not cols and re.search(r'\ball\b|\bthe cubes\b|\bevery', text[max(0, m.start() - 12):end]):
             goals.append(['*'])
     return goals
+
+
+_OTHER_COLOURS = ('yellow', 'orange', 'purple', 'pink', 'white', 'black', 'brown', 'grey', 'gray', 'cyan', 'violet')
+_CLAUSE_SPLIT = re.compile(r'\bthen\b|\band\b|\bafter that\b|\bafterwards\b|[,;.]')
+
+
+def _cube_text(command):
+    """Lower-case command with 'red button' -> 'button' (that red is not a cube)."""
+    return re.sub(r'\b(red|green|blue)\s+(button|switch)\b', 'button', re.sub(r'\s+', ' ', command.lower()))
+
+
+def missing_things(command, world):
+    """What the command names that is NOT in the arena (cube colours, pictures, hole, button). [] = all there."""
+    text = _cube_text(command)
+    out = []
+    for c in COLORS:
+        if re.search(rf'\b{c}\b', text) and not world.cubes[c] and c not in world.in_hole:
+            out.append(f'{c} cube')
+    out += [f'{c} cube' for c in _OTHER_COLOURS if re.search(rf'\b{c}\b', text)]
+    for pic in PICTURE_NAMES:
+        if re.search(rf'\b{pic}s?\b', text) and pic not in world.pics:
+            out.append(f'{pic} picture')
+    if re.search(r'\bhole\b', text) and not world.holes:
+        out.append('hole')
+    if re.search(r'\b(button|switch)\b', text) and not world.buttons:
+        out.append('button')
+    return out
+
+
+def parse_move_goals(command, world):
+    """Simple per-clause goals: [('press',), ('hole', colour), ('zone', colour, zone, words)].
+    Only clauses with exactly ONE cube colour and one destination count (anything fancier is left to the LLM)."""
+    goals = []
+    m = re.search(r'\b(?:swap|switch|exchange|replace|trade)\b[^,;.]*?\b(red|green|blue)\b[^,;.]*?\b(?:and|with|by)\b'
+                  r'[^,;.]*?\b(red|green|blue)\b', _cube_text(command))
+    if m and m.group(1) != m.group(2) and world.cubes[m.group(1)] and world.cubes[m.group(2)]:
+        a, b = m.group(1), m.group(2)
+        za, zb = world.cubes[a][0], world.cubes[b][0]
+        if za != zb:
+            goals += [('zone', a, zb, f'where the {b} cube was'), ('zone', b, za, f'where the {a} cube was')]
+        return goals
+    for clause in _CLAUSE_SPLIT.split(_cube_text(command)):
+        cols = re.findall(r'\b(red|green|blue)\b', clause)
+        if re.search(r'\b(press|push|hit|click)\b', clause) and 'button' in clause:
+            goals.append(('press',))
+        if len(set(cols)) != 1 or _STACK_WORD.search(clause):
+            continue
+        c = cols[0]
+        if re.search(r'\b(in|into|inside|down)\s+(the\s+)?hole\b', clause):
+            goals.append(('hole', c))
+            continue
+        pics = [p_ for p_ in PICTURE_NAMES if re.search(rf'\b{p_}s?\b', clause) and p_ in world.pics]
+        zs = re.findall(r'\bzone[ _]?([123])\b', clause)
+        if len(pics) == 1 and not zs:
+            goals.append(('zone', c, sorted(world.pics[pics[0]])[0], f'next to the {pics[0]}'))
+        elif len(zs) == 1 and not pics and re.search(r'\b(to|in|into|at)\s+zone', clause):
+            goals.append(('zone', c, f'zone_{zs[0]}', f'in zone {zs[0]}'))
+    return goals
+
+
+def check_move_goals(goals, events):
+    """events: [('press', zone) | ('place', colour, zone, arg)] from the simulated plan."""
+    for g in goals:
+        if g[0] == 'press' and not any(e[0] == 'press' for e in events):
+            return 'The command asks to press the button, but the plan has no press_button step.'
+        if g[0] == 'hole' and not any(e[0] == 'place' and e[1] == g[1] and e[3] == 'hole' for e in events):
+            return f'The command asks to put the {g[1]} cube in the hole: pick {g[1]}, goto the hole zone, place_on hole.'
+        if g[0] == 'zone' and not any(e[0] == 'place' and e[1] == g[1] and e[2] == g[2] and e[3] != 'hole'
+                                      for e in events):
+            return (f'The command asks to put the {g[1]} cube {g[3]} ({g[2]}), but the plan never puts the {g[1]} '
+                    f'cube down there: pick {g[1]}, goto {g[2]}, place_on it there.')
+    return None
 
 
 def check_stack_goals(goals, world, covered, history=None):
@@ -434,6 +522,7 @@ def validate_plan(plan, world, robot_zone=None, command=None):
     covered = dict(world.on)   # colour -> colour stacked on top of it (stacks already in the world)
     holding = None
     history = []                # covered-state after each step (stack goals may be undone later)
+    events = []                 # ('place', colour, zone, arg) / ('press', zone) for the goal checks
     for i, s in enumerate(plan):
         skill, arg = s['skill'], s['arg']
         tag = f'Step {i + 1} {skill}("{arg}")'
@@ -503,8 +592,10 @@ def validate_plan(plan, world, robot_zone=None, command=None):
                 return f'{tag}: target must be cube_<colour>, hole, next_to:<picture> or zone_N.'
             if arg != 'hole':
                 cube_zones[holding].append(cur)
+            events.append(('place', holding, cur, arg))
             holding = None
         elif skill == 'press_button':
+            events.append(('press', cur))
             if cur not in world.buttons:
                 return f'{tag}: there is no button in {cur}.' + \
                     (f' The button is in {sorted(world.buttons)[0]}.' if world.buttons else ' There is no button at all.')
@@ -516,7 +607,8 @@ def validate_plan(plan, world, robot_zone=None, command=None):
     if holding:
         return f'The plan ends while still holding the {holding} cube. Add a place_on step.'
     if command:
-        return check_stack_goals(parse_stack_goals(command), world, covered, history)
+        return (check_stack_goals(parse_stack_goals(command), world, covered, history)
+                or check_move_goals(parse_move_goals(command, world), events))
     return None
 
 
@@ -572,9 +664,27 @@ Answer:
 """
 
 
-def user_prompt(command, world, robot_zone):
-    return (f'WORLD:\n{world.summary()}\nRobot is in: {robot_zone or "home"}\n'
-            f'COMMAND: {command}\nAnswer:')
+def example_text(e):
+    from demo_mission import planner_examples as pe
+    w = WorldIndex(pe.world_json(e['world']))
+    ans = {'plan': pe.steps_of(e), 'say': e['say'], 'feasible': True}
+    return (f'WORLD:\n{w.summary()}\nRobot is in: {e["robot"]}\nCOMMAND: {e["command"]}\n'
+            f'Answer:\n{json.dumps(ans)}')
+
+
+def user_prompt(command, world, robot_zone, n_examples=3, hints=()):
+    """The command with the worked examples that match it best (planner_examples.py) in front."""
+    from demo_mission import planner_examples as pe
+    ex = pe.pick_examples(command, world, n_examples) if n_examples else []
+    head = ''
+    if ex:
+        head = ('More examples (their WORLD is NOT yours):\n\n' + '\n\n'.join(example_text(e) for e in ex)
+                + '\n\nNow your task. Use ONLY this WORLD:\n')
+    tail = ''
+    if hints:
+        tail = '\nAvoid these mistakes from earlier attempts: ' + ' | '.join(hints) + '\n'
+    return (f'{head}WORLD:\n{world.summary()}\nRobot is in: {robot_zone or "home"}\n'
+            f'COMMAND: {command}\n{tail}Answer:')
 
 
 # =============================== backends ===============================
@@ -660,9 +770,11 @@ class GeminiBackend:
 
 # =============================== planner core ===============================
 class Planner:
-    def __init__(self, backends, max_retries=2, log=print, backend_budget_s=120.0):
+    def __init__(self, backends, max_retries=2, log=print, backend_budget_s=120.0, rounds=2, n_examples=3):
         self.backends, self.max_retries, self.log = backends, max_retries, log
         self.backend_budget_s = backend_budget_s   # no more retries on a backend after this much time
+        self.rounds = rounds          # passes over all backends (2nd pass gets the earlier errors as hints)
+        self.n_examples = n_examples  # worked examples from planner_examples.py put in front of the command
 
     def plan(self, command, world_json, robot_zone=None):
         """Returns (ok, result_dict). result_dict always has 'plan' and 'say'."""
@@ -670,60 +782,74 @@ class Planner:
         world = WorldIndex(world_json)
         if robot_zone not in GOTO_TARGETS:
             robot_zone = None
-        errors, infeasible = [], None
-        for be in self.backends:
-            av = be.available()
-            if av is not True:
-                errors.append(f'{be.name}: {av}')
-                self.log(f'[{be.name}] skipped: {av}')
-                continue
-            msgs = [{'role': 'system', 'content': SYSTEM_PROMPT},
-                    {'role': 'user', 'content': user_prompt(command, world, robot_zone)}]
-            tb = time.time()
-            for attempt in range(self.max_retries + 1):
-                if attempt and time.time() - tb > self.backend_budget_s:
-                    self.log(f'[{be.name}] time budget {self.backend_budget_s:.0f}s used up, next backend')
-                    break
-                ta = time.time()
-                try:
-                    text = be.chat(msgs)
-                except Exception as e:  # noqa: BLE001  (timeout, HTTP, quota...) -> next backend
-                    errors.append(f'{be.name}: call failed: {e}')
-                    self.log(f'[{be.name}] call failed: {e}')
-                    break
-                self.log(f'[{be.name}] attempt {attempt + 1} ({time.time() - ta:.1f}s): {text.strip()[:500]}')
-                try:
-                    steps, say, feasible = parse_llm_output(text)
-                except Exception as e:  # noqa: BLE001
-                    err = f'Your reply is not valid JSON in the required format ({e}).'
-                else:
-                    if not feasible and not steps:
-                        # Soft: let the next backend double-check; if none succeeds, report infeasible.
-                        infeasible = {'plan': [], 'say': say or 'I cannot do that with what is in the arena.',
-                                      'error': 'infeasible', 'backend': be.name}
-                        self.log(f'[{be.name}] says infeasible: {say}')
+        # Rules first: something the command names is not in the arena -> no LLM needed (and no LLM can
+        # talk itself into using a different cube/picture instead).
+        missing = missing_things(command, world)
+        if missing:
+            what = ' and no '.join(missing)
+            self.log(f'[rules] infeasible: no {what}')
+            return False, {'plan': [], 'say': f'I cannot do that: there is no {what} in the arena.',
+                           'error': 'infeasible', 'backend': 'rules', 'latency_s': round(time.time() - t0, 2)}
+        errors, hints = [], []
+        for rnd in range(self.rounds):
+            for be in self.backends:
+                av = be.available()
+                if av is not True:
+                    errors.append(f'{be.name}: {av}')
+                    self.log(f'[{be.name}] skipped: {av}')
+                    continue
+                msgs = [{'role': 'system', 'content': SYSTEM_PROMPT},
+                        {'role': 'user', 'content': user_prompt(command, world, robot_zone, self.n_examples,
+                                                                hints[-2:] if rnd else ())}]
+                tb = time.time()
+                for attempt in range(self.max_retries + 1):
+                    if attempt and time.time() - tb > self.backend_budget_s:
+                        self.log(f'[{be.name}] time budget {self.backend_budget_s:.0f}s used up, next backend')
                         break
-                    plan, notes = normalize_and_repair(steps, world, robot_zone)
-                    err = validate_plan(plan, world, robot_zone, command)
-                    if err is None:
-                        return True, {'plan': plan, 'say': say or 'Starting the task.', 'backend': be.name,
-                                      'attempts': attempt + 1, 'notes': notes,
-                                      'latency_s': round(time.time() - t0, 2)}
-                self.log(f'[{be.name}] invalid: {err}')
-                errors.append(f'{be.name}#{attempt + 1}: {err}')
-                msgs += [{'role': 'assistant', 'content': text},
-                         {'role': 'user', 'content': f'That plan is invalid: {err}\n'
-                                                     f'Reply with the full corrected JSON object.'}]
-        if infeasible:
-            infeasible['latency_s'] = round(time.time() - t0, 2)
-            return False, infeasible
+                    ta = time.time()
+                    try:
+                        text = be.chat(msgs)
+                    except Exception as e:  # noqa: BLE001  (timeout, HTTP, quota...) -> next backend
+                        errors.append(f'{be.name}: call failed: {e}')
+                        self.log(f'[{be.name}] call failed: {e}')
+                        break
+                    self.log(f'[{be.name}] round {rnd + 1} attempt {attempt + 1} ({time.time() - ta:.1f}s): '
+                             f'{text.strip()[:500]}')
+                    try:
+                        steps, say, feasible = parse_llm_output(text)
+                    except Exception as e:  # noqa: BLE001
+                        err = f'Your reply is not valid JSON in the required format ({e}).'
+                    else:
+                        if not steps:
+                            # Everything the command names IS in WORLD (checked above), so "infeasible" /
+                            # an empty plan is the model giving up (hardware 12-08: Gemini did on
+                            # "stack blue on red then put red next to apple"). Tell it so and retry.
+                            err = ('The task IS feasible: every cube, picture, hole and button the command names '
+                                   'is in WORLD. A cube with another cube on top can be moved after you pick the '
+                                   'top cube and place_on the zone you are in. Reply with the full plan.')
+                        else:
+                            plan, notes = normalize_and_repair(steps, world, robot_zone)
+                            err = validate_plan(plan, world, robot_zone, command)
+                            if err is None:
+                                if notes:
+                                    self.log(f'[{be.name}] repaired: ' + '; '.join(notes))
+                                return True, {'plan': plan, 'say': say or 'Starting the task.', 'backend': be.name,
+                                              'attempts': attempt + 1, 'round': rnd + 1, 'notes': notes,
+                                              'latency_s': round(time.time() - t0, 2)}
+                    self.log(f'[{be.name}] invalid: {err}')
+                    errors.append(f'{be.name}#{attempt + 1}: {err}')
+                    if err not in hints:
+                        hints.append(err)
+                    msgs += [{'role': 'assistant', 'content': text},
+                             {'role': 'user', 'content': f'That plan is invalid: {err}\n'
+                                                         f'Reply with the full corrected JSON object.'}]
         return False, {'plan': [], 'say': 'Sorry, I could not make a plan for that command.',
-                       'error': '; '.join(errors) or 'no backend', 'latency_s': round(time.time() - t0, 2)}
+                       'error': '; '.join(errors[-6:]) or 'no backend', 'latency_s': round(time.time() - t0, 2)}
 
 
 def make_backends(order, ollama_url='http://localhost:11434', ollama_model='qwen2.5:3b', ollama_timeout=90.0,
                   gemini_model='gemini-3.5-flash-lite', gemini_timeout=30.0,
-                  gemini_fallback_models=('gemini-2.5-flash', 'gemini-3.1-flash-lite')):
+                  gemini_fallback_models=('gemini-3.5-flash', 'gemini-3.1-flash-lite')):
     out = []
     for name in order:
         if name == 'ollama':
@@ -755,7 +881,7 @@ def main():
                 float(p('ollama_timeout', 90.0).value),
                 p('gemini_model', 'gemini-3.5-flash-lite').value,
                 float(p('gemini_timeout', 30.0).value),
-                list(p('gemini_fallback_models', ['gemini-2.5-flash', 'gemini-3.1-flash-lite']).value)),
+                list(p('gemini_fallback_models', ['gemini-3.5-flash', 'gemini-3.1-flash-lite']).value)),
                 max_retries=int(p('max_retries', 2).value),
                 log=lambda s: self.get_logger().info(s),
                 backend_budget_s=float(p('backend_budget_s', 120.0).value))

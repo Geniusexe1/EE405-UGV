@@ -29,7 +29,7 @@ Parameters:
   zones ([zone_1, zone_2, zone_3]), start_zone ("") robot zone if skip_explore
   timeout_<skill>        per-skill timeouts [s]; plan_timeout [s]
   max_retries (1)        retries per failed skill (a failed pick does scan_zone before retrying)
-  speak_progress (true), return_home (false), world_settle_s (1.0)
+  speak_progress (true), return_home (true: also after a failed mission), place_retries (2), world_settle_s (1.0)
   use_asr (false)        /mission/start listens via /asr/listen; asr_timeout (40 s), asr_attempts (2)
   default_command ("")   command for /mission/start when use_asr is false
   tts_timeout_s (4.0)    extra wait for /tts/done on top of the estimated speaking time (0.45 s/word)
@@ -159,7 +159,9 @@ class MissionManager(Node):
         self.plan_timeout = float(p('plan_timeout', 300.0).value)
         self.max_retries = int(p('max_retries', 1).value)
         self.speak_progress = p('speak_progress', True).value
-        self.return_home = p('return_home', False).value
+        self.return_home = p('return_home', True).value    # back to the start pose after EVERY mission (user 12-08)
+        self.place_retries = int(p('place_retries', 2).value)   # re-stack attempts when a stack is not verified
+        self.held = None            # colour of the last cube picked (for the re-stack recovery)
         self.world_settle_s = float(p('world_settle_s', 1.0).value)
         self.use_asr = p('use_asr', False).value
         self.asr_timeout = float(p('asr_timeout', 40.0).value)
@@ -372,6 +374,25 @@ class MissionManager(Node):
         if self.cancel_evt.is_set():
             raise Cancelled()
         ok, msg = self.call_skill(skill, arg)
+        # a stack that did not hold (skill_server looked and the cube is not on the target): the cube lies
+        # somewhere on the desk -> scan, pick it up again, stack again
+        n = 0
+        while (not ok and skill == 'place_on' and 'NOT verified' in msg and self.held and n < self.place_retries):
+            if self.cancel_evt.is_set():
+                raise Cancelled()
+            n += 1
+            self.get_logger().warn(f'place_on({arg}) failed: {msg} -> re-stack {n}/{self.place_retries}')
+            self.say(f'The {self.held} cube did not stay on top. Trying again.')
+            self.call_skill('scan_zone', '')
+            ok, msg = self.call_skill('pick', self.held)
+            if not ok:
+                self.call_skill('scan_zone', '')
+                ok, msg = self.call_skill('pick', self.held)
+            if not ok:
+                raise MissionFailed(f'place_on({arg}): could not pick the {self.held} cube up again: {msg}')
+            ok, msg = self.call_skill('place_on', arg)
+        if not ok and skill == 'place_on' and 'NOT verified' in msg:
+            raise MissionFailed(f'{skill}({arg}) failed: {msg}')
         for i in range(self.max_retries):
             if ok:
                 break
@@ -386,6 +407,8 @@ class MissionManager(Node):
             ok, msg = self.call_skill(skill, arg)
         if not ok:
             raise MissionFailed(f'{skill}({arg}) failed: {msg}')
+        if skill == 'pick':
+            self.held = arg
         return msg
 
     # ------------------------------------------------------------------ mission
@@ -397,8 +420,7 @@ class MissionManager(Node):
                 self.explore()
             plan, say = self.make_plan(cmd)
             self.execute(plan, say)
-            if self.return_home and self.robot_zone != 'home':
-                self.run_skill('goto', 'home')
+            self.go_home()
             self.set_state('DONE', detail='task complete', current='')
             self.say('Task complete.')
         except Cancelled:
@@ -408,6 +430,11 @@ class MissionManager(Node):
         except MissionFailed as e:
             self.set_state('FAILED', detail=str(e), current='')
             self.get_logger().error(f'mission failed: {e}')
+            try:                    # whatever went wrong: end at the start position
+                self.go_home()
+            except (MissionFailed, Cancelled) as e2:
+                self.get_logger().error(f'could not return home: {e2}')
+            self.set_state('FAILED', detail=str(e), current='')
         except Exception as e:  # noqa: BLE001  never leave the manager stuck in busy
             self.set_state('FAILED', detail=f'internal error: {e!r}', current='')
             self.get_logger().error(f'mission crashed: {e!r}')
@@ -468,6 +495,12 @@ class MissionManager(Node):
         if self.cancel_evt.is_set():
             raise Cancelled()
         return out['plan'], out.get('say', '')
+
+    def go_home(self):
+        if self.return_home and self.robot_zone != 'home' and not self.dry_run:
+            self.set_state(current='goto(home)', detail='returning to the start position')
+            self.say('Going back to the start.')
+            self.run_skill('goto', 'home')
 
     def execute(self, plan, say):
         self.set_state('EXECUTING', plan=plan, n_steps=len(plan), detail=say)

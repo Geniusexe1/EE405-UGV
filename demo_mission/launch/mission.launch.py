@@ -17,7 +17,7 @@ Args:
                         no repairs needed, and no 2 GB RAM load next to Nav2/YOLO; ollama = offline fallback)
   dry_run (false)       mission_manager prints skill calls instead of calling them
   skip_explore (false)  plan from the current world model (no goto/scan of the zones)
-  return_home (false)   goto home at the end of the mission
+  return_home (true)    goto home (the start pose) at the end of every mission, also a failed one
   table_height (0.165)  zone table height in m (measured 2026-12-04); 0 = items on the floor
 """
 from typing import List
@@ -38,7 +38,7 @@ def generate_launch_description():
         DeclareLaunchArgument('backends', default_value='[gemini,ollama]'),
         DeclareLaunchArgument('dry_run', default_value='false'),
         DeclareLaunchArgument('skip_explore', default_value='false'),
-        DeclareLaunchArgument('return_home', default_value='false'),
+        DeclareLaunchArgument('return_home', default_value='true'),
         DeclareLaunchArgument('table_height', default_value='0.165'),
     ]
 
@@ -56,7 +56,7 @@ def generate_launch_description():
             'ollama_model': 'qwen2.5:3b',
             'ollama_timeout': 90.0,
             'gemini_model': 'gemini-3.5-flash-lite',
-            'gemini_fallback_models': ['gemini-2.5-flash', 'gemini-3.1-flash-lite'],
+            'gemini_fallback_models': ['gemini-3.5-flash', 'gemini-3.1-flash-lite'],
             'warmup': False,          # never preload ollama (2 GB RAM) while Nav2/YOLO run
             'max_retries': 2,
         }]),
