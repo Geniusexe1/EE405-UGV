@@ -11,6 +11,10 @@ picture/items), then type 1/2/3/h + Enter. Each key saves the current
 right away. It also saves ~1 s of lidar scans (in the robot frame) to config/zone_scans/<zone>.npy;
 skill_server uses that reference scan to dock to the exact physical spot (scan matching),
 independent of AMCL error. Keep the robot still while recording.
+
+Two desk layouts per zone: 1/2/3 = the normal desk, 1r/2r/3r = the desk ROTATED for the hole box
+(saved as zones[zone]['alt'] + zone_scans/<zone>_alt.npy). Record both for every zone that can get the
+box: goto then docks to whichever layout the lidar sees.
 """
 import math
 import os
@@ -92,32 +96,38 @@ class ZoneRecorder(Node):
         np.save(os.path.join(SCANS_DIR, f'{name}.npy'), pts.astype(np.float32))
         print(f'   reference scan: {len(scans)} scans, {len(pts)} points -> zone_scans/{name}.npy')
 
-    def record(self, name):
+    def record(self, name, alt=False):
         with self.lock:
             p = self.pose
         if p is None:
             print('!! no /amcl_pose yet: is navigation running, and has the robot been localised (2D Pose Estimate)?')
             return
-        self.zones[name] = {
-            'x': round(p.position.x, 3),
-            'y': round(p.position.y, 3),
-            'yaw': round(yaw_from_quat(p.orientation), 3),
-        }
+        pose = {'x': round(p.position.x, 3), 'y': round(p.position.y, 3),
+                'yaw': round(yaw_from_quat(p.orientation), 3)}
+        if alt:
+            if name not in self.zones:
+                print(f'!! record the normal layout of {name} first')
+                return
+            self.zones[name]['alt'] = pose
+        else:
+            self.zones[name] = dict(pose, **({'alt': self.zones[name]['alt']} if 'alt' in self.zones.get(name, {}) else {}))
         save_zones(self.path, self.zones)
-        print(f'saved {name}: {self.zones[name]}  (hold still...)')
-        self.record_scan(name)
+        print(f'saved {name}{" (box layout)" if alt else ""}: {pose}  (hold still...)')
+        self.record_scan(name + ('_alt' if alt else ''))
 
 
 def main():
     rclpy.init()
     node = ZoneRecorder()
     threading.Thread(target=rclpy.spin, args=(node,), daemon=True).start()
-    print('Keys: 1/2/3 = zone_1..3, h = home, p = print, q = quit')
+    print('Keys: 1/2/3 = zone_1..3, 1r/2r/3r = same zone with the desk rotated for the box, h = home, p = print, q = quit')
     try:
         while rclpy.ok():
             k = input('> ').strip().lower()
             if k in KEYS:
                 node.record(KEYS[k])
+            elif len(k) == 2 and k[1] == 'r' and k[0] in '123':
+                node.record(KEYS[k[0]], alt=True)
             elif k == 'p':
                 print(yaml.safe_dump(node.zones, sort_keys=True) or '(none)')
             elif k == 'q':

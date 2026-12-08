@@ -229,3 +229,19 @@ def test_scan_checked_level_overrides_placed_height():
               'level_checked': True})                         # scan agrees: still on the tower
     b = [v for v in ws.items.values() if v['label'] == 'cube_blue'][0]
     assert b['placed'] and abs(b['z'] - 0.217) < 1e-9
+
+
+def test_red_detection_inside_button_box_is_the_button():
+    """YOLO calls the red button a Red_Cube; a red detection inside the VLM button box is dropped (hardware 12-08)."""
+    import numpy as np
+    from demo_mission import arm
+    from demo_mission.skills_impl import LOOK_POSES, Manipulation
+    q = arm.pulses_to_q(LOOK_POSES['wide'])
+    p_btn, p_cube = [0.30, 0.02, 0.185], [0.30, -0.10, 0.18]
+    u, v, _ = arm.project(q, p_btn)
+    box = [(v - 25) / arm.CAM_H * 1000, (u - 40) / arm.CAM_W * 1000, (v + 25) / arm.CAM_H * 1000, (u + 40) / arm.CAM_W * 1000]
+    cubes = [{'color': 'red', 'p': np.array(p_btn)}, {'color': 'red', 'p': np.array(p_cube)},
+             {'color': 'blue', 'p': np.array(p_btn)}]
+    hits = Manipulation._button_hits(cubes, [{'label': 'button', 'box_2d': box}, {'label': 'pic_horse'}], q)
+    assert len(hits) == 1 and abs(hits[0][1] - 0.02) < 1e-6
+    assert Manipulation._button_hits(cubes, None, q) == []

@@ -96,6 +96,7 @@ PARAMS = {
     'button_height': 0.040,      # m, measured button TOP above the desk; > 0 overrides depth/VLM (the close-up is too
                                # close for depth at the 16.5 cm desk and the VLM z is +-9 mm)  # m above floor, if the world model has no button z
     'free_clearance': 0.06,    # m, placed cube centre to any other known item
+    'free_clearance_button': 0.11,  # m: button is 8 cm wide and its VLM position is a few cm off (blue landed ON it)
     'settle': 0.6,             # s, wait after a move before using camera frames
     'look_window': 1.2,        # s, detections collected per look
     'min_hits': 2,             # detections needed for a cube cluster during scan
@@ -105,7 +106,7 @@ PARAMS = {
                                # grab at a stale position missed; failing lets the mission re-scan instead)
     'vlm_timeout': 40.0,       # s
     'button_refine': True,     # second /vlm/detect from close by before pressing
-    'button_reject_dist': 0.05,  # m: a red 'cube' this close to the VLM button is the button
+    'button_reject_dist': 0.07,  # m: a red 'cube' this close to the VLM button (or to a red det inside its box) is the button
     'depth_levels': True,      # stack level from the registered depth image at the detection pixel
     'depth_level_tol': 0.012,  # m: depth top height must be this close to a level's top plane
     'detect_stacked': False,   # True: use the detection's 3D z to decide floor / on-a-cube (PnP z is noisy)
@@ -196,6 +197,7 @@ class Manipulation:
             self._tfl = TransformListener(self.tf, node)
         self.lock = threading.Lock()
         self.holding = None             # colour held, 'unknown', or None
+        self.button_seen = {}           # zone -> map xy where YOLO saw the button as a red 'cube' (scan_zone)
         self.world = None               # last /world_model/items dict
         self.last_scan = {}             # zone -> list of cube detections (map frame) from our last scan
         self._cubes = []                # (t_recv, [det dicts]) from /yolo_detector/cubes
@@ -572,6 +574,26 @@ class Manipulation:
             pass
         return dets, (f'{len(dets)} vlm detections' if isinstance(dets, list) else res.message[:120]) \
             if res.success else f'vlm failed: {res.message[:120]}'
+
+    @staticmethod
+    def _button_hits(cube_dets, vlm_dets, q):
+        """Base-frame xy of red cube detections whose image point falls inside a VLM 'button' box (+15 %)."""
+        boxes = []
+        for d in vlm_dets if isinstance(vlm_dets, list) else []:
+            b = d.get('box_2d') if isinstance(d, dict) else None
+            if 'button' in str(d.get('label', '')) and isinstance(b, (list, tuple)) and len(b) == 4:
+                y0, x0, y1, x1 = (float(v) for v in b)
+                mx, my = 0.15 * (x1 - x0), 0.15 * (y1 - y0)
+                boxes.append(((x0 - mx) * arm.CAM_W / 1000, (y0 - my) * arm.CAM_H / 1000,
+                              (x1 + mx) * arm.CAM_W / 1000, (y1 + my) * arm.CAM_H / 1000))
+        out = []
+        for c in cube_dets:
+            if c['color'] != 'red' or not boxes:
+                continue
+            uv = arm.project(q, c['p'])
+            if uv is not None and any(a <= uv[0] <= b and c0 <= uv[1] <= d0 for a, c0, b, d0 in boxes):
+                out.append(np.asarray(c['p'][:2], float))
+        return out
 
     def _publish(self, dets):
         if dets:
@@ -978,7 +1000,7 @@ class Manipulation:
         Tmb = self.T_map_base()
         if Tmb is None:
             return False, 'no TF map <- base_footprint (is navigation/AMCL running?)'
-        notes, dets = [], []
+        notes, dets, button_xy = [], [], []
         hints = self._stack_hints(np.linalg.inv(Tmb))
         for name in SCAN_SEQUENCE:
             self.check_abort()
@@ -987,12 +1009,24 @@ class Manipulation:
             except RuntimeError as e:
                 notes.append(f'{name}: skipped ({e})')
                 continue
+            got = []
             if name in CUBE_LOOKS or name in VLM_LOOKS:
                 got = self.collect_cubes(hints=hints)
                 dets += got
             if name in VLM_LOOKS:
-                _, m = self._call_vlm(zone)
+                vd, m = self._call_vlm(zone)
                 notes.append(f'{name}: {m}')
+                # YOLO calls the red BUTTON a Red_Cube (hardware 12-08: blue got stacked on the button).
+                # Same arm pose, same image: a red detection inside Gemini's button box is the button.
+                bt = self._button_hits(got, vd, arm.pulses_to_q(LOOK_POSES[name]))
+                if bt:
+                    button_xy += bt
+                    notes.append(f'{name}: {len(bt)} red detection(s) inside the button box: ignored')
+        if zone:
+            self.button_seen[zone] = [tuple(self._apply(Tmb, [b[0], b[1], 0.0])[:2]) for b in button_xy]
+        if button_xy:   # also drop the button seen as red from the other look poses
+            dets = [d for d in dets if not (d['color'] == 'red' and min(
+                np.linalg.norm(np.asarray(d['p'][:2]) - b) for b in button_xy) < self.p['button_reject_dist'])]
         cubes = self._cluster([d for d in dets if d['color'] in COLORS], self.p['min_hits'])
         # one cube per colour: keep the best-supported cluster (looks from different poses disagreed by
         # ~5 cm on the robot and made two 'cube_red's)
@@ -1142,11 +1176,14 @@ class Manipulation:
     # ---------------- place_on ----------------
     def _free_spot(self, candidates_base, Tbm, exclude_ids=()):
         """First reachable candidate (base frame) clear of all known items. candidates are sorted."""
-        others = [self._apply(Tbm, [i['x'], i['y'], i.get('z') or 0.0]) for i in self._items()
+        fc, fb = self.p['free_clearance'], self.p['free_clearance_button']
+        others = [(self._apply(Tbm, [i['x'], i['y'], i.get('z') or 0.0]),
+                   fb if i.get('label') in ('button', 'hole') else fc) for i in self._items()
                   if i.get('id') not in exclude_ids and not str(i.get('label', '')).startswith('pic_')]
+        others += [(self._apply(Tbm, [x, y, 0.0]), fb) for xys in self.button_seen.values() for x, y in xys]
         fz, cs = self.p['floor_z'], self.p['cube_size']
         for c in candidates_base:
-            if any(np.linalg.norm(o[:2] - c[:2]) < self.p['free_clearance'] for o in others):
+            if any(np.linalg.norm(o[:2] - c[:2]) < r for o, r in others):
                 continue
             p = np.array([c[0], c[1], fz + self.p['place_clearance'] + self.p['grasp_height']])
             if arm.ik_down(p)[0] is not None and arm.ik_down(p + [0, 0, self.p['approach']])[0] is not None:

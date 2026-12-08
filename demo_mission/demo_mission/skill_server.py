@@ -50,7 +50,7 @@ import numpy as np
 import rclpy
 import yaml
 from action_msgs.msg import GoalStatus
-from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
+from geometry_msgs.msg import Point32, Polygon, PoseStamped, PoseWithCovarianceStamped, Twist
 from interfaces.srv import SetString
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid
@@ -123,23 +123,25 @@ class SkillServer(Node):
         self.dock_timeout = p('dock_timeout', 20.0).value
         self.fine_tol = p('fine_xy_tolerance', 0.005).value      # m
         self.fine_yaw_tol = p('fine_yaw_tolerance', 0.01).value  # rad (~0.6 deg)
-        self.fine_max_offset = p('fine_max_offset', 0.15).value  # refuse if scan match says further
+        self.fine_max_offset = p('fine_max_offset', 0.20).value  # refuse if scan match says further
         self.fine_iters = p('fine_max_iterations', 15).value
         # after a good fine dock the robot IS at the recorded zone pose (scan match vs the walls, mm):
         # tell AMCL, which can be off by 10-20 deg here (real robot 2026-12-04: AMCL 17 deg off while
         # the lidar showed the robot square to the wall; the lidar passes under the 16.5 cm desks)
         self.reanchor_amcl = p('reanchor_amcl', True).value
         self.initpose_pub = self.create_publisher(PoseWithCovarianceStamped, '/initialpose', 1)
+        # carrying a cube: in the 'nav' arm pose the gripper is 4 cm behind the chassis and the cube adds
+        # ~1.5 cm (12-08: clipped a wall). Nav2 costmaps take a new footprint on <costmap>/footprint, so the
+        # tail is only there while a cube is held (no extra buffer on empty runs).
+        self.carry_tail = p('carry_tail', [-0.235, 0.045]).value   # [rear x, half width] in m; [] = off
+        self.fp_pubs = [self.create_publisher(Polygon, f'/{c}/footprint', 1)
+                        for c in ('local_costmap', 'global_costmap')]
         # AMCL can be a few cm off and the lidar is blind < 7.5 cm in front: the coarse dock stops
         # this far short of the AMCL target and the scan-matched fine dock does the rest.
         self.coarse_standoff = p('coarse_standoff', 0.04).value
-        # fine dock failed (scan no longer matches the reference, e.g. desk rotated for the hole box):
-        # dock on the lidar range straight ahead instead (skills measure relative to the robot)
-        # lidar docking used then: it sees the back wall UNDER a desk (docked: robot front 28-31 cm from it in
-        # all recorded zone scans) or,
-        # under a rotated desk it can't see through, the desk itself; nearer than desk_split = the desk
+        # fine dock failed (no recorded layout matches; record both: zone_recorder 1/2/3 and 1r/2r/3r)
+        # then: something straight ahead nearer than desk_split = a desk it can't see under -> dock_gap from it
         self.dock_gap = p('dock_gap', 0.02).value            # wanted robot front -> desk front
-        self.dock_wall_gap = p('dock_wall_gap', 0.29).value  # docked robot front -> wall seen under the desk
         self.desk_split = p('desk_split', 0.25).value
         self.desk_probe_hw = p('desk_probe_half_width', 0.08).value
         self.fine_speed = p('fine_speed', 0.04).value          # m/s per pulse (raised if it stalls)
@@ -473,12 +475,23 @@ class SkillServer(Node):
             self.scan_points_base()
         return voxel_downsample(np.vstack([scan_to_points(m, self.lidar_tf) for m in scans]), 0.01)
 
+    def zone_refs(self, zone):
+        """Reference scans of a zone: [(layout, points, zone pose)]. 'normal' = <zone>.npy at the zone pose;
+        'box' = <zone>_alt.npy at zones[zone]['alt'] (desk rotated 90 deg for the hole box; zone_recorder 1r/2r/3r)."""
+        d = os.path.expanduser(self.get_parameter('scans_dir').value)
+        z = self.load_zones().get(zone) or {}
+        out = []
+        for layout, fn, pose in (('normal', f'{zone}.npy', z), ('box', f'{zone}_alt.npy', z.get('alt'))):
+            path = os.path.join(d, fn)
+            if pose and os.path.exists(path):
+                out.append((layout, np.load(path).astype(float), pose))
+        return out
+
     def fine_dock(self, zone):
-        path = os.path.join(os.path.expanduser(self.get_parameter('scans_dir').value), f'{zone}.npy')
-        if not os.path.exists(path):
+        refs = self.zone_refs(zone)
+        if not refs:
             return True, 'no reference scan (re-record zone for mm docking)'
-        ref = np.load(path).astype(float)
-        gain, last_d = 1.0, None
+        gain, last_d, layout, ref, pose = 1.0, None, None, None, None
         for it in range(int(self.fine_iters)):
             if self.aborted():
                 self.stop()
@@ -486,7 +499,19 @@ class SkillServer(Node):
             cur = self.fresh_points()
             if cur is None:
                 return False, 'fine dock: no scan'
-            x, y, th, rmse, frac = icp_2d(cur, ref)
+            if ref is None:
+                # first step: the layout whose reference matches best (most inliers among the good matches)
+                tried = [(lay, r, ps) + tuple(icp_2d(cur, r)) for lay, r, ps in refs]
+                good = [t for t in tried if t[6] <= 0.03 and t[7] >= 0.5]
+                if not good:
+                    stats = ', '.join(f'{t[0]} rmse {t[6] * 100:.1f} cm {t[7]:.0%}' for t in tried)
+                    return False, f'fine dock: poor scan match ({stats} inliers)'
+                layout, ref, pose, x, y, th, rmse, frac = max(good, key=lambda t: t[7])
+                if len(refs) > 1:
+                    self.get_logger().info(f'[fine] {zone}: {layout} desk layout ('
+                                           + ', '.join(f'{t[0]} {t[7]:.0%}' for t in tried) + ' inliers)')
+            else:
+                x, y, th, rmse, frac = icp_2d(cur, ref)
             if rmse > 0.03 or frac < 0.5:
                 return False, f'fine dock: poor scan match (rmse {rmse * 100:.1f} cm, {frac:.0%} inliers)'
             # robot is at (x, y, th) in the zone frame; target is the zone origin
@@ -498,7 +523,8 @@ class SkillServer(Node):
             if d > self.fine_max_offset:
                 return False, f'fine dock: scan match says {d * 100:.0f} cm away (wrong spot?)'
             if d < self.fine_tol and abs(eyaw) < self.fine_yaw_tol:
-                return True, f'fine {d * 1000:.0f} mm, {math.degrees(eyaw):.1f} deg in {it} steps' + self.reanchor(zone)
+                return True, (f'fine {d * 1000:.0f} mm, {math.degrees(eyaw):.1f} deg in {it} steps'
+                              + (f' ({layout} layout)' if len(refs) > 1 else '') + self.reanchor(zone, pose))
             # stall handling: if the last pulse barely moved us, go faster (same distance, shorter time)
             if last_d is not None and d > 0.9 * last_d:
                 gain = min(2.0, gain * 1.4)
@@ -526,17 +552,18 @@ class SkillServer(Node):
             zones = zones if zones is not None else self.load_zones()
             rx, ry, _ = self.robot_pose()
             for zn, zz in zones.items():
-                if math.hypot(rx - float(zz['x']), ry - float(zz['y'])) < 0.12 and self.staging_pose(zz)[3]:
-                    return zn
+                for pz in (zz, zz.get('alt')):   # 'alt' = box-layout pose
+                    if pz and math.hypot(rx - float(pz['x']), ry - float(pz['y'])) < 0.12 and self.staging_pose(zz)[3]:
+                        return zn
         except Exception:
             pass
         return None
 
-    def reanchor(self, zone):
-        """Docked to the reference scan: publish the zone pose as /initialpose. Returns a log suffix."""
+    def reanchor(self, zone, z=None):
+        """Docked to the reference scan: publish the zone pose (z: that reference's pose) as /initialpose."""
         if not self.reanchor_amcl or self.dry_run:
             return ''
-        z = self.load_zones().get(zone)
+        z = z or self.load_zones().get(zone)
         if z is None:
             return ''
         try:
@@ -624,37 +651,37 @@ class SkillServer(Node):
         return float(np.percentile(pts[m, 0], 10)) - self.hl
 
     def fallback_dock(self, zone, z):
-        """Scan match failed (the zone's layout changed since it was recorded): drive straight forward/back
-        until docked, measured by the lidar: under the desk it sees the wall (robot front -> wall =
-        dock_wall_gap), a desk it can't see under it sees directly (robot front -> desk = dock_gap)."""
-        notes, mode = [], None   # wall/desk decided on the FIRST reading only (no flip mid-dock)
-        for _ in range(3):
-            if self.aborted():
-                self.stop()
-                return False, 'lidar dock: stopped'
-            g = self.front_gap()
-            if g is None:
-                notes.append('desk in the lidar blind zone (< ~7 cm)')
-                break
-            if mode is None:
-                mode = 'wall' if g > self.desk_split else 'desk'
-            if mode == 'wall':
-                what, move = f'wall {g * 100:.0f} cm', g - self.dock_wall_gap
-            else:
-                what, move = f'desk {g * 100:.0f} cm', g - self.dock_gap
-            if abs(move) < 0.01:
-                notes.append(f'{what}: ok')
-                break
-            move = float(np.clip(move, -0.10, 0.35))
-            notes.append(f'{what}: {move * 100:+.0f} cm')
-            x, y, yaw = self.robot_pose()
-            ok, msg = self.creep_to(x + move * math.cos(yaw), y + move * math.sin(yaw), yaw)
-            if not ok:
-                return False, 'lidar dock: ' + '; '.join(notes) + f'; {msg}'
-        return True, 'lidar dock (no scan match): ' + ', '.join(notes)
+        """No reference scan matches (layout not recorded): if the lidar sees something straight ahead within
+        desk_split (a desk it can't see under), creep to dock_gap from it; otherwise stay at the AMCL dock.
+        Never drives toward a far wall: on 12-08 that drove the robot into a desk that wasn't against it."""
+        g = self.front_gap()
+        if g is None or g > self.desk_split:
+            return True, ('approx. dock (AMCL; nothing close ahead' + ('' if g is None else f', first hit {g * 100:.0f} cm')
+                          + '): record this desk layout with zone_recorder')
+        move = float(np.clip(g - self.dock_gap, -0.05, 0.25))
+        if abs(move) < 0.01:
+            return True, f'lidar dock: desk {g * 100:.0f} cm ahead, ok'
+        x, y, yaw = self.robot_pose()
+        ok, msg = self.creep_to(x + move * math.cos(yaw), y + move * math.sin(yaw), yaw)
+        return ok, f'lidar dock: desk {g * 100:.0f} cm ahead, moved {move * 100:+.0f} cm: {msg}'
+
+    def set_footprint(self, carrying):
+        hl, hw = float(self.hl), float(self.hw)
+        pts = [(hl, hw), (hl, -hw), (-hl, -hw)]
+        if carrying and len(self.carry_tail) == 2:
+            tx, tw = float(self.carry_tail[0]), float(self.carry_tail[1])
+            pts += [(-hl, -tw), (tx, -tw), (tx, tw), (-hl, tw)]
+        pts.append((-hl, hw))
+        m = Polygon(points=[Point32(x=x, y=y, z=0.0) for x, y in pts])
+        for pub in self.fp_pubs:
+            pub.publish(m)
 
     def goto(self, zone):
         self.manip.clear_anchor()   # leaving the desk: the frozen map <- odom no longer applies
+        carrying = bool(getattr(self.manip, 'holding', None))
+        self.set_footprint(carrying)
+        if carrying:
+            self.get_logger().info('[goto] carrying a cube: footprint with rear tail')
         zones = self.load_zones()  # re-read each call so re-recorded zones apply immediately
         if zone not in zones:
             return False, f'unknown zone {zone!r}; known: {sorted(zones)}'
