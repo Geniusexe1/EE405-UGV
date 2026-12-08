@@ -127,7 +127,11 @@ class YoloPoseEstimator:
 
     @staticmethod
     def _hsv_color(frame, image_points, min_sat=90, min_val=50, min_frac=0.4):
-        """Dominant red/green/blue inside the keypoint quad (OpenCV hue 0-179), None if unclear."""
+        """Dominant red/green/blue inside the keypoint quad (OpenCV hue 0-179), None if unclear.
+        Red includes orange (hue <= 20): under the arena's evening light the red cube reads hue 3-12 and
+        was split between "red" and "unclear -> YOLO class says green" (hardware 2026-12-08).
+        The quad often covers some white desk, so the vote is among the COLOURED pixels: the winner needs
+        min_frac of the quad, or a clear majority (>= 70 %) of the coloured pixels when those are >= 15 %."""
         mask = np.zeros(frame.shape[:2], np.uint8)
         cv2.fillConvexPoly(mask, image_points.astype(np.int32), 1)
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)[mask > 0]
@@ -135,10 +139,15 @@ class YoloPoseEstimator:
             return None
         h, sat, val = hsv[:, 0].astype(int), hsv[:, 1], hsv[:, 2]
         ok = (sat >= min_sat) & (val >= min_val)
-        votes = {'red': int((ok & ((h < 10) | (h > 165))).sum()), 'green': int((ok & (h > 40) & (h < 90)).sum()),
-                 'blue': int((ok & (h > 95) & (h < 135)).sum())}
+        votes = {'red': int((ok & ((h <= 20) | (h >= 160))).sum()), 'green': int((ok & (h > 35) & (h < 95)).sum()),
+                 'blue': int((ok & (h >= 95) & (h < 140)).sum())}
         best = max(votes, key=votes.get)
-        return best if votes[best] >= min_frac * len(hsv) else None
+        n_ok = int(ok.sum())
+        if votes[best] >= min_frac * len(hsv):
+            return best
+        if n_ok >= 0.15 * len(hsv) and votes[best] >= 0.7 * n_ok:
+            return best
+        return None
 
     def process_all_cubes(self, frame):
         """One YOLO inference -> (drawn_image, detected_objects, cubes).

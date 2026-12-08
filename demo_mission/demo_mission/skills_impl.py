@@ -102,6 +102,8 @@ PARAMS = {
     'min_hits': 2,             # detections needed for a cube cluster during scan
     'cluster_dist': 0.05,      # m
     'closeup_match': 0.10,     # m, close-up detection must be this close to the expected position
+    'sure_hits': 10,           # this many detections make a cube real even at low confidence ...
+    'min_cube_conf_many': 0.3, # ... down to this confidence
     'verify_stack': True,      # after place_on cube_<c>: close-up look, the cube must sit on the target
     'verify_xy': 0.022,        # m: placed cube centre this close to the target's axis = stacked
     'pick_attempts': 2,        # grasp tries inside one pick: a miss -> look again, aim at the image position
@@ -313,7 +315,7 @@ class Manipulation:
         hsv = cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
         H, S, V = hsv[..., 0].astype(int), hsv[..., 1], hsv[..., 2]
         ok = (S >= 90) & (V >= 50)
-        hue = {'red': (H < 10) | (H > 165), 'green': (H > 40) & (H < 90), 'blue': (H > 95) & (H < 135)}[color]
+        hue = {'red': (H <= 20) | (H >= 160), 'green': (H > 35) & (H < 95), 'blue': (H >= 95) & (H < 140)}[color]
         mask = (ok & hue).astype(np.uint8) * 255
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
         cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -366,7 +368,7 @@ class Manipulation:
             return None, 'off image'
         hsv = cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
         H, S, V = hsv[..., 0].astype(int), hsv[..., 1], hsv[..., 2]
-        hue = {'red': (H < 10) | (H > 165), 'green': (H > 40) & (H < 90), 'blue': (H > 95) & (H < 135)}[color]
+        hue = {'red': (H <= 20) | (H >= 160), 'green': (H > 35) & (H < 95), 'blue': (H >= 95) & (H < 140)}[color]
         mask = ((S >= 90) & (V >= 50) & hue).astype(np.uint8) * 255
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
         cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
@@ -619,6 +621,12 @@ class Manipulation:
             out.append({'color': col, 'p': centre, 'conf': float(d.get('conf', 0.5) or 0.5),
                         'yaw': yaw, 'level': level})
         return out
+
+    def _conf_ok(self, c):
+        """A cube cluster counts if YOLO is confident, or it was seen many times with modest confidence
+        (a real cube in poor light: 16 hits at 0.43; a phantom: a few hits at 0.3)."""
+        return c['conf'] >= self.p['min_cube_conf'] or (c['n'] >= self.p['sure_hits']
+                                                        and c['conf'] >= self.p['min_cube_conf_many'])
 
     def _cluster(self, dets, min_hits):
         """Greedy per-colour clustering -> [{'color', 'p', 'conf', 'n', 'yaw'}]."""
@@ -1151,6 +1159,21 @@ class Manipulation:
             if n0 != len(dets):
                 notes.append(f'{n0 - len(dets)} red detection(s) at the button ignored')
         cubes = self._cluster([d for d in dets if d['color'] in COLORS], self.p['min_hits'])
+        # the SAME cube under two colour labels (hardware 12-08: the red cube read half 'red', half
+        # 'green', each with low confidence, and the scan ended with no cube at all): clusters of different
+        # colours at one spot and height are one cube -> the stronger label takes all the hits
+        cubes.sort(key=lambda c: -c['n'] * c['conf'])
+        merged = []
+        for c in cubes:
+            same = next((m for m in merged if m['color'] != c['color']
+                         and np.linalg.norm(m['p'][:2] - c['p'][:2]) < 0.03 and abs(m['p'][2] - c['p'][2]) < 0.015), None)
+            if same is None:
+                merged.append(dict(c))
+            else:
+                notes.append(f"{c['n']} '{c['color']}' detections on the {same['color']} cube counted as {same['color']}")
+                same['n'] += c['n']
+                same['conf'] = max(same['conf'], c['conf'])
+        cubes = merged
         # one cube per colour: keep the best-supported cluster (looks from different poses disagreed by
         # ~5 cm on the robot and made two 'cube_red's)
         best = {}
@@ -1159,7 +1182,7 @@ class Manipulation:
                 best[c['color']] = c
         cubes = list(best.values())
         if explore and len(cubes) > 1:
-            okc = [c for c in cubes if c['conf'] >= self.p['min_cube_conf']
+            okc = [c for c in cubes if self._conf_ok(c)
                    and math.hypot(c['p'][0], c['p'][1]) <= self.p['max_cube_range']] or cubes
             keep = max(okc, key=lambda c: c['n'] * c['conf'])
             notes.append('one cube per desk at the start: kept ' + keep['color'] + ', ignored '
@@ -1189,8 +1212,9 @@ class Manipulation:
         buttons = [(float(b['x']), float(b['y'])) for b in self._items('button', zone)]
         for c in cubes:
             pm = self._apply(Tmb, c['p'])
-            if c['conf'] < self.p['min_cube_conf']:
-                notes.append(f'{c["color"]} detection conf {c["conf"]:.2f} ignored (< {self.p["min_cube_conf"]})')
+            if not self._conf_ok(c):
+                notes.append(f'{c["color"]} detection conf {c["conf"]:.2f} ({c["n"]} hits) ignored '
+                             f'(< {self.p["min_cube_conf"]}, and not {self.p["sure_hits"]}+ hits)')
                 continue
             r = math.hypot(c['p'][0], c['p'][1])
             if r > self.p['max_cube_range']:
