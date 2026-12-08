@@ -258,3 +258,42 @@ def test_cube_seen_in_two_zones_keeps_the_better_supported_one():
     j = wm2.merge(fake)
     wm2.merge(real)
     assert wm2.items[j]['zone'] == 'zone_2' and abs(wm2.items[j]['x'] - 1.81) < 1e-6
+
+
+def _render_cube(q, centre, yaw, bottom, cs=0.03, bgr=(0, 0, 220)):
+    """640x360 image of one cube (all faces one colour) seen from arm pose q."""
+    import cv2
+    import numpy as np
+    from demo_mission import arm
+    img = np.full((360, 640, 3), 90, np.uint8)
+    c, s = np.cos(yaw), np.sin(yaw)
+    cor = [(centre[0] + c * dx - s * dy, centre[1] + s * dx + c * dy)
+           for dx, dy in ((-cs / 2, -cs / 2), (cs / 2, -cs / 2), (cs / 2, cs / 2), (-cs / 2, cs / 2))]
+    px = lambda p, z: np.array(arm.project(q, [p[0], p[1], z])[:2])  # noqa: E731
+    lo, hi = [px(p, bottom) for p in cor], [px(p, bottom + cs) for p in cor]
+    for i in range(4):
+        j = (i + 1) % 4
+        cv2.fillConvexPoly(img, np.array([lo[i], lo[j], hi[j], hi[i]]).astype(np.int32), bgr)
+    cv2.fillConvexPoly(img, np.array(hi).astype(np.int32), bgr)
+    return img
+
+
+def test_cube_position_from_colour_blob():
+    """Image-only cube position (pick retry / second opinion): within 4 mm on synthetic close-ups."""
+    import numpy as np
+    from types import SimpleNamespace
+    from demo_mission import arm
+    from demo_mission import skills_impl as si
+    m = object.__new__(si.Manipulation)
+    m.p = {'floor_z': 0.172, 'cube_size': 0.03}
+    worst = 0.0
+    for (x, y, yaw_deg) in ((0.27, 0.0, 0), (0.24, 0.08, 20), (0.30, -0.07, -35), (0.22, -0.02, 44), (0.28, 0.05, -10)):
+        q = arm.closeup_pose(np.array([x, y, 0.172 + 0.015]))
+        assert q is not None
+        img = _render_cube(q, (x, y), np.radians(yaw_deg), 0.172)
+        m.io = SimpleNamespace(joints=lambda q=q: q)
+        guess = np.array([x + 0.012, y - 0.010, 0.187])          # YOLO is off by 1.5 cm
+        p, why = m._cv_top_center(guess, 'red', 1, yaw=np.radians(yaw_deg), frame=img)
+        assert p is not None, why
+        worst = max(worst, float(np.hypot(p[0] - x, p[1] - y)))
+    assert worst < 0.004, worst

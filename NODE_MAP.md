@@ -95,3 +95,5 @@ These interfaces are **frozen**. If you change one, update this file and tell th
 
 ## Simulator (team5_sim, ROS_DOMAIN_ID=50 only)
 `sim_robot` replaces the hardware bring-up and serves the same interfaces as the robot: subscribes `/controller/cmd_vel`, `/cmd_vel` (capped), `/servo_controller`; publishes `/odom` + TF, `/scan_raw` (→ vendor filter → `/scan`), `/controller_manager/joint_states`, `/depth_cam/{rgb,depth}/image_raw` + camera_info, optional ground-truth `/yolo_detector/cubes` (`gt_cubes:=true`, default); serves `/ros_robot_controller/bus_servo/get_state`. Sim-only: `/sim/state` (String JSON ground truth), `/sim/reset` (SetString JSON `{seed, robot, table_height}`). `sim_skill_server` = the real SkillServer with `scans_dir` = `team5_sim/config/zone_scans_sim`.
+
+**skill_server additions (2026-12-08):** `/skill/scan_zone` with data `"explore"` = first look at a zone, keeps at most one cube (the arena starts with ≤1 cube per desk). `skill_server` publishes `geometry_msgs/Polygon` on `/local_costmap/footprint` and `/global_costmap/footprint` (rear tail while a cube is held). `llm_planner` result has `backend` = `gemini` | `ollama` | `rules`.

@@ -104,6 +104,7 @@ PARAMS = {
     'closeup_match': 0.10,     # m, close-up detection must be this close to the expected position
     'verify_stack': True,      # after place_on cube_<c>: close-up look, the cube must sit on the target
     'verify_xy': 0.022,        # m: placed cube centre this close to the target's axis = stacked
+    'pick_attempts': 2,        # grasp tries inside one pick: a miss -> look again, aim at the image position
     'require_closeup': True,   # pick/stack fail if the close-up look does not see the cube (hardware: a blind
                                # grab at a stale position missed; failing lets the mission re-scan instead)
     'vlm_timeout': 40.0,       # s
@@ -316,6 +317,69 @@ class Manipulation:
         yaw = math.atan2(e[1], e[0])
         yaw = (yaw + math.pi / 4) % (math.pi / 2) - math.pi / 4
         return yaw, f'{l1 * 1000:.0f}x{l2 * 1000:.0f} mm'
+
+    def _cv_top_center(self, p_base, color, level, yaw=None, frame=None, q=None):
+        """Cube centre xy (base frame) from the colour blob in the current close-up image, or (None, why).
+        Independent of YOLO. The blob = top face + the side faces the camera sees; projected onto the top
+        plane the side faces only stretch it TOWARD the camera, so the blob's far edge is the top face's far
+        edge. Centre = far edge minus half the cube along the view direction, blob middle across it."""
+        import cv2
+        frame = self._rgb_frame() if frame is None else frame
+        q = self.io.joints() if q is None else q
+        if frame is None or q is None or color not in COLORS:
+            return None, 'no image'
+        fz, cs = self.p['floor_z'], self.p['cube_size']
+        top = fz + level * cs
+        C = arm.fk(q, 'cam')
+        pr = arm.project(q, [p_base[0], p_base[1], top])
+        if pr is None:
+            return None, 'behind camera'
+        u, v, d = pr
+        side = arm.CAM_K[0, 0] * cs / d
+        h, w = frame.shape[:2]
+        r = int(2.2 * side)
+        x0, x1, y0, y1 = max(0, int(u) - r), min(w, int(u) + r), max(0, int(v) - r), min(h, int(v) + r)
+        if x1 - x0 < 10 or y1 - y0 < 10:
+            return None, 'off image'
+        hsv = cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+        H, S, V = hsv[..., 0].astype(int), hsv[..., 1], hsv[..., 2]
+        hue = {'red': (H < 10) | (H > 165), 'green': (H > 40) & (H < 90), 'blue': (H > 95) & (H < 135)}[color]
+        mask = ((S >= 90) & (V >= 50) & hue).astype(np.uint8) * 255
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        cnts = [c for c in cnts if cv2.contourArea(c) > 0.3 * side * side]
+        if not cnts:
+            return None, 'no colour blob'
+        cu, cv_ = u - x0, v - y0
+        best = min(cnts, key=lambda c: abs(cv2.pointPolygonTest(c, (float(cu), float(cv_)), True)))
+        if best[:, 0, 0].min() <= 1 or best[:, 0, 1].min() <= 1 or best[:, 0, 0].max() >= x1 - x0 - 2 \
+                or best[:, 0, 1].max() >= y1 - y0 - 2:
+            return None, 'blob cut off'
+        Kinv = np.linalg.inv(arm.CAM_K)
+        pts = []
+        for bu, bv in best[::max(1, len(best) // 80), 0, :]:
+            hit = arm.ray_floor_hit(C, Kinv @ np.array([bu + x0, bv + y0, 1.0]), top)
+            if hit is not None:
+                pts.append(np.asarray(hit)[:2])
+        if len(pts) < 8:
+            return None, 'ray miss'
+        pts = np.array(pts)
+        cen = pts.mean(0)
+        vdir = cen - C[:2, 3]
+        n = np.linalg.norm(vdir)
+        if n < 1e-3:                     # camera straight above: no side faces, the blob IS the top
+            return cen, 'top view'
+        vdir /= n
+        wdir = np.array([-vdir[1], vdir[0]])
+        a = (yaw if yaw is not None else 0.0) - math.atan2(vdir[1], vdir[0])
+        half = cs / 2 * (abs(math.cos(a)) + abs(math.sin(a)))     # half extent of the square along any axis
+        pv_, pw = pts @ vdir, pts @ wdir
+        far = float(np.percentile(pv_, 98))
+        wid = float(np.percentile(pw, 98) - np.percentile(pw, 2))
+        if not (0.6 * cs < wid < 2.2 * cs):
+            return None, f'blob {wid * 1000:.0f} mm wide is not a cube'
+        mid = float(np.percentile(pw, 98) + np.percentile(pw, 2)) / 2
+        return (far - half) * vdir + mid * wdir, f'blob {wid * 1000:.0f} mm wide'
 
     def _info_cb(self, m):
         if self._depth_K is None:
@@ -735,6 +799,16 @@ class Manipulation:
                         src = 'image+yolo'
                 best = dict(best, yaw=yaw_use)
                 extra = f', yaw {math.degrees(yaw_use):.0f} deg from {src}'
+        if col in COLORS:
+            # second opinion on the POSITION (colour blob, no YOLO): logged always, used by pick's retry
+            pc, why = self._cv_top_center(best['p'], col, level, best.get('yaw'))
+            if pc is not None:
+                dv = pc - best['p'][:2]
+                self.log.info(f'[pos] {col}: yolo ({best["p"][0]:.3f}, {best["p"][1]:.3f}), image ({pc[0]:.3f}, '
+                              f'{pc[1]:.3f}): {np.linalg.norm(dv) * 1000:.0f} mm apart ({why})')
+                best = dict(best, p_img=np.array([pc[0], pc[1], best['p'][2]]))
+            else:
+                self.log.info(f'[pos] {col}: no image position ({why})')
         return best, f'close-up {best["n"]} hits' + extra
 
     def _zone_spots(self):
@@ -997,6 +1071,11 @@ class Manipulation:
 
     # ---------------- scan_zone ----------------
     def _scan_zone(self, arg, zone):
+        # 'explore' = the mission's first look at a zone: the arena starts with AT MOST ONE cube per desk
+        # (user rule, 12-08), so only the best-supported cube is kept (phantoms next to a real cube go).
+        explore = (arg or '').strip() == 'explore'
+        if explore:
+            arg = ''
         zone = self._zone(zone or (arg or None))
         self.set_anchor()          # this desk's map <- odom is frozen until the next goto
         Tmb = self.T_map_base()
@@ -1037,6 +1116,13 @@ class Manipulation:
             if c['color'] not in best or c['n'] > best[c['color']]['n']:
                 best[c['color']] = c
         cubes = list(best.values())
+        if explore and len(cubes) > 1:
+            okc = [c for c in cubes if c['conf'] >= self.p['min_cube_conf']
+                   and math.hypot(c['p'][0], c['p'][1]) <= self.p['max_cube_range']] or cubes
+            keep = max(okc, key=lambda c: c['n'] * c['conf'])
+            notes.append('one cube per desk at the start: kept ' + keep['color'] + ', ignored '
+                         + ', '.join(f"{c['color']} ({c['n']} hits, conf {c['conf']:.2f})" for c in cubes if c is not keep))
+            cubes = [keep]
         # a cube can only be at level k if k-1 other cubes are under it (this scan or the world model)
         fz, cs = self.p['floor_z'], self.p['cube_size']
         known = [(c['color'], c['p'][:2]) for c in cubes]
@@ -1125,37 +1211,52 @@ class Manipulation:
         if not (0.12 < pb[0] < 0.45 and abs(pb[1]) < 0.35):
             return False, (f'{color} cube is out of arm reach at base ({pb[0]:.2f}, {pb[1]:.2f}) '
                            f'[zone {item.get("zone") if item else zone}]; goto its zone first')
-        self._gripper(arm.GRIPPER_OPEN)
-        c, cmsg = self._closeup(pb, color, level)
-        yaw = None
-        if c is not None:
-            delta = np.linalg.norm(c['p'][:2] - pb[:2])
-            pb, yaw = c['p'], c['yaw']
-            cmsg += f', moved {delta * 100:.1f} cm'
-        elif self.p['require_closeup']:
-            self.arm_default()
-            return False, f'{color} cube not confirmed: {cmsg}'
         fz, cs = self.p['floor_z'], self.p['cube_size']
         bottom = fz + (level - 1) * cs         # from the stack level, not the (noisy) detection z
         off = self._level_offset(level)
-        p_grasp = np.array([pb[0], pb[1], bottom + self.p['grasp_height']]) + off
-        plan, pmsg = self._plan_vertical(p_grasp, self.p['approach'], yaw=yaw, q5=None if yaw is not None else 0.0)
-        if plan is None:
-            self.arm_default()
-            return False, f'pick {color}: {pmsg}'
-        q_pre, q_grasp = plan
-        q_lift, _ = arm.ik_down(np.array([pb[0], pb[1], max(self.p['lift_z'], p_grasp[2] + 0.08)]),
-                                q5=q_grasp[4])
-        self._move(q_pre, 1.2)
-        self._move(q_grasp, 1.2, check_path=False)       # path checked in _plan_vertical
-        self._gripper(arm.GRIPPER_CLOSE, 1.0)
-        self._sleep(0.3)
-        held, g = self._gripper_held()
-        if held is False:
+        tries = []                             # what each grasp attempt aimed at (for the log / failure text)
+        g = pmsg = cmsg = None
+        for attempt in range(1, int(self.p['pick_attempts']) + 1):
+            self._gripper(arm.GRIPPER_OPEN)
+            c, cmsg = self._closeup(pb, color, level)
+            yaw = None
+            if c is not None:
+                delta = np.linalg.norm(c['p'][:2] - pb[:2])
+                pb, yaw = c['p'], c['yaw']
+                cmsg += f', moved {delta * 100:.1f} cm'
+                # 2nd try after a miss: aim at the position from the colour blob instead of YOLO's
+                if attempt > 1 and c.get('p_img') is not None:
+                    pb = c['p_img']
+                    cmsg += ', aiming at the IMAGE position'
+            elif self.p['require_closeup']:
+                self.arm_default()
+                return False, f'{color} cube not confirmed: {cmsg}' + (f' (after a miss: {tries[-1]})' if tries else '')
+            p_grasp = np.array([pb[0], pb[1], bottom + self.p['grasp_height']]) + off
+            plan, pmsg = self._plan_vertical(p_grasp, self.p['approach'], yaw=yaw, q5=None if yaw is not None else 0.0)
+            if plan is None:
+                self.arm_default()
+                return False, f'pick {color}: {pmsg}'
+            q_pre, q_grasp = plan
+            q_lift, _ = arm.ik_down(np.array([pb[0], pb[1], max(self.p['lift_z'], p_grasp[2] + 0.08)]),
+                                    q5=q_grasp[4])
+            self._move(q_pre, 1.2)
+            self._move(q_grasp, 1.2, check_path=False)       # path checked in _plan_vertical
+            self._gripper(arm.GRIPPER_CLOSE, 1.0)
+            self._sleep(0.3)
+            held, g = self._gripper_held()
+            tries.append(f'try {attempt}: base ({pb[0]:.3f}, {pb[1]:.3f}) z {p_grasp[2]:.3f} level {level} yaw '
+                         f'{"-" if yaw is None else round(math.degrees(yaw))} deg, {cmsg}, gripper {g}')
+            if held is not False:
+                break
+            self.log.warn(f'[pick] {color} missed: {tries[-1]}')
             self._gripper(arm.GRIPPER_OPEN)
             self._move(q_pre, 1.0, check_path=False)
+        if held is False:
             self.arm_default()
-            return False, f'pick {color}: missed (gripper reads {g}, >= {arm.GRIPPER_HELD_MAX} = empty)'
+            return False, (f'pick {color}: missed (gripper reads {g}, >= {arm.GRIPPER_HELD_MAX} = empty) ['
+                           + ' | '.join(tries) + ']')
+        if len(tries) > 1:
+            cmsg += f'; grasped on try {len(tries)}'
         self._move(q_lift if q_lift is not None else q_pre, 1.2)
         self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
         held2, g2 = self._gripper_held()

@@ -38,6 +38,7 @@ Parameters:
 Test: ros2 topic pub --once /mission/command std_msgs/String "{data: 'stack blue on red'}"
 """
 import json
+import re
 import threading
 import time
 
@@ -463,7 +464,15 @@ class MissionManager(Node):
                 self.say(f'I could not reach zone {z[-1]}, skipping it.')
                 continue
             try:
-                self.run_skill('scan_zone', '')
+                msg = self.run_skill('scan_zone', 'explore')   # first look: at most one cube per desk
+                # the wide look names the zone's picture; if the VLM call failed (API 503 / timeout,
+                # hardware 12-08) the picture is missing and "next to the X" becomes impossible: look again
+                for _ in range(2):
+                    if not re.search(r'wide: (vlm failed|vlm timeout|/vlm/detect not available)', msg or ''):
+                        break
+                    self.get_logger().warn(f'{z}: picture look failed ({msg[:80]}...) -> scanning again')
+                    self.say('Looking again.')
+                    msg = self.run_skill('scan_zone', 'explore')
                 reached.append(z)
             except MissionFailed as e:
                 self.get_logger().error(str(e))
