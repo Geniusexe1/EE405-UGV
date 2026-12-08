@@ -7,14 +7,14 @@ Does NOT start Nav2, the robot controller or the depth camera: those come from
   ros2 launch demo_mission mission.launch.py                       # typed commands: /mission/command
   ros2 launch demo_mission mission.launch.py asr:=true             # + asr_node: PC mic via pc_mic_client.py -> /mission/command
   ros2 launch demo_mission mission.launch.py skill_server:=false   # skill_server runs in its own terminal
-  ros2 launch demo_mission mission.launch.py backends:="[ollama,gemini]" dry_run:=true
+  ros2 launch demo_mission mission.launch.py backends:="[gemini,ollama]" dry_run:=true
 
 Args:
   asr (false)           start asr_node (HTTP :8765/transcribe for the PC mic client -> /mission/command)
   local_mic (false)     a mic is plugged into the ROBOT: /mission/start then listens via /asr/listen (needs asr:=true)
   skill_server (true)   start skill_server here (false: run it separately, e.g. for debugging)
-  backends ([gemini,ollama])  planner backend order (Gemini Flash first: same latency as local qwen2.5:3b,
-                        no repairs needed, and no 2 GB RAM load next to Nav2/YOLO; ollama = offline fallback)
+  backends ([ollama,gemini])  planner backend order: local qwen2.5:3b first (user decision 2026-12-08: Gemini had
+                        503s / timeouts; run start_ollama.sh --warm first), Gemini Flash second, then the command rules
   dry_run (false)       mission_manager prints skill calls instead of calling them
   skip_explore (false)  plan from the current world model (no goto/scan of the zones)
   return_home (true)    goto home (the start pose) at the end of every mission, also a failed one
@@ -36,7 +36,7 @@ def generate_launch_description():
         DeclareLaunchArgument('asr', default_value='false'),
         DeclareLaunchArgument('local_mic', default_value='false'),
         DeclareLaunchArgument('skill_server', default_value='true'),
-        DeclareLaunchArgument('backends', default_value='[gemini,ollama]'),
+        DeclareLaunchArgument('backends', default_value='[ollama,gemini]'),
         DeclareLaunchArgument('dry_run', default_value='false'),
         DeclareLaunchArgument('skip_explore', default_value='false'),
         DeclareLaunchArgument('return_home', default_value='true'),

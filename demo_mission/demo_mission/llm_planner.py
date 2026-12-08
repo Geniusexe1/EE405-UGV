@@ -1085,7 +1085,7 @@ def main():
         def __init__(self):
             super().__init__('llm_planner')
             p = self.declare_parameter
-            backends = list(p('backends', ['gemini', 'ollama']).value)
+            backends = list(p('backends', ['ollama', 'gemini']).value)
             self.planner = Planner(make_backends(
                 backends,
                 p('ollama_url', 'http://localhost:11434').value,
