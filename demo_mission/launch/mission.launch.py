@@ -19,6 +19,7 @@ Args:
   skip_explore (false)  plan from the current world model (no goto/scan of the zones)
   return_home (true)    goto home (the start pose) at the end of every mission, also a failed one
   table_height (0.165)  zone table height in m (measured 2026-12-04); 0 = items on the floor
+  wrist_sign (1.0), wrist_offset_deg (0.0)   real wrist vs the arm model: see scripts/wrist_test.py
 """
 from typing import List
 
@@ -40,6 +41,8 @@ def generate_launch_description():
         DeclareLaunchArgument('skip_explore', default_value='false'),
         DeclareLaunchArgument('return_home', default_value='true'),
         DeclareLaunchArgument('table_height', default_value='0.165'),
+        DeclareLaunchArgument('wrist_sign', default_value='1.0'),
+        DeclareLaunchArgument('wrist_offset_deg', default_value='0.0'),
     ]
 
     def node(exe, params=None, condition=None):
@@ -47,7 +50,9 @@ def generate_launch_description():
                     parameters=params or [], condition=condition, emulate_tty=True)
 
     return LaunchDescription(args + [
-        node('skill_server', [{'table_height': ParameterValue(LC('table_height'), value_type=float)}],
+        node('skill_server', [{'table_height': ParameterValue(LC('table_height'), value_type=float),
+                               'wrist_sign': ParameterValue(LC('wrist_sign'), value_type=float),
+                               'wrist_offset_deg': ParameterValue(LC('wrist_offset_deg'), value_type=float)}],
              condition=IfCondition(LC('skill_server'))),
         node('world_model_node'),
         node('vlm_detector'),

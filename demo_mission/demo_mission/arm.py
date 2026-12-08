@@ -155,6 +155,12 @@ def wrap(a):
     return math.atan2(math.sin(a), math.cos(a))
 
 
+# Wrist-roll (servo 5) corrections for the REAL arm, set from skill_server params wrist_sign /
+# wrist_offset_deg (scripts/wrist_test.py tells which values are needed):
+WRIST_SIGN = 1.0      # -1 if the real wrist turns the opposite way to this model
+WRIST_OFFSET = 0.0    # rad added to every wrist command (servo horn not square at pulse 500)
+
+
 def ik(p, tilt=0.0, yaw=None, q5=None, elbow=+1):
     """TCP at base-frame point p, tool pointing down and leaning ``tilt`` rad away from the robot
     (tilt < 0 leans toward it). ``yaw`` = desired yaw (base frame) of the gripper x-axis, used
@@ -169,14 +175,30 @@ def ik(p, tilt=0.0, yaw=None, q5=None, elbow=+1):
     if q5 is not None:
         q[4] = q5
     elif yaw is not None:
-        # with q5 = 0 the gripper x-axis yaw is yaw0; joint5 axis is -z_tool = +z world when
-        # pointing down -> q5 adds to the yaw. Cube is 90-deg symmetric: smallest wrist turn.
-        yaw0 = math.atan2(fk(q)[1, 0], fk(q)[0, 0])
-        d = (yaw - yaw0 + math.pi / 4) % (math.pi / 2) - math.pi / 4
-        T1 = fk(np.array([*q[:4], d]))
-        sgn = 1.0 if abs(wrap(math.atan2(T1[1, 0], T1[0, 0]) - yaw0 - d)) < 1e-3 else -1.0
-        q[4] = sgn * d
-    q[4] = wrap(q[4])
+        # Wrist angle that puts the gripper x-axis (seen from above) on the cube's yaw, modulo 90 deg.
+        # Solved numerically: when the tool LEANS (tilt > 0) the yaw seen from above does not change 1:1
+        # with q5. The old closed form tested "sign +1 gives exactly yaw0 + d" with a 1e-3 tolerance,
+        # which only holds at tilt 0, and otherwise fell back to sign -1: the wrist turned the WRONG WAY
+        # for every tilted grasp (20-30 deg off = corner grabs, found on hardware 2026-12-08).
+        def off(a5):
+            T = fk(np.array([*q[:4], a5]))
+            return (math.atan2(T[1, 0], T[0, 0]) - yaw + math.pi / 4) % (math.pi / 2) - math.pi / 4
+
+        cands = np.radians(np.arange(-60.0, 60.1, 2.0))
+        errs = np.array([abs(off(a5)) for a5 in cands])
+        good = cands[errs < math.radians(4.0)]
+        a5 = float(good[np.argmin(np.abs(good))]) if len(good) else float(cands[int(np.argmin(errs))])
+        for _ in range(10):                      # secant refinement on the wrapped error
+            e0 = off(a5)
+            if abs(e0) < 1e-8:
+                break
+            e1 = off(a5 + 1e-3)
+            slope = (e1 - e0) / 1e-3
+            if abs(slope) < 1e-3:
+                break
+            a5 -= max(-0.2, min(0.2, e0 / slope))
+        q[4] = WRIST_SIGN * a5
+    q[4] = wrap(q[4] + WRIST_OFFSET)
     if not in_limits(q):
         return None
     return q

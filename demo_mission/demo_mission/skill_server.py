@@ -187,6 +187,12 @@ class SkillServer(Node):
                                           'z_sag_per_m': p('z_sag_per_m', 0.075).value,
                                           'button_height': p('button_height', 0.040).value,
                                           'press_depth': p('press_depth', 0.022).value})
+        # real wrist vs the arm model (scripts/wrist_test.py): direction and zero of servo 5
+        from demo_mission import arm as _arm
+        _arm.WRIST_SIGN = float(p('wrist_sign', 1.0).value)
+        _arm.WRIST_OFFSET = math.radians(float(p('wrist_offset_deg', 0.0).value))
+        if _arm.WRIST_SIGN != 1.0 or _arm.WRIST_OFFSET:
+            self.get_logger().info(f'wrist: sign {_arm.WRIST_SIGN:+.0f}, offset {math.degrees(_arm.WRIST_OFFSET):+.1f} deg')
 
         skills = {
             'goto': self.goto,

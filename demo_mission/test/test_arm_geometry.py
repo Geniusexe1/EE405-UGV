@@ -87,6 +87,27 @@ def check_camera_look():
               f'free={ok}')
 
 
+def check_wrist_yaw_with_tilted_tool():
+    """The gripper must line up with the cube also when the tool LEANS (every grasp beyond ~22 cm).
+    Until 2026-12-08 the wrist turned the wrong way there (20-30 deg off: corner grabs on the robot)."""
+    n = 0
+    for x, y, z in ((0.26, 0.0, 0.19), (0.30, 0.08, 0.19), (0.25, -0.08, 0.22), (0.33, 0.0, 0.19), (0.28, 0.1, 0.25)):
+        for yaw in np.radians([-40, -30, -15, 15, 30, 40]):
+            q, tilt = arm.ik_down(np.array([x, y, z]), yaw=yaw)
+            if q is None:
+                continue
+            T = arm.fk(q)
+            d = (math.atan2(T[1, 0], T[0, 0]) - yaw + math.pi / 4) % (math.pi / 2) - math.pi / 4
+            assert abs(d) < math.radians(0.1), (x, y, tilt, math.degrees(yaw), math.degrees(d))
+            assert abs(q[4]) <= math.radians(46)          # never more than the 45 deg a square needs
+            n += tilt > 0
+    assert n >= 10                                        # the tilted case is really exercised
+
+
+def test_wrist_yaw_with_tilted_tool():
+    check_wrist_yaw_with_tilted_tool()
+
+
 def check_wrist_yaw():
     for yaw in np.radians([0, 20, 44, -30, 90]):
         q = arm.ik(np.array([0.25, 0.05, 0.022]), 0.0, yaw=yaw)
