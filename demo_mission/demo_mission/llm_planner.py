@@ -375,9 +375,13 @@ def parse_stack_goals(command):
     return goals
 
 
-def check_stack_goals(goals, world, covered):
-    """Error message if the final stacks (covered: bottom -> top colour) do not match the command, else None."""
+def check_stack_goals(goals, world, covered, history=None):
+    """Error message if the stacks (covered: bottom -> top colour) do not match the command, else None.
+    history: the covered-states after every step. A goal counts as done if the plan built it at ANY point:
+    "stack blue on red then put red next to the apple" has to take the stack apart again afterwards."""
     for g in goals:
+        if history and any(check_stack_goals([g], world, h) is None for h in history):
+            continue
         if g == ['*']:
             avail = [c for c in COLORS if world.cubes[c]]
             if len(avail) < 2:
@@ -429,6 +433,7 @@ def validate_plan(plan, world, robot_zone=None, command=None):
     cube_zones = {c: list(z) for c, z in world.cubes.items()}
     covered = dict(world.on)   # colour -> colour stacked on top of it (stacks already in the world)
     holding = None
+    history = []                # covered-state after each step (stack goals may be undone later)
     for i, s in enumerate(plan):
         skill, arg = s['skill'], s['arg']
         tag = f'Step {i + 1} {skill}("{arg}")'
@@ -505,12 +510,13 @@ def validate_plan(plan, world, robot_zone=None, command=None):
                     (f' The button is in {sorted(world.buttons)[0]}.' if world.buttons else ' There is no button at all.')
         elif skill == 'say' and not arg:
             return f'{tag}: say needs a text.'
+        history.append(dict(covered))
     if plan[-1]['skill'] != 'done':
         return 'The plan must end with done.'
     if holding:
         return f'The plan ends while still holding the {holding} cube. Add a place_on step.'
     if command:
-        return check_stack_goals(parse_stack_goals(command), world, covered)
+        return check_stack_goals(parse_stack_goals(command), world, covered, history)
     return None
 
 
@@ -545,6 +551,8 @@ Rules:
    the bottom cube.
    "all cubes" = every cube in WORLD. Never place on a cube that already has a cube on top, and never pick a
    cube that has a cube on top (stack=red<blue in WORLD means blue is on top of red).
+   To move a cube that has a cube on top (also one your own plan stacked earlier): first pick the top cube and
+   place_on zone_N of the zone you are in, then pick the cube below.
 5. Only use things that are in WORLD. If the command needs a cube, picture, hole or button that is not in WORLD,
    reply {"plan": [], "say": "<short reason>", "feasible": false}.
 6. Do exactly what the command asks, in order, nothing more. End with done.

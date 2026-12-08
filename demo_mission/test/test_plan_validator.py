@@ -247,3 +247,14 @@ def test_pick_covered_cube_needs_unstack_first():
     good = P(*stack, ('pick', 'blue'), ('place_on', 'zone_1'), ('pick', 'red'), ('goto', 'zone_3'),
              ('place_on', 'zone_3'), ('done', ''))
     assert validate_plan(good, WORLD, 'zone_3') is None
+
+
+def test_stack_then_move_bottom_cube():
+    """'stack blue on red then put red next to X': the stack only has to exist at some point (hardware 12-08)."""
+    cmd = 'stack blue on red then put red in zone 3'
+    plan = P(('goto', 'zone_2'), ('pick', 'blue'), ('goto', 'zone_1'), ('place_on', 'cube_red'),
+             ('pick', 'blue'), ('place_on', 'zone_1'), ('pick', 'red'), ('goto', 'zone_3'), ('place_on', 'zone_3'),
+             ('done', ''))
+    assert validate_plan(plan, WORLD, 'zone_3', cmd) is None
+    never = P(('goto', 'zone_1'), ('pick', 'red'), ('goto', 'zone_3'), ('place_on', 'zone_3'), ('done', ''))
+    assert 'Wrong stack' in validate_plan(never, WORLD, 'zone_3', cmd)

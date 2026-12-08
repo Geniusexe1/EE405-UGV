@@ -133,9 +133,15 @@ class SkillServer(Node):
         # AMCL can be a few cm off and the lidar is blind < 7.5 cm in front: the coarse dock stops
         # this far short of the AMCL target and the scan-matched fine dock does the rest.
         self.coarse_standoff = p('coarse_standoff', 0.04).value
-        # fine dock failed (scan no longer matches the reference, e.g. desk/box moved): finish the
-        # AMCL dock to this far short of the zone pose and carry on (skills measure relative to the robot)
-        self.fallback_standoff = p('fallback_standoff', 0.02).value
+        # fine dock failed (scan no longer matches the reference, e.g. desk rotated for the hole box):
+        # dock on the lidar range straight ahead instead (skills measure relative to the robot)
+        # lidar docking used then: it sees the back wall UNDER a desk (docked: robot front 28-31 cm from it in
+        # all recorded zone scans) or,
+        # under a rotated desk it can't see through, the desk itself; nearer than desk_split = the desk
+        self.dock_gap = p('dock_gap', 0.02).value            # wanted robot front -> desk front
+        self.dock_wall_gap = p('dock_wall_gap', 0.29).value  # docked robot front -> wall seen under the desk
+        self.desk_split = p('desk_split', 0.25).value
+        self.desk_probe_hw = p('desk_probe_half_width', 0.08).value
         self.fine_speed = p('fine_speed', 0.04).value          # m/s per pulse (raised if it stalls)
         self.fine_max_step = p('fine_max_step', 0.02).value    # m, never command more per pulse
 
@@ -606,19 +612,46 @@ class SkillServer(Node):
     def _match_failed(msg):
         return 'poor scan match' in msg or 'scan match says' in msg
 
+    def front_gap(self):
+        """Robot front -> nearest lidar point straight ahead (|y| < desk_probe_hw), None if nothing there
+        (the desk is inside the lidar's ~7.5 cm front blind zone)."""
+        pts = self.fresh_points()
+        if pts is None or len(pts) == 0:
+            return None
+        m = (pts[:, 0] > self.hl - 0.02) & (np.abs(pts[:, 1]) < self.desk_probe_hw) & (pts[:, 0] < self.hl + 1.0)
+        if np.count_nonzero(m) < 3:
+            return None
+        return float(np.percentile(pts[m, 0], 10)) - self.hl
+
     def fallback_dock(self, zone, z):
-        """Scan match failed: creep the rest of the way to fallback_standoff short of the AMCL zone pose
-        (the coarse dock stopped coarse_standoff short). The lidar passes under the desk, so this trusts
-        AMCL; skills only need the robot roughly in front of the desk."""
-        x, y, _ = self.robot_pose()
-        zx, zy, zyaw = float(z['x']), float(z['y']), float(z['yaw'])
-        ax, ay = zx - x, zy - y
-        al = math.hypot(ax, ay)
-        if al <= self.fallback_standoff + 0.005:
-            return True, f'approx. dock (AMCL), {al * 100:.1f} cm from zone pose'
-        k = (al - self.fallback_standoff) / al
-        ok, msg = self.creep_to(x + ax * k, y + ay * k, zyaw)
-        return ok, f'approx. dock (AMCL, {self.fallback_standoff * 100:.0f} cm short): {msg}'
+        """Scan match failed (the zone's layout changed since it was recorded): drive straight forward/back
+        until docked, measured by the lidar: under the desk it sees the wall (robot front -> wall =
+        dock_wall_gap), a desk it can't see under it sees directly (robot front -> desk = dock_gap)."""
+        notes, mode = [], None   # wall/desk decided on the FIRST reading only (no flip mid-dock)
+        for _ in range(3):
+            if self.aborted():
+                self.stop()
+                return False, 'lidar dock: stopped'
+            g = self.front_gap()
+            if g is None:
+                notes.append('desk in the lidar blind zone (< ~7 cm)')
+                break
+            if mode is None:
+                mode = 'wall' if g > self.desk_split else 'desk'
+            if mode == 'wall':
+                what, move = f'wall {g * 100:.0f} cm', g - self.dock_wall_gap
+            else:
+                what, move = f'desk {g * 100:.0f} cm', g - self.dock_gap
+            if abs(move) < 0.01:
+                notes.append(f'{what}: ok')
+                break
+            move = float(np.clip(move, -0.10, 0.35))
+            notes.append(f'{what}: {move * 100:+.0f} cm')
+            x, y, yaw = self.robot_pose()
+            ok, msg = self.creep_to(x + move * math.cos(yaw), y + move * math.sin(yaw), yaw)
+            if not ok:
+                return False, 'lidar dock: ' + '; '.join(notes) + f'; {msg}'
+        return True, 'lidar dock (no scan match): ' + ', '.join(notes)
 
     def goto(self, zone):
         self.manip.clear_anchor()   # leaving the desk: the frozen map <- odom no longer applies
@@ -715,7 +748,7 @@ class SkillServer(Node):
         ok, msg = self.fine_dock(zone)
         steps.append(msg)
         if not ok and self._match_failed(msg):
-            self.get_logger().warn(f'[goto] {zone}: {msg} -> approximate dock on AMCL '
+            self.get_logger().warn(f'[goto] {zone}: {msg} -> lidar dock to the desk '
                                    f'(re-record the zone if this desk layout is final)')
             ok, msg = self.fallback_dock(zone, z)
             steps.append(msg)
