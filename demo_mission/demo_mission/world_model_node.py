@@ -119,12 +119,22 @@ class WorldState:
             self.next_id += 1
             it = {k: d.get(k) for k in ('label', 'zone', 'x', 'y', 'z', 'conf', 'source')}
             it.update(id=i, n=1, stamp=round(time.time(), 2))
+            if d.get('hits'):
+                it['hits'] = int(d['hits'])
             self.items[i], self.weights[i] = it, w_new
             if self.kind(d['label']) == 'pic':
                 self.votes[i] = {d['label'][4:]: d['conf']}
         else:
             it, w = self.items[i], self.weights[i]
             placed = d['source'] == 'place'
+            # one cube per colour, seen by scans in TWO zones: one of them is a false detection (hardware
+            # 12-08: a phantom green in zone 3 replaced the real one in zone 2). Keep the better-supported
+            # one (YOLO hits x confidence), not simply the latest.
+            if (self.unique_cubes and self.kind(d['label']) == 'cube' and d.get('hits') and it.get('hits')
+                    and not placed and not it.get('placed') and d['zone'] and it.get('zone')
+                    and d['zone'] != it['zone']):
+                if d['hits'] * d['conf'] < it['hits'] * it['conf']:
+                    return i
             if d['x'] is not None:
                 jumped = (self.unique_cubes and self.kind(d['label']) == 'cube' and it['x'] is not None
                           and math.hypot(d['x'] - it['x'], d['y'] - it['y']) >= self.merge_dist['cube'])
@@ -140,6 +150,8 @@ class WorldState:
                     # 2026-12-04: averaging put the grasp 5 cm off)
                     it['x'], it['y'], it['z'] = d['x'], d['y'], d['z']
                     if jumped:
+                        if d.get('hits'):
+                            it['hits'], it['conf'] = int(d['hits']), d['conf']
                         it['placed'] = False
                         it.pop('in_hole', None)
                         w = 0.0

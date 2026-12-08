@@ -289,3 +289,16 @@ def test_desk_front_edge_from_depth():
         assert x is None and 'border' in note, (x, note)
     finally:
         si.Manipulation._depth = orig
+
+
+def test_cube_seen_in_two_zones_keeps_the_better_supported_one():
+    from demo_mission.world_model_node import WorldState
+    wm = WorldState()
+    real = {'label': 'cube_green', 'zone': 'zone_2', 'x': 1.81, 'y': 1.38, 'z': 0.18, 'conf': 0.9, 'source': 'yolo', 'hits': 20}
+    fake = {'label': 'cube_green', 'zone': 'zone_3', 'x': 0.14, 'y': -1.28, 'z': 0.18, 'conf': 0.55, 'source': 'yolo', 'hits': 4}
+    i = wm.merge(real)
+    assert wm.merge(fake) == i and wm.items[i]['zone'] == 'zone_2' and abs(wm.items[i]['x'] - 1.81) < 1e-6
+    wm2 = WorldState()                       # other order: the real one seen last wins too
+    j = wm2.merge(fake)
+    wm2.merge(real)
+    assert wm2.items[j]['zone'] == 'zone_2' and abs(wm2.items[j]['x'] - 1.81) < 1e-6

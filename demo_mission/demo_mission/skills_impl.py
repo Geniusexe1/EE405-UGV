@@ -1111,7 +1111,8 @@ class Manipulation:
             # so the world model takes it even for a cube we placed (a hand-moved cube kept its old tower z)
             out.append({'label': f'cube_{c["color"]}', 'zone': zone, 'x': round(float(pm[0]), 4),
                         'y': round(float(pm[1]), 4), 'z': round(float(pm[2]), 4),
-                        'conf': round(float(c['conf']), 3), 'source': 'yolo', 'level_checked': True})
+                        'conf': round(float(c['conf']), 3), 'source': 'yolo', 'level_checked': True,
+                        'hits': int(c['n'])})
         self._publish(out)
         self.last_scan[zone] = out
         ok_home, m_home = self.arm_default()
