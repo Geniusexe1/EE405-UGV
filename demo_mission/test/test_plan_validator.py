@@ -238,3 +238,12 @@ def test_wrong_stack_order_retried():
     ok, out = Planner([b], max_retries=2, log=lambda s: None).plan('stack blue on red', WORLD_JSON, 'zone_3')
     assert ok and out['attempts'] == 2
     assert 'Wrong stack' in b.seen[1][-1]['content']
+
+
+def test_pick_covered_cube_needs_unstack_first():
+    stack = [('goto', 'zone_2'), ('pick', 'blue'), ('goto', 'zone_1'), ('place_on', 'cube_red')]
+    bad = P(*stack, ('pick', 'red'), ('goto', 'zone_3'), ('place_on', 'zone_3'), ('done', ''))
+    assert 'blue cube is stacked on the red cube' in validate_plan(bad, WORLD, 'zone_3')
+    good = P(*stack, ('pick', 'blue'), ('place_on', 'zone_1'), ('pick', 'red'), ('goto', 'zone_3'),
+             ('place_on', 'zone_3'), ('done', ''))
+    assert validate_plan(good, WORLD, 'zone_3') is None

@@ -133,6 +133,9 @@ class SkillServer(Node):
         # AMCL can be a few cm off and the lidar is blind < 7.5 cm in front: the coarse dock stops
         # this far short of the AMCL target and the scan-matched fine dock does the rest.
         self.coarse_standoff = p('coarse_standoff', 0.04).value
+        # fine dock failed (scan no longer matches the reference, e.g. desk/box moved): finish the
+        # AMCL dock to this far short of the zone pose and carry on (skills measure relative to the robot)
+        self.fallback_standoff = p('fallback_standoff', 0.02).value
         self.fine_speed = p('fine_speed', 0.04).value          # m/s per pulse (raised if it stalls)
         self.fine_max_step = p('fine_max_step', 0.02).value    # m, never command more per pulse
 
@@ -599,6 +602,24 @@ class SkillServer(Node):
             self.skill_abort.wait(left)   # returns early on /skill/stop (the servos still finish)
         return max(0.0, left)
 
+    @staticmethod
+    def _match_failed(msg):
+        return 'poor scan match' in msg or 'scan match says' in msg
+
+    def fallback_dock(self, zone, z):
+        """Scan match failed: creep the rest of the way to fallback_standoff short of the AMCL zone pose
+        (the coarse dock stopped coarse_standoff short). The lidar passes under the desk, so this trusts
+        AMCL; skills only need the robot roughly in front of the desk."""
+        x, y, _ = self.robot_pose()
+        zx, zy, zyaw = float(z['x']), float(z['y']), float(z['yaw'])
+        ax, ay = zx - x, zy - y
+        al = math.hypot(ax, ay)
+        if al <= self.fallback_standoff + 0.005:
+            return True, f'approx. dock (AMCL), {al * 100:.1f} cm from zone pose'
+        k = (al - self.fallback_standoff) / al
+        ok, msg = self.creep_to(x + ax * k, y + ay * k, zyaw)
+        return ok, f'approx. dock (AMCL, {self.fallback_standoff * 100:.0f} cm short): {msg}'
+
     def goto(self, zone):
         self.manip.clear_anchor()   # leaving the desk: the frozen map <- odom no longer applies
         zones = self.load_zones()  # re-read each call so re-recorded zones apply immediately
@@ -626,6 +647,9 @@ class SkillServer(Node):
             if ok:
                 self.at_zone = zone
                 return True, f'already at {zone} ({msg})'
+            if self._match_failed(msg):   # re-docking would just fail the same way
+                self.at_zone = zone
+                return True, f'already at {zone} (approx.: {msg})'
             steps.append(f're-check failed: {msg}; re-docking')
         self.at_zone = None
 
@@ -690,6 +714,11 @@ class SkillServer(Node):
             steps.append(f'waited {waited:.1f}s for arm')
         ok, msg = self.fine_dock(zone)
         steps.append(msg)
+        if not ok and self._match_failed(msg):
+            self.get_logger().warn(f'[goto] {zone}: {msg} -> approximate dock on AMCL '
+                                   f'(re-record the zone if this desk layout is final)')
+            ok, msg = self.fallback_dock(zone, z)
+            steps.append(msg)
         if not ok:
             return False, f'{zone}: ' + '; '.join(steps)
         self.at_zone = zone
