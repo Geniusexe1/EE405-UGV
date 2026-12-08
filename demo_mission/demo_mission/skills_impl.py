@@ -339,6 +339,41 @@ class Manipulation:
         p = np.array([(u - K[0, 2]) / K[0, 0] * z, (v - K[1, 2]) / K[1, 1] * z, z])
         return float(self._apply(C, p)[2])
 
+    def desk_front_edge(self, half_width=0.10, max_age=1.0):
+        """(x, note): base-frame x of the desk top's FRONT EDGE in the current depth image (arm in the zone
+        'wide' pose), or (None, why). Desk top = depth points at the table height; the edge only counts when
+        the image shows what is in front of it (not cut off by the image border / the depth minimum range).
+        Used by goto to stop a fixed gap before the desk whatever its layout (lidar passes under desks)."""
+        if self.table_height <= 0.02:
+            return None, 'no table (items on the floor)'
+        dp, K, q = self._depth, self._depth_K, self.io.joints()
+        if dp is None or K is None or q is None:
+            return None, 'no depth image / camera info / joint state'
+        img, t = dp
+        if _now() - t > max_age:
+            return None, 'no fresh depth image'
+        C = arm.fk(q, 'cam')
+        h, w = img.shape
+        vv, uu = np.mgrid[0:h:2, 0:w:2]
+        z = img[0:h:2, 0:w:2].astype(float) * 1e-3
+        ok = (z >= self.p['depth_min_range']) & (z < 1.2)
+        if ok.sum() < 500:
+            return None, 'depth image nearly empty'
+        z, uu, vv = z[ok], uu[ok], vv[ok]
+        pc = np.stack([(uu - K[0, 2]) / K[0, 0] * z, (vv - K[1, 2]) / K[1, 1] * z, z, np.ones_like(z)])
+        P = C @ pc
+        top = self.p['floor_z'] - 0.007      # desk top (floor_z = where the fingertips touch, 7 mm above)
+        desk = (np.abs(P[2] - top) < 0.015) & (np.abs(P[1]) < half_width) & (P[0] > 0.15) & (P[0] < 0.75)
+        if desk.sum() < 150:
+            return None, f'desk top not in view ({int(desk.sum())} points at table height)'
+        x_edge = float(np.percentile(P[0][desk], 3))
+        near = desk & (P[0] < x_edge + 0.015)
+        # is the area just before the edge imaged at all? (rows below the edge pixels must exist and the
+        # edge must not sit at the depth camera's minimum range)
+        if vv[near].max() > h - 14 or z[near].min() < self.p['depth_min_range'] + 0.01:
+            return None, f'desk reaches the image border (edge nearer than {x_edge * 100:.0f} cm)'
+        return x_edge, f'desk edge {x_edge * 100:.1f} cm from robot centre ({int(desk.sum())} pts)'
+
     def _depth_box_top(self, det):
         """Top height (base frame) of the object in a VLM box_2d (0-1000, [ymin,xmin,ymax,xmax]) from the
         registered depth image: 97th percentile of point heights in the central 60 % of the box."""

@@ -141,7 +141,11 @@ class SkillServer(Node):
         self.coarse_standoff = p('coarse_standoff', 0.04).value
         # fine dock failed (no recorded layout matches; record both: zone_recorder 1/2/3 and 1r/2r/3r)
         # then: something straight ahead nearer than desk_split = a desk it can't see under -> dock_gap from it
-        self.dock_gap = p('dock_gap', 0.02).value            # wanted robot front -> desk front
+        self.dock_gap = p('dock_gap', 0.025).value           # wanted robot front -> desk front edge
+        # camera dock: at the staging pose the depth camera measures the desk's front edge; the robot then
+        # stops dock_gap before it, whatever the desk layout, and the scan match only fixes sideways + yaw
+        self.camera_dock = p('camera_dock', True).value
+        self.cam_docked = None     # zone whose forward position came from the camera
         self.desk_split = p('desk_split', 0.25).value
         self.desk_probe_hw = p('desk_probe_half_width', 0.08).value
         self.fine_speed = p('fine_speed', 0.04).value          # m/s per pulse (raised if it stalls)
@@ -487,7 +491,8 @@ class SkillServer(Node):
                 out.append((layout, np.load(path).astype(float), pose))
         return out
 
-    def fine_dock(self, zone):
+    def fine_dock(self, zone, lock_x=False):
+        """lock_x: only sideways + yaw from the scan match (forward was set by the camera)."""
         refs = self.zone_refs(zone)
         if not refs:
             return True, 'no reference scan (re-record zone for mm docking)'
@@ -517,14 +522,18 @@ class SkillServer(Node):
             # robot is at (x, y, th) in the zone frame; target is the zone origin
             c, s = math.cos(th), math.sin(th)
             ex, ey = c * -x + s * -y, -s * -x + c * -y
+            if lock_x:
+                ex = 0.0
             d, eyaw = math.hypot(ex, ey), -th
             self.get_logger().info(f'[fine] it {it}: {d * 1000:.1f} mm, {math.degrees(eyaw):.2f} deg '
                                    f'(rmse {rmse * 1000:.1f} mm, {frac:.0%})')
             if d > self.fine_max_offset:
                 return False, f'fine dock: scan match says {d * 100:.0f} cm away (wrong spot?)'
             if d < self.fine_tol and abs(eyaw) < self.fine_yaw_tol:
-                return True, (f'fine {d * 1000:.0f} mm, {math.degrees(eyaw):.1f} deg in {it} steps'
-                              + (f' ({layout} layout)' if len(refs) > 1 else '') + self.reanchor(zone, pose))
+                # camera dock: the robot is NOT at the recorded spot along x, so AMCL is not re-anchored
+                return True, (f'fine {d * 1000:.0f} mm{" sideways" if lock_x else ""}, {math.degrees(eyaw):.1f} deg in {it} steps'
+                              + (f' ({layout} layout)' if len(refs) > 1 else '')
+                              + ('' if lock_x else self.reanchor(zone, pose)))
             # stall handling: if the last pulse barely moved us, go faster (same distance, shorter time)
             if last_d is not None and d > 0.9 * last_d:
                 gain = min(2.0, gain * 1.4)
@@ -703,7 +712,7 @@ class SkillServer(Node):
                     return False, f'arm not in a known pose and {msg}'
                 self.arm_state = 'default'
             self.arm_to(self.zone_pose, wait=True)
-            ok, msg = self.fine_dock(zone)
+            ok, msg = self.fine_dock(zone, lock_x=self.cam_docked == zone)
             if ok:
                 self.at_zone = zone
                 return True, f'already at {zone} ({msg})'
@@ -754,8 +763,25 @@ class SkillServer(Node):
         steps.append(f'nav {time.time() - t0:.1f}s')
         self.arm_to(self.zone_pose, wait=False)   # no-op if already triggered (short trips)
 
+        # 2a. camera dock: measure the desk's front edge from the staging pose and stop dock_gap before it
+        self.cam_docked = None
+        if staged and self.camera_dock and not self.dry_run:
+            self.arm_wait()
+            time.sleep(0.4)                       # arm settled, then a depth frame taken after that
+            edge, note = self.manip.desk_front_edge(max_age=0.35)
+            if edge is None:
+                steps.append(f'camera dock off ({note})')
+            else:
+                move = float(np.clip(edge - self.hl - self.dock_gap, 0.0, 0.40))
+                x, y, yaw = self.robot_pose()
+                zyaw = float(z['yaw'])
+                ok, msg = self.creep_to(x + move * math.cos(yaw), y + move * math.sin(yaw), zyaw)
+                steps.append(f'camera dock: {note}, forward {move * 100:.0f} cm: {msg}')
+                if not ok:
+                    return False, f'{zone}: ' + '; '.join(steps)
+                self.docked_at = self.cam_docked = zone
         # 2. dock: final straight approach with a 1 cm lidar buffer
-        if staged:
+        if staged and self.cam_docked != zone:
             # stop coarse_standoff short of the AMCL target along the approach line
             zx, zy = float(z['x']), float(z['y'])
             ax, ay = zx - sx, zy - sy
@@ -772,9 +798,11 @@ class SkillServer(Node):
         waited = self.arm_wait()
         if waited > 0.05:
             steps.append(f'waited {waited:.1f}s for arm')
-        ok, msg = self.fine_dock(zone)
+        ok, msg = self.fine_dock(zone, lock_x=self.cam_docked == zone)
         steps.append(msg)
-        if not ok and self._match_failed(msg):
+        if not ok and self.cam_docked == zone and self._match_failed(msg):
+            ok = True                    # forward is right (camera); only sideways/yaw stay at AMCL accuracy
+        elif not ok and self._match_failed(msg):
             self.get_logger().warn(f'[goto] {zone}: {msg} -> lidar dock to the desk '
                                    f'(re-record the zone if this desk layout is final)')
             ok, msg = self.fallback_dock(zone, z)

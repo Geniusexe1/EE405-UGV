@@ -245,3 +245,47 @@ def test_red_detection_inside_button_box_is_the_button():
     hits = Manipulation._button_hits(cubes, [{'label': 'button', 'box_2d': box}, {'label': 'pic_horse'}], q)
     assert len(hits) == 1 and abs(hits[0][1] - 0.02) < 1e-6
     assert Manipulation._button_hits(cubes, None, q) == []
+
+
+def _desk_depth(q, x_front, table=0.165, K=None):
+    """Synthetic 640x360 depth image (mm): desk top at z = table for x >= x_front (|y| < 0.155), floor elsewhere."""
+    import numpy as np
+    from demo_mission import arm
+    C = arm.fk(q, 'cam')
+    Kinv = np.linalg.inv(K)
+    vv, uu = np.mgrid[0:360, 0:640]
+    rays = (C[:3, :3] @ (Kinv @ np.stack([uu.ravel(), vv.ravel(), np.ones(uu.size)]))).T
+    o = C[:3, 3]
+    out = np.zeros(uu.size)
+    for plane, on in ((table, True), (0.0, False)):
+        t = (plane - o[2]) / np.where(rays[:, 2] < -1e-6, rays[:, 2], np.nan)
+        hit = o + rays * t[:, None]
+        m = np.isfinite(t) & (out == 0)
+        if on:
+            m &= (hit[:, 0] >= x_front) & (np.abs(hit[:, 1]) < 0.155) & (hit[:, 0] < x_front + 0.20)
+        out[m] = t[m]            # ray length == camera depth only on the axis: use z in the camera frame
+        out[m] = (np.linalg.inv(C)[:3, :3] @ (hit[m] - o).T)[2]
+    return (out.reshape(360, 640) * 1000).astype(np.uint16)
+
+
+def test_desk_front_edge_from_depth():
+    import numpy as np
+    from types import SimpleNamespace
+    from demo_mission import arm
+    from demo_mission import skills_impl as si
+    q = arm.pulses_to_q([500, 765, 15, 220, 500])
+    m = object.__new__(si.Manipulation)
+    m.table_height, m.p = 0.165, {'depth_min_range': 0.25, 'floor_z': 0.172}
+    m._depth_K, m.io = arm.CAM_K, SimpleNamespace(joints=lambda: q)
+    orig = si.Manipulation._depth
+    try:
+        for x_front in (0.32, 0.38, 0.45):
+            si.Manipulation._depth = property(lambda self, img=_desk_depth(q, x_front, K=arm.CAM_K): (img, si._now()))
+            x, note = m.desk_front_edge()
+            assert x is not None and abs(x - x_front) < 0.012, (x_front, x, note)
+        # desk already under the camera's lower image border: no edge, no forward move
+        si.Manipulation._depth = property(lambda self, img=_desk_depth(q, 0.20, K=arm.CAM_K): (img, si._now()))
+        x, note = m.desk_front_edge()
+        assert x is None and 'border' in note, (x, note)
+    finally:
+        si.Manipulation._depth = orig
