@@ -90,10 +90,14 @@ and used at once (replaces `reach_dr`). Commit the yaml.
 Setup: desk rotated, box (30 x 20 x 8 cm) flat on it, front face flush with the desk front, opening up.
 Start navigation, YOLO (`ros2 launch yolo_detector pose_estimation.launch.py`) and `mission.launch.py`.
 
+0. RE-RECORD the box zone with the box in place (`zone_recorder`, key 1/2/3, NOT the r key): robot square to the
+   desk, body front about 2 cm from the desk front, centred on the opening. Reason (arm model, 2026-12-10): at box-top
+   height the arm reaches the opening only when it is <= 0.32 m from the robot centre (docked like this: 0.28 m,
+   tool tilted 30 deg; 4 cm further back: 40 deg and the lift above the box is out of reach).
 1. `ros2 service call /skill/goto interfaces/srv/SetString "{data: zone_N}"` at the box zone.
-   The goto answer must say `back wall not visible, hole box seen by the depth camera`.
+   The answer should report a scan match (mm docking), not "back wall not visible".
 2. `ros2 service call /skill/scan_zone interfaces/srv/SetString "{data: ''}"`.
-   The answer must contain `hole box on this desk (...)` and `hole marked from the box geometry`.
+   The box is believed ONLY when Gemini reports a `hole` in this scan: the answer must list a `hole`.
 3. Put a cube on the normal part of a desk the robot can reach (or hand it one: `pick` needs to see it), then
    `ros2 service call /skill/pick interfaces/srv/SetString "{data: red}"` and
    `ros2 service call /skill/place_on interfaces/srv/SetString "{data: hole}"`.
