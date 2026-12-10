@@ -7,7 +7,7 @@
 #   stop:   sudo systemctl stop ollama   or   kill <PID printed below>
 set -u
 HOST=127.0.0.1:11434
-MODEL=${OLLAMA_PLANNER_MODEL:-qwen2.5:3b}
+MODEL=${OLLAMA_PLANNER_MODEL:-team5-planner}
 
 if curl -fs "http://$HOST/api/version" >/dev/null; then
   echo "ollama already running on $HOST"

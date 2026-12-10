@@ -39,8 +39,8 @@ def generate_launch_description():
         DeclareLaunchArgument('local_mic', default_value='false'),
         DeclareLaunchArgument('skill_server', default_value='true'),
         DeclareLaunchArgument('backends', default_value='[ollama,gemini]'),
-        DeclareLaunchArgument('ollama_model', default_value='qwen2.5:3b'),     # or qwen3:4b-instruct / team5-planner
-        DeclareLaunchArgument('ollama_prompt_style', default_value='full'),    # compact for the fine-tuned team5-planner
+        DeclareLaunchArgument('ollama_model', default_value='team5-planner'),  # fine-tuned (default since 2026-12-11); old: qwen2.5:3b with ollama_prompt_style:=full
+        DeclareLaunchArgument('ollama_prompt_style', default_value='compact'),  # compact = for the fine-tuned model; full = stock models
         DeclareLaunchArgument('dry_run', default_value='false'),
         DeclareLaunchArgument('skip_explore', default_value='false'),
         DeclareLaunchArgument('return_home', default_value='true'),
