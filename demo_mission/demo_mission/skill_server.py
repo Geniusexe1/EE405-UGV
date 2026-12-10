@@ -193,7 +193,7 @@ class SkillServer(Node):
                                           'press_depth': p('press_depth', 0.022).value})
         self.manip.p['hole_precise'] = bool(p('hole_precise', True).value)   # camera-relative hole insertion
         # grab point tuning without editing code: metres forward (+ = away from the robot) and down
-        gf, gd = float(p('grasp_fwd', 0.0).value), float(p('grasp_down', 0.015).value)
+        gf, gd = float(p('grasp_fwd', -0.009).value), float(p('grasp_down', 0.015).value)
         for lv in (1, 2, 3):
             self.manip.p[f'grasp_offset_l{lv}'] = [gf, 0.0, -gd]
         self.get_logger().info(f'grab offset: {gf * 1000:+.0f} mm forward, {gd * 1000:.0f} mm down (all levels)')

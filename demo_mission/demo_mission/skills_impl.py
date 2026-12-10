@@ -122,7 +122,7 @@ PARAMS = {
     'sure_hits': 10,           # this many detections make a cube real even at low confidence ...
     'min_cube_conf_many': 0.3, # ... down to this confidence
     'verify_stack': True,      # after place_on cube_<c>: close-up look, the cube must sit on the target
-    'verify_xy': 0.022,        # m: placed cube centre this close to the target's axis = stacked
+    'verify_xy': 0.029,        # m: placed cube measured this close to the target's axis = stacked (measure is ~2.5 cm rough)
     'pick_attempts': 2,        # grasp tries inside one pick: a miss -> look again, aim at the image position
     'require_closeup': True,   # pick/stack fail if the close-up look does not see the cube (hardware: a blind
                                # grab at a stale position missed; failing lets the mission re-scan instead)
@@ -149,9 +149,9 @@ PARAMS = {
     # 2026-12-10: forward part removed (+1 cm -> 0). It compensated the back-corner grabs caused by the
     # wrist-roll bug; with the wrist fixed the user reports grabs "too forward". Tune from the launch line:
     # grasp_fwd:=<m> grasp_down:=<m> (skill_server params, applied to all three levels).
-    'grasp_offset_l1': [0.0, 0.0, -0.015],
-    'grasp_offset_l2': [0.0, 0.0, -0.015],
-    'grasp_offset_l3': [0.0, 0.0, -0.015],
+    'grasp_offset_l1': [-0.009, 0.0, -0.015],   # user 2026-12-10 (full mission): grabs and stacks 8-10 mm too far forward
+    'grasp_offset_l2': [-0.009, 0.0, -0.015],
+    'grasp_offset_l3': [-0.009, 0.0, -0.015],
     'calib_grip_pulse': 430,   # arm_calib: gripper open just wider than a cube (held cube reads ~510)
     # arm sags when stretched: fingertips end lower the further out (real robot 2026-12-05, 16.5 cm desk:
     # 0 mm at 0.20 m, ~5 mm at 0.27 m, ~10 mm at 0.34 m) -> command this much higher per m beyond r0
@@ -368,7 +368,7 @@ class Manipulation:
         yaw = (yaw + math.pi / 4) % (math.pi / 2) - math.pi / 4
         return yaw, f'{l1 * 1000:.0f}x{l2 * 1000:.0f} mm'
 
-    def _top_colours(self, xy, top_z, yaw=0.0, frame=None, q=None, shrink=0.6):
+    def _top_colours(self, xy, top_z, yaw=0.0, frame=None, q=None, shrink=0.85):
         """What colour is where a cube's TOP FACE should be? Share of red / green / blue among the pixels of
         the (shrunk) top-face square at base xy, height top_z, or None if it is not in the image.
         Stack check: the placed colour there = it is on top; the colour of the cube below there = nothing on it."""
@@ -913,9 +913,44 @@ class Manipulation:
                 xb = C[:3, :3] @ Rm[:, 0]
                 if abs(xb[2]) < 0.5:
                     yaw = math.atan2(xb[1], xb[0])
+            alt = {}
+            for lv in (1, 2, 3):                 # the same ray on each level's top plane (see _scan_zone)
+                h_ = arm.ray_floor_hit(C, v, fz + lv * cs)
+                if h_ is not None:
+                    alt[lv] = np.array([h_[0], h_[1]])
             out.append({'color': col, 'p': centre, 'conf': float(d.get('conf', 0.5) or 0.5),
-                        'yaw': yaw, 'level': level})
+                        'yaw': yaw, 'level': level, 'alt': alt, 'hinted': best is not None})
         return out
+
+    def _infer_levels(self, dets, notes):
+        """STACK LEVEL FROM THE VIEWS THEMSELVES. A cube's position = its ray cut with the plane of its level. With
+        the wrong level the hit point slides along the ray, differently from every look pose: the detections
+        scatter. At the right level they agree. (2026-12-10: green stood ON red after a re-stack, was read at
+        desk level 10 cm away, and the "re-pick" toppled the stack.) A higher level is accepted only if the
+        detections agree clearly better there AND another cube lies under that spot."""
+        fz_, cs_ = self.p['floor_z'], self.p['cube_size']
+        for col in COLORS:
+            grp = [d for d in dets if d['color'] == col and not d.get('hinted') and d.get('level') == 1
+                   and all(k in d.get('alt', {}) for k in (1, 2, 3))]
+            if len(grp) < 6:
+                continue
+            spread, centre_ = {}, {}
+            for lv in (1, 2, 3):
+                P = np.array([d['alt'][lv] for d in grp])
+                centre_[lv] = np.median(P, axis=0)
+                spread[lv] = float(np.median(np.linalg.norm(P - centre_[lv], axis=1)))
+            best_lv = min((2, 3), key=lambda lv: spread[lv])
+            if not (spread[1] > 0.012 and spread[best_lv] < 0.55 * spread[1]):
+                continue
+            under = [o for o in dets if o['color'] in COLORS and o['color'] != col
+                     and np.linalg.norm(np.asarray(o['p'][:2]) - centre_[best_lv]) < 0.03]
+            if len(under) < 3:
+                continue
+            for d in grp:
+                d['p'] = np.array([d['alt'][best_lv][0], d['alt'][best_lv][1], fz_ + (best_lv - 0.5) * cs_])
+                d['level'] = best_lv
+            notes.append(f'{col} is on top of another cube (level {best_lv}): its detections agree to '
+                         f'{spread[best_lv] * 1000:.0f} mm there, {spread[1] * 1000:.0f} mm at desk level')
 
     def _conf_ok(self, c):
         """A cube cluster counts if YOLO is confident, or it was seen many times with modest confidence
@@ -1472,6 +1507,7 @@ class Manipulation:
             self._set_support(zone)
             if hole_seen:
                 notes.append('Gemini sees a hole: this desk carries the hole box, cubes here stand on the box top')
+        self._infer_levels(dets, notes)
         cubes = self._cluster([d for d in dets if d['color'] in COLORS], self.p['min_hits'])
         # the SAME cube under two colour labels (hardware 12-08: the red cube read half 'red', half
         # 'green', each with low confidence, and the scan ended with no cube at all): clusters of different
@@ -1825,6 +1861,12 @@ class Manipulation:
             self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
             if tc is not None:
                 vm += f'; colour at the top: ' + ', '.join(f'{k} {v:.0%}' for k, v in tc.items() if v > 0.05)
+            # 2026-12-10: a GOOD stack measured 2.4 cm off (limit 2.2) and was re-done, toppling it; the same run's
+            # real miss measured 3.6 cm. Positions of a level-2 cube are only good to ~2.5 cm, so the colour at the
+            # top decides first: the placed colour where its top face should be = it is on top.
+            if tc is not None and tc.get(placed, 0.0) >= 0.3 and tc.get(placed, 0.0) > tc.get(below, 0.0):
+                off = min(off, self.p['verify_xy']) if off is not None else 0.0
+                vm += ' -> on top by colour'
             # FAIL only on positive evidence that the cube is somewhere else. "Saw nothing" is not evidence.
             if off is not None and off > self.p['verify_xy'] and (blob is None or blob > self.p['verify_xy']):
                 return False, (f'stack NOT verified: {placed} is not on {target} '

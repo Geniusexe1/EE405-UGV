@@ -507,3 +507,43 @@ def test_lidar_housing_is_kept_off_the_desk_edge():
     st.x, st.edge = 0.0, 9.0
     n.scan_time = time.monotonic()
     assert math.isinf(n.lidar_gap())                           # nothing at lidar height ahead (lidar passes under the desk)
+
+
+def test_stack_level_is_inferred_from_several_views():
+    """2026-12-10: green stood ON red after a re-stack; the rescan read it at desk level, 10 cm from red, and the
+    next pick toppled the stack. The right level is the one where the detections from all look poses agree."""
+    import numpy as np
+    from demo_mission import arm
+    from demo_mission import skills_impl as si
+    m = object.__new__(si.Manipulation)
+    m.p = dict(si.PARAMS)
+    fz, cs = 0.172, 0.03
+    m.p['floor_z'] = fz
+    rng = np.random.default_rng(0)
+
+    def dets_of(color, xy, level):
+        out = []
+        top = np.array([xy[0], xy[1], fz + level * cs])
+        for name in ('far', 'near', 'near_left', 'near_right'):
+            C = arm.fk(arm.pulses_to_q(si.LOOK_POSES[name]), 'cam')
+            for _ in range(5):
+                ray = np.linalg.inv(C)[:3, :3] @ (top + rng.normal(0, 0.0015, 3) - C[:3, 3])
+                alt = {}
+                for lv in (1, 2, 3):
+                    h = arm.ray_floor_hit(C, ray, fz + lv * cs)
+                    alt[lv] = np.array(h[:2])
+                out.append({'color': color, 'p': np.array([alt[1][0], alt[1][1], fz + cs / 2]), 'conf': 0.9,
+                            'yaw': None, 'level': 1, 'alt': alt, 'hinted': False})
+        return out
+
+    dets = dets_of('red', (0.29, 0.03), 1) + dets_of('green', (0.29, 0.03), 2) + dets_of('blue', (0.24, -0.10), 1)
+    notes = []
+    m._infer_levels(dets, notes)
+    g = np.array([d['p'] for d in dets if d['color'] == 'green'])
+    assert all(d['level'] == 2 for d in dets if d['color'] == 'green'), notes
+    assert np.abs(np.median(g, axis=0) - [0.29, 0.03, fz + 1.5 * cs]).max() < 0.004
+    assert all(d['level'] == 1 for d in dets if d['color'] in ('red', 'blue'))      # cubes on the desk stay there
+    # two cubes side by side on the desk are NOT read as a stack
+    dets = dets_of('red', (0.29, 0.03), 1) + dets_of('green', (0.29, 0.075), 1)
+    m._infer_levels(dets, [])
+    assert all(d['level'] == 1 for d in dets)
