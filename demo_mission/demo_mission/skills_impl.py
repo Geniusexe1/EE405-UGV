@@ -102,8 +102,10 @@ PARAMS = {
     'hole_from_front': 0.10,   # m, hole centre behind the desk's front edge (box 20 cm deep, hole in the middle)
     'hole_desk_front_x': 0.185,  # m, desk front edge from the robot centre when docked (body front 0.16 + gap)
     'hole_size': [0.0335, 0.0345],  # m, opening along x (toward the robot) and y
-    'hole_stage_offset': 0.045,  # m, the cube is first put down this far beside the hole (short move = small error)
-    'hole_insert_depth': 0.014,  # m, cube bottom this far below the box top when released
+    'hole_stage_offset': 0.045,  # m, the cube is first put down this far beside the hole
+    'hole_side_tol': 0.0015,     # m, forward error cube vs opening that is corrected before the sideways move
+    'hole_insert_depth': 0.005,  # m, cube bottom this far below the box top when released (was 14 mm: a cube
+                                 # caught on the rim was pushed down, rolled and wedged; released high it drops in)
     'hole_max_shift': 0.09,    # m, refuse a relative move longer than this (something was measured wrong)
     'release_pulse': 330,      # gripper pulse to release (not fully open: don't knock neighbours)
     'press_depth': 0.022,      # m, tcp target below the button's top (real button is stiff, ~1 mm travel: the servos push
@@ -583,14 +585,21 @@ class Manipulation:
             return False, f'hole not found on the box top ({hmsg}; looked near ({prior[0]:.2f}, {prior[1]:.2f}) from {src})'
         hc, hyaw, hsize = hole
         log.info(f'[hole] {hmsg}; centre ({hc[0]:.3f}, {hc[1]:.3f}), turned {math.degrees(hyaw):.0f} deg')
-        # 2. staging spot beside the opening (sideways: same reach -> same arm tilt and sag as at the hole)
+        # 2. staging spot BESIDE the opening (same distance from the robot). Hardware 2026-12-11: one 56 mm
+        # diagonal move from there put green in, but red caught the rim, rolled 45 deg and wedged. Now (user's
+        # idea): line up ONE axis first, the forward one, where cube and opening lie side by side in the image and
+        # the error can be measured and corrected in small steps; only then make the one straight sideways move
+        # (mostly the base joint turning). In front of the opening the cube would hide it from the camera.
         side = -1.0 if hc[1] > 0 else 1.0
         st = np.array([hc[0], hc[1] + side * self.p['hole_stage_offset']])
         z_rel = base_z + self.p['place_clearance'] + gh + off[2]
         z_grasp = base_z + gh + off[2]
         q_rel, tilt = ik(st, z_rel, hyaw)
-        q_gr, _ = ik(st, z_grasp, hyaw, tilt)
-        q_up, _ = ik(st, z_rel + 0.05, hyaw, tilt)
+
+        def poses(p_xy):
+            return ik(p_xy, z_rel, hyaw, tilt)[0], ik(p_xy, z_grasp, hyaw, tilt)[0], ik(p_xy, z_rel + 0.05, hyaw, tilt)[0]
+
+        q_rel, q_gr, q_up = poses(st)
         if q_rel is None or q_gr is None or q_up is None:
             self.arm_default()
             return False, f'hole: staging spot ({st[0]:.2f}, {st[1]:.2f}) on the box top is out of reach ({tilt})'
@@ -598,41 +607,65 @@ class Manipulation:
         self._move(q_rel, 1.2, check_path=False)
         self._gripper(self.p['release_pulse'], 0.8)
         self._sleep(0.3)
-        # 3. centring grasp (jaws square and centre the cube), release, look
-        self._move(q_gr, 0.6, check_path=False)
-        self._gripper(arm.GRIPPER_CLOSE, 0.9)
-        self._sleep(0.2)
-        self._gripper(self.p['release_pulse'], 0.8)
-        self._sleep(0.3)
-        self._move(q_up, 1.0, check_path=False)
-        self.holding = None
-        if not look(hc):
-            self.arm_default()
-            return False, 'hole: no camera pose for the second look (cube left on the box top)'
-        hole2, h2msg = self._find_hole(hc, top)
-        cc, cmsg = self._cv_top_center(np.array([st[0], st[1], top + cs / 2]), color, 1, yaw=hyaw, top_z=top + cs)
-        if hole2 is None or cc is None:
-            self.arm_default()
-            return False, (f'hole: second look failed (opening: {h2msg}; cube: {cmsg}); the {color} cube is on the box '
-                           f'top beside the hole')
-        h2c, h2yaw, _ = hole2
-        # the jaws squared the cube to the gripper's REAL angle; if the image says that differs clearly from the
-        # opening's angle, turn by the difference (small differences are below what the image can tell)
-        yaw_cmd = hyaw
-        cyaw, _ = self._cv_yaw(np.array([cc[0], cc[1], top + cs / 2]), color, 1, top_z=top + cs)
-        if cyaw is not None:
-            dyaw = (h2yaw - cyaw + math.pi / 4) % (math.pi / 2) - math.pi / 4
-            log.info(f'[hole] cube is turned {math.degrees(dyaw):+.1f} deg against the opening')
-            if math.radians(4.0) < abs(dyaw) < math.radians(25.0):
-                yaw_cmd = hyaw + dyaw
-        shift = h2c - cc
-        dist = float(np.linalg.norm(shift))
-        log.info(f'[hole] cube at ({cc[0]:.3f}, {cc[1]:.3f}), opening at ({h2c[0]:.3f}, {h2c[1]:.3f}): '
-                 f'move ({shift[0] * 1000:+.0f}, {shift[1] * 1000:+.0f}) mm')
-        if not (0.02 < dist < self.p['hole_max_shift']):
-            self.arm_default()
-            return False, f'hole: measured shift {dist * 100:.1f} cm makes no sense; cube left on the box top'
-        # 4. same grasp again, lift, move by exactly the measured shift, lower into the opening
+        yaw_cmd, shift, h2c, h2yaw = hyaw, None, hc, hyaw
+        for step in range(3):
+            # 3. centring grasp (jaws square and centre the cube), release, look
+            self._move(q_gr, 0.6, check_path=False)
+            self._gripper(arm.GRIPPER_CLOSE, 0.9)
+            self._sleep(0.2)
+            self._gripper(self.p['release_pulse'], 0.8)
+            self._sleep(0.3)
+            self._move(q_up, 1.0, check_path=False)
+            self.holding = None
+            if not look(hc):
+                self.arm_default()
+                return False, 'hole: no camera pose for the second look (cube left on the box top)'
+            hole2, h2msg = self._find_hole(hc, top)
+            cc, cmsg = self._cv_top_center(np.array([st[0], st[1], top + cs / 2]), color, 1, yaw=hyaw, top_z=top + cs)
+            if hole2 is None or cc is None:
+                self.arm_default()
+                return False, (f'hole: look {step + 1} failed (opening: {h2msg}; cube: {cmsg}); the {color} cube is on '
+                               f'the box top beside the hole')
+            h2c, h2yaw, _ = hole2
+            # the jaws squared the cube to the gripper's REAL angle; if the image says that differs clearly from the
+            # opening's angle, turn by the difference (small differences are below what the image can tell)
+            yaw_cmd = hyaw
+            cyaw, _ = self._cv_yaw(np.array([cc[0], cc[1], top + cs / 2]), color, 1, top_z=top + cs)
+            if cyaw is not None:
+                dyaw = (h2yaw - cyaw + math.pi / 4) % (math.pi / 2) - math.pi / 4
+                log.info(f'[hole] cube is turned {math.degrees(dyaw):+.1f} deg against the opening')
+                if math.radians(4.0) < abs(dyaw) < math.radians(25.0):
+                    yaw_cmd = hyaw + dyaw
+            shift = h2c - cc
+            dist = float(np.linalg.norm(shift))
+            log.info(f'[hole] look {step + 1}: cube at ({cc[0]:.3f}, {cc[1]:.3f}), opening at ({h2c[0]:.3f}, {h2c[1]:.3f}): '
+                     f'forward {shift[0] * 1000:+.1f} mm (to be lined up first), sideways {shift[1] * 1000:+.1f} mm')
+            if not (0.02 < dist < self.p['hole_max_shift']):
+                self.arm_default()
+                return False, f'hole: measured shift {dist * 100:.1f} cm makes no sense; cube left on the box top'
+            if abs(shift[0]) <= self.p['hole_side_tol'] or step == 2:
+                break
+            # forward correction only: pick it up, move it by the measured forward error, put it down, look again
+            st2 = st + np.array([shift[0], 0.0])
+            q_rel2, q_gr2, q_up2 = poses(st2)
+            if q_rel2 is None or q_gr2 is None or q_up2 is None:
+                break
+            self._gripper(self.p['release_pulse'], 0.4)
+            self._move(q_gr, 0.8, check_path=False)
+            self._gripper(arm.GRIPPER_CLOSE, 1.0)
+            self._sleep(0.3)
+            if self._gripper_held()[0] is False:
+                self._gripper(arm.GRIPPER_OPEN)
+                self._move(q_up, 1.0, check_path=False)
+                self.arm_default()
+                return False, 'hole: could not re-grasp the cube beside the hole'
+            self._move(q_up, 0.8, check_path=False)
+            self._move(q_up2, 0.8, check_path=False)
+            self._move(q_rel2, 0.8, check_path=False)
+            self._gripper(self.p['release_pulse'], 0.8)
+            self._sleep(0.3)
+            st, q_rel, q_gr, q_up = st2, q_rel2, q_gr2, q_up2
+        # 4. same grasp again, lift, move by exactly the measured shift (now almost purely sideways), lower, release
         self._gripper(self.p['release_pulse'], 0.4)
         self._move(q_up, 1.2)
         self._move(q_gr, 1.0, check_path=False)
