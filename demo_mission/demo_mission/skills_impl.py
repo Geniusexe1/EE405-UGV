@@ -248,7 +248,9 @@ class Manipulation:
         self.lock = threading.Lock()
         self.holding = None             # colour held, 'unknown', or None
         self.button_seen = {}           # zone -> map xy where YOLO saw the button as a red 'cube' (scan_zone)
-        self.zone_layout = {}           # zone -> 'normal' | 'box' (set by skill_server after each fine dock)
+        self.zone_layout = {}           # zone -> 'normal' | 'box' from the LIDAR (docking only; "no back wall" also
+        #                                 happens when something merely blocks the view: NOT proof of a box)
+        self.zone_surface = {}          # zone -> 'box' | 'desk': what the DEPTH CAMERA saw in front (scan_zone)
         self.world = None               # last /world_model/items dict
         self.last_scan = {}             # zone -> list of cube detections (map frame) from our last scan
         self._cubes = []                # (t_recv, [det dicts]) from /yolo_detector/cubes
@@ -741,11 +743,43 @@ class Manipulation:
         log.info(f'depth top: {top * 1000:.1f} mm (box px r{r0}-{r1} c{c0}-{c1}, {len(zb)} pts, median {np.median(zb) * 1000:.1f} mm)')
         return top
 
+    def surface_kind(self, max_age=1.5, x0=0.26, x1=0.40):
+        """('box' | 'desk' | None, note): is the surface in front of the robot the bare desk top or the top of
+        the hole box (desk + hole_box_height)? From the DEPTH image in the current (wide) arm pose: which of the
+        two heights holds more points straight ahead. This is the proof that a box is there. The lidar's
+        "no back wall" is not: on 2026-12-10 zone 1 had NO box, the lidar view was merely blocked, and the zone
+        was treated as the box layout (phantom hole in the world model)."""
+        dp, K, q = self._depth, self._depth_K, self.io.joints()
+        if dp is None or K is None or q is None or self.table_height <= 0.02:
+            return None, 'no depth image'
+        img, t = dp
+        if _now() - t > max_age:
+            return None, 'no fresh depth image'
+        C = arm.fk(q, 'cam')
+        h, w = img.shape
+        vv, uu = np.mgrid[0:h:2, 0:w:2]
+        z = img[0:h:2, 0:w:2].astype(float) * 1e-3
+        ok = (z >= self.p['depth_min_range']) & (z < 1.0)
+        if ok.sum() < 500:
+            return None, 'depth image nearly empty'
+        z, uu, vv = z[ok], uu[ok], vv[ok]
+        P = C @ np.stack([(uu - K[0, 2]) / K[0, 0] * z, (vv - K[1, 2]) / K[1, 1] * z, z, np.ones_like(z)])
+        front = (np.abs(P[1]) < 0.12) & (P[0] > x0) & (P[0] < x1)
+        box_z = self.table_height + float(self.p['hole_box_height'])
+        n_box = int((front & (np.abs(P[2] - box_z) < 0.02)).sum())
+        n_desk = int((front & (np.abs(P[2] - self.table_height) < 0.02)).sum())
+        note = f'{n_desk} depth points at desk height, {n_box} at box height'
+        if n_box >= 150 and n_box > 2 * n_desk:
+            return 'box', note
+        if n_desk >= 150 and n_desk > 2 * n_box:
+            return 'desk', note
+        return None, note
+
     def _set_support(self, zone):
         """Height of the surface the cubes stand on in this zone. A desk in the box layout carries the 8 cm
         hole box over everything the arm can reach, so cubes there stand on the BOX TOP. Until 2026-12-10 they
         were treated as desk height: a place_on a cube there drove 7 cm too low, into the cube and the box."""
-        box = bool(zone) and self.zone_layout.get(zone) == 'box' and self.table_height > 0.02 and not self.dry_run
+        box = bool(zone) and self.zone_surface.get(zone) == 'box' and self.table_height > 0.02 and not self.dry_run
         self.on_box_zone = box
         self.p['floor_z'] = self.floor_off + self.table_height + (float(self.p['hole_box_height']) if box else 0.0)
 
@@ -1428,6 +1462,17 @@ class Manipulation:
             except RuntimeError as e:
                 notes.append(f'{name}: skipped ({e})')
                 continue
+            if name == 'wide' and zone and not self.dry_run:
+                # bare desk or hole box? decided here, from the depth camera, for every later skill in this zone
+                self._sleep(self.p['settle'])
+                kind, knote = self.surface_kind()
+                if kind:
+                    self.zone_surface[zone] = kind
+                    self._set_support(zone)
+                    if kind == 'box':
+                        notes.append(f'hole box on this desk ({knote})')
+                elif self.zone_layout.get(zone) == 'box':
+                    notes.append(f'lidar saw no back wall but the depth camera cannot confirm a box ({knote}): treated as a bare desk')
             got = []
             if name in CUBE_LOOKS or name in VLM_LOOKS:
                 got = self.collect_cubes(hints=hints)
@@ -1536,13 +1581,13 @@ class Manipulation:
                         'hits': int(c['n']), 'on_box': bool(self.on_box_zone)})
         # box layout (the lidar no longer sees the back wall: skill_server fine dock): this zone holds the
         # hole box, whether or not Gemini spotted the opening. Publish it at the place the box geometry gives.
-        if zone and self.zone_layout.get(zone) == 'box' and self.table_height > 0.02:
+        if zone and self.zone_surface.get(zone) == 'box' and self.table_height > 0.02:
             hx = self.p['hole_desk_front_x'] + self.p['hole_from_front']
             top = self.table_height + float(self.p['hole_box_height'])
             pm = self._apply(Tmb, [hx, 0.0, top])
             out.append({'label': 'hole', 'zone': zone, 'x': round(float(pm[0]), 4), 'y': round(float(pm[1]), 4),
                         'z': round(float(pm[2]), 4), 'conf': 0.7, 'source': 'layout'})
-            notes.append('desk is in the box layout: hole marked from the box geometry')
+            notes.append('the depth camera sees the hole box on the desk: hole marked from the box geometry')
         self._publish(out)
         self.last_scan[zone] = out
         ok_home, m_home = self.arm_default()

@@ -91,9 +91,9 @@ Setup: desk rotated, box (30 x 20 x 8 cm) flat on it, front face flush with the 
 Start navigation, YOLO (`ros2 launch yolo_detector pose_estimation.launch.py`) and `mission.launch.py`.
 
 1. `ros2 service call /skill/goto interfaces/srv/SetString "{data: zone_N}"` at the box zone.
-   The log must say `[fine] zone_N: box desk layout (0 lidar points on the back wall ...)`.
+   The goto answer must say `back wall not visible, hole box seen by the depth camera`.
 2. `ros2 service call /skill/scan_zone interfaces/srv/SetString "{data: ''}"`.
-   The answer must contain `desk is in the box layout: hole marked from the box geometry`.
+   The answer must contain `hole box on this desk (...)` and `hole marked from the box geometry`.
 3. Put a cube on the normal part of a desk the robot can reach (or hand it one: `pick` needs to see it), then
    `ros2 service call /skill/pick interfaces/srv/SetString "{data: red}"` and
    `ros2 service call /skill/place_on interfaces/srv/SetString "{data: hole}"`.

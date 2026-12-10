@@ -539,8 +539,9 @@ class SkillServer(Node):
                 self.zone_layout[zone] = want
                 self.manip.zone_layout = dict(self.zone_layout)
                 if len(refs) > 1:
-                    self.get_logger().info(f'[fine] {zone}: {want} desk layout ({n_front} lidar points on the back '
-                                           f'wall; ' + ', '.join(f'{t[0]} {t[7]:.0%}' for t in tried) + ' inliers)')
+                    self.get_logger().info(f'[fine] {zone}: using the "{want}" reference scan ({n_front} lidar points on '
+                                           f'the back wall; 0 = box layout OR view blocked; '
+                                           + ', '.join(f'{t[0]} {t[7]:.0%}' for t in tried) + ' inliers)')
             else:
                 x, y, th, rmse, frac = icp_2d(cur, ref)
             if rmse > 0.03 or frac < (0.3 if lock_x else 0.5):
@@ -741,8 +742,9 @@ class SkillServer(Node):
                     return False, f'arm not in a known pose and {msg}'
                 self.arm_state = 'default'
             self.arm_to(self.zone_pose, wait=True)
-            was_box = self.zone_layout.get(zone) == 'box'
-            ok, msg = self.fine_dock(zone, lock_x=was_box, want_layout='box' if was_box else None)
+            no_wall = self.zone_layout.get(zone) == 'box'
+            was_box = self.manip.zone_surface.get(zone) == 'box'
+            ok, msg = self.fine_dock(zone, lock_x=no_wall, want_layout=('box' if was_box else 'normal') if no_wall else None)
             if ok:
                 self.at_zone = zone
                 return True, f'already at {zone} ({msg})'
@@ -797,21 +799,30 @@ class SkillServer(Node):
         # Which desk layout? In the box layout the scan match cannot fix the forward position (only the two
         # side walls are visible), so the robot goes all the way to the pose recorded for that layout
         # (zone_recorder 1r/2r/3r) on AMCL and the scan match only corrects sideways + yaw.
-        box = False
+        box = no_wall = False
         if staged:
             lay = self.detect_layout(zone)
-            box = lay == 'box' and isinstance(z.get('alt'), dict)
+            no_wall = lay == 'box'
             if lay:
                 self.zone_layout[zone] = lay
                 self.manip.zone_layout = dict(self.zone_layout)
-                steps.append(f'{lay} desk layout')
+            if no_wall:
+                # no back wall in the lidar scan: the hole box is on this desk, OR something just blocks the
+                # view (2026-12-10: zone 1, no box). Only the depth camera can tell: a surface 8 cm above the desk.
+                self.arm_wait()
+                time.sleep(0.5)
+                kind, knote = self.manip.surface_kind(x0=0.30, x1=0.62)
+                box = kind == 'box' and isinstance(z.get('alt'), dict)
+                steps.append('back wall not visible, ' + ('hole box seen by the depth camera' if box else
+                                                           f'no box seen ({knote})'))
         zd = z['alt'] if box else z
         if staged:
-            # stop coarse_standoff short of the AMCL target along the approach line (box layout: go all the way)
+            # stop coarse_standoff short of the AMCL target along the approach line; without the back wall the
+            # scan match cannot fix the forward position, so go all the way on AMCL
             zx, zy = float(zd['x']), float(zd['y'])
             ax, ay = zx - sx, zy - sy
             al = math.hypot(ax, ay)
-            back = 0.0 if box else min(self.coarse_standoff, al)
+            back = 0.0 if no_wall else min(self.coarse_standoff, al)
             cx, cy = (zx - ax / al * back, zy - ay / al * back) if al > 1e-6 else (zx, zy)
             ok, msg = self.creep_to(cx, cy, float(zd['yaw']))
             steps.append(f'dock: {msg}')
@@ -823,7 +834,7 @@ class SkillServer(Node):
         waited = self.arm_wait()
         if waited > 0.05:
             steps.append(f'waited {waited:.1f}s for arm')
-        ok, msg = self.fine_dock(zone, lock_x=box, want_layout='box' if box else None)
+        ok, msg = self.fine_dock(zone, lock_x=no_wall, want_layout=('box' if box else 'normal') if no_wall else None)
         steps.append(msg)
         if not ok and self._match_failed(msg):
             self.get_logger().warn(f'[goto] {zone}: {msg} -> staying at the AMCL dock')
