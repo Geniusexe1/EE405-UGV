@@ -467,3 +467,43 @@ def test_lidar_layout_alone_never_raises_the_support_height():
     m.zone_surface['zone_1'] = 'box'
     m._set_support('zone_1')
     assert m.on_box_zone and abs(m.p['floor_z'] - 0.252) < 1e-9
+
+
+def test_lidar_housing_is_kept_off_the_desk_edge():
+    """2026-12-10: the robot pushed its lidar against a desk until it stopped spinning. A desk edge at lidar height
+    disappears from the scan ~11 cm before contact (lidar minimum range), so the last seen gap is carried by odometry."""
+    import math
+    import time
+    import numpy as np
+    from types import SimpleNamespace
+    from demo_mission import skill_server as ss
+    n = object.__new__(ss.SkillServer)
+    n.lidar_front, n.lidar_margin, n._lidar_track = 0.13, 0.025, None
+    st = SimpleNamespace(x=0.0, edge=0.45)                     # robot x in odom; desk edge at x = 0.45 in odom
+
+    def lookup(target, source, t):
+        q = SimpleNamespace(x=0.0, y=0.0, z=0.0, w=1.0)
+        return SimpleNamespace(transform=SimpleNamespace(translation=SimpleNamespace(x=st.x, y=0.0, z=0.0), rotation=q))
+    n.tf = SimpleNamespace(lookup_transform=lookup)
+
+    def pts():
+        d = st.edge - st.x                                      # edge in the robot frame
+        if d < 0.09 + 0.15:                                     # nearer than the lidar's minimum range: invisible
+            return np.array([]), np.array([])
+        return np.full(9, d), np.linspace(-0.08, 0.08, 9)
+    n.scan_points_base = pts
+    n.scan_time = time.monotonic()
+    assert abs(n.lidar_gap() - (0.45 - 0.13)) < 1e-6           # seen: 32 cm to go
+    st.x = 0.20
+    n.scan_time = time.monotonic()
+    assert abs(n.lidar_gap() - 0.12) < 1e-6                    # still seen at 25 cm
+    st.x = 0.28                                                # edge now 17 cm from the centre: invisible
+    n.scan_time = time.monotonic()
+    g = n.lidar_gap()
+    assert abs(g - 0.04) < 1e-6                                # remembered and carried forward by odometry
+    st.x = 0.30
+    assert n.lidar_gap() < n.lidar_margin                      # 2 cm left: creep / fine dock must stop here
+    n._lidar_track = None
+    st.x, st.edge = 0.0, 9.0
+    n.scan_time = time.monotonic()
+    assert math.isinf(n.lidar_gap())                           # nothing at lidar height ahead (lidar passes under the desk)

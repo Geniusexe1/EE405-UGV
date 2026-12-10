@@ -143,6 +143,9 @@ class SkillServer(Node):
         # then: something straight ahead nearer than desk_split = a desk it can't see under -> dock_gap from it
         self.dock_gap = p('dock_gap', 0.02).value            # wanted robot front -> desk front
         self.zone_layout = {}      # zone -> 'normal' | 'box' (desk rotated, hole box on it), from the last fine dock
+        self.lidar_front = p('lidar_front_x', 0.13).value    # front of the lidar housing from the robot centre (m)
+        self.lidar_margin = p('lidar_margin', 0.025).value   # never let anything at lidar height get closer than this
+        self._lidar_track = None
         self.desk_split = p('desk_split', 0.25).value
         self.desk_probe_hw = p('desk_probe_half_width', 0.08).value
         self.fine_speed = p('fine_speed', 0.04).value          # m/s per pulse (raised if it stalls)
@@ -420,6 +423,36 @@ class SkillServer(Node):
         return False, f'navigation ended with status {status}'
 
     # ---------------- straight-line creep with 1 cm lidar buffer ----------------
+    def lidar_gap(self):
+        """How far the robot can still drive FORWARD before something at lidar height reaches the lidar housing
+        (m; inf if nothing is there). The lidar sits on top at the front and is not covered by the footprint
+        check below: it cannot see anything nearer than 15 cm, so a desk edge at its height vanishes from the
+        scan ~11 cm before the housing touches it. The last seen distance is therefore carried forward by
+        odometry. 2026-12-10: the robot pressed the lidar against a desk until it stopped spinning."""
+        try:
+            t = self.tf.lookup_transform('odom', 'base_footprint', Time())
+            ox, oy, oyaw = t.transform.translation.x, t.transform.translation.y, yaw_of(t.transform.rotation)
+        except Exception:  # noqa: BLE001
+            return float('inf')
+        pts = self.scan_points_base()
+        if pts is not None and time.monotonic() - self.scan_time < 0.6:
+            px, py = pts
+            m = (np.abs(py) < 0.10) & (px > self.lidar_front) & (px < 0.60)
+            if int(m.sum()) >= 2:
+                self._lidar_track = (float(np.min(px[m])) - self.lidar_front, ox, oy, oyaw)
+                return self._lidar_track[0]
+        if self._lidar_track is None:
+            return float('inf')
+        g, x0, y0, yaw0 = self._lidar_track
+        if abs(wrap(oyaw - yaw0)) > 0.4:
+            self._lidar_track = None
+            return float('inf')
+        fwd = (ox - x0) * math.cos(yaw0) + (oy - y0) * math.sin(yaw0)
+        if fwd < -0.25:
+            self._lidar_track = None
+            return float('inf')
+        return g - fwd
+
     def creep_to(self, gx, gy, gyaw):
         t0 = time.time()
         dt_pred = 0.3
@@ -443,6 +476,13 @@ class SkillServer(Node):
             v = 0.0 if d < self.dock_tol else min(vmax, max(self.dock_min_speed, 1.0 * d))
             vx, vy = (bx / d * v, by / d * v) if d > 1e-6 else (0.0, 0.0)
             wz = max(-0.4, min(0.4, 1.5 * eyaw)) if abs(eyaw) >= self.dock_yaw_tol * 0.5 else 0.0
+            # the lidar housing itself: never closer than lidar_margin to anything at its height
+            if vx > 0.0:
+                g = self.lidar_gap()
+                if g < self.lidar_margin + vx * 0.15:
+                    self.stop()
+                    return True, (f'stopped {d * 100:.1f} cm before the target: something at lidar height is '
+                                  f'{max(g, 0.0) * 100:.0f} cm from the lidar (desk edge)')
             # lidar check: predicted pose after dt_pred, footprint + final_margin
             pts = self.scan_points_base()
             if pts is not None:
@@ -506,7 +546,7 @@ class SkillServer(Node):
         refs = self.zone_refs(zone)
         if not refs:
             return True, 'no reference scan (re-record zone for mm docking)'
-        gain, last_d, layout, ref, pose = 1.0, None, None, None, None
+        gain, last_d, layout, ref, pose, blocked = 1.0, None, None, None, None, False
         for it in range(int(self.fine_iters)):
             if self.aborted():
                 self.stop()
@@ -551,6 +591,11 @@ class SkillServer(Node):
             ex, ey = c * -x + s * -y, -s * -x + c * -y
             if lock_x:
                 ex = 0.0
+            if ex > 0.0:
+                g = self.lidar_gap()
+                if ex > g - self.lidar_margin:      # the lidar would touch the desk edge: no further forward
+                    ex = max(0.0, g - self.lidar_margin)
+                    blocked = True
             d, eyaw = math.hypot(ex, ey), -th
             self.get_logger().info(f'[fine] it {it}: {d * 1000:.1f} mm, {math.degrees(eyaw):.2f} deg '
                                    f'(rmse {rmse * 1000:.1f} mm, {frac:.0%})')
@@ -559,7 +604,8 @@ class SkillServer(Node):
             if d < self.fine_tol and abs(eyaw) < self.fine_yaw_tol:
                 return True, (f'fine {d * 1000:.0f} mm{" sideways" if lock_x else ""}, {math.degrees(eyaw):.1f} deg in {it} steps'
                               + (f' ({layout} layout)' if len(refs) > 1 else '')
-                              + ('' if lock_x else self.reanchor(zone, pose)))
+                              + (' (stopped before the desk edge: the lidar would touch it)' if blocked else '')
+                              + ('' if (lock_x or blocked) else self.reanchor(zone, pose)))
             # stall handling: if the last pulse barely moved us, go faster (same distance, shorter time)
             if last_d is not None and d > 0.9 * last_d:
                 gain = min(2.0, gain * 1.4)
@@ -717,8 +763,8 @@ class SkillServer(Node):
 
     def wait_localised(self, timeout=25.0):
         """Wait until the lidar delivers scans again and map <- base_footprint can be looked up.
-        2026-12-10: /scan stalled ~25 s under CPU load (load average 12 on 6 cores); AMCL's transform went
-        stale, every goto failed at once with a TF ExtrapolationException and two zones were skipped."""
+        2026-12-10: the robot pressed its lidar against a desk, it stopped spinning for ~25 s, AMCL's
+        transform went stale, every goto failed at once with a TF ExtrapolationException and two zones were skipped."""
         t_end, warned = time.time() + timeout, False
         while time.time() < t_end and not self.aborted():
             try:
@@ -736,7 +782,8 @@ class SkillServer(Node):
     def goto(self, zone):
         if not self.wait_localised():
             return False, ('localisation not available: no fresh lidar scan or map transform for 25 s '
-                           '(lidar / AMCL stalled; is the CPU overloaded?)')
+                           '(is the lidar spinning? it stops when pressed against a desk)')
+        self._lidar_track = None
         self.manip.clear_anchor()   # leaving the desk: the frozen map <- odom no longer applies
         carrying = bool(getattr(self.manip, 'holding', None))
         self.set_footprint(carrying)
@@ -834,12 +881,13 @@ class SkillServer(Node):
                 steps.append('back wall not visible' + (', hole box known here' if box else ''))
         zd = z['alt'] if box else z
         if staged:
-            # stop coarse_standoff short of the AMCL target along the approach line; without the back wall the
-            # scan match cannot fix the forward position, so go all the way on AMCL
+            # ALWAYS stop coarse_standoff short of the AMCL target along the approach line. (For one hour on
+            # 2026-12-10 this went all the way when the back wall was not visible: AMCL was cm off and the robot
+            # pushed its lidar into the desk edge until it stopped spinning.)
             zx, zy = float(zd['x']), float(zd['y'])
             ax, ay = zx - sx, zy - sy
             al = math.hypot(ax, ay)
-            back = 0.0 if no_wall else min(self.coarse_standoff, al)
+            back = min(self.coarse_standoff, al)
             cx, cy = (zx - ax / al * back, zy - ay / al * back) if al > 1e-6 else (zx, zy)
             ok, msg = self.creep_to(cx, cy, float(zd['yaw']))
             steps.append(f'dock: {msg}')
