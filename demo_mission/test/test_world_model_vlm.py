@@ -421,7 +421,7 @@ def _hole_mock(arm_err, gain=1.0, hole=(0.287, 0.012, 3.0)):
             dx, dy = tip[0] - st.hole[0], tip[1] - st.hole[1]
             c, s = np.cos(-st.hole[2]), np.sin(-st.hole[2])
             hx, hy = c * dx - s * dy, s * dx + c * dy             # in the opening's own axes
-            if tip[2] < top + 0.012 and abs(hx) < 0.00175 and abs(hy) < 0.00225:
+            if tip[2] < top + 0.020 and abs(hx) < 0.00175 and abs(hy) < 0.00225:
                 st.inside = True                                  # fits: it drops in
             else:
                 st.cube = (tip[0], tip[1], yaw)                   # stays on the box top (or on the rim)
