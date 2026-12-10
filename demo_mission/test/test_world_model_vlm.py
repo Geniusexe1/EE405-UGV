@@ -366,6 +366,7 @@ def test_hole_opening_found_on_the_box_top():
     m = object.__new__(si.Manipulation)
     m.p = dict(si.PARAMS)
     m.p['floor_z'] = 0.172
+    m.p['droop_check'] = False
     top = 0.165 + 0.0635
     worst = worst_yaw = worst_rel = 0.0
     for hx, hy, hyaw in ((0.285, 0.0, 0.0), (0.27, 0.02, 4.0), (0.30, -0.025, -5.0), (0.29, 0.01, 2.0)):
@@ -402,6 +403,7 @@ def _hole_mock(arm_err, gain=1.0, hole=(0.287, 0.012, 3.0)):
     m.table_height, m.dry_run, m.calib, m.holding = 0.165, False, None, 'red'
     m.floor_off, m.on_box_zone, m.zone_layout, m.zone_surface = 0.007, True, {'zone_3': 'box'}, {'zone_3': 'box'}
     m.p['floor_z'] = 0.172
+    m.p['droop_check'] = False
     m.log = logging.getLogger('hole_mock')
     top = 0.165 + 0.0635
     st = SimpleNamespace(q=arm.pulses_to_q([500, 765, 15, 220, 500]), cube=None, held=True, grip=550, inside=False,

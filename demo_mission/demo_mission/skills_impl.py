@@ -101,7 +101,11 @@ PARAMS = {
     'hole_box_height': 0.0635,  # m, box top above the desk (user measured: 63.5 mm, 22.85 cm above the floor; was 0.08)
     'hole_from_front': 0.10,   # m, hole centre behind the desk's front edge (box 20 cm deep, hole in the middle)
     'hole_desk_front_x': 0.185,  # m, desk front edge from the robot centre when docked (body front 0.16 + gap)
-    'hole_size': [0.0335, 0.0345],  # m, opening along x (toward the robot) and y
+    'hole_size': [0.036, 0.038],  # m, opening along x (toward the robot) and y: cube 29 mm + 3.5 / 4.5 mm PER SIDE
+                                  # (camera, with the cube top as ruler: 35-38 mm). Also the RULER for the droop check
+    'hole_max_reach': 0.315,     # m, opening centre further than this from the robot centre: refuse, robot too far
+    'droop_check': True,         # measure the elbow droop from the opening's apparent size before every insertion
+    'droop_max_step': 5.0,       # deg, largest change of the joint-3 offset one check may make
     'hole_stage_offset': 0.045,  # m, the cube is first put down this far beside the hole
     'hole_side_tol': 0.0015,     # m, forward error cube vs opening that is corrected before the sideways move
     'hole_slow': 3.0,            # x: the moves of the hole routine take this many times longer than normal
@@ -588,6 +592,50 @@ class Manipulation:
             return False, f'hole not found on the box top ({hmsg}; looked near ({prior[0]:.2f}, {prior[1]:.2f}) from {src})'
         hc, hyaw, hsize = hole
         log.info(f'[hole] {hmsg}; centre ({hc[0]:.3f}, {hc[1]:.3f}), turned {math.degrees(hyaw):.0f} deg')
+        # DROOP CHECK. The elbow (joint 3) hangs lower as the battery drains; the camera is then closer to the box
+        # than the model says, the opening looks too big and everything is placed too far out (hardware
+        # 2026-12-11 02:05, 9.9 V: opening "44 x 40 mm", centre 3 cm too far, staging spot "out of reach").
+        # The opening's real size is known, so: find the joint-3 offset at which it measures right, and use
+        # that offset from now on for the camera AND for every arm command.
+        if self.p['droop_check'] and not self.dry_run:
+            def lateral(h):
+                # the opening's edge that lies ACROSS the view direction. The edge along the view also shows the
+                # dark inner wall on the far side and reads 3-5 mm too long (02:05: "43 x 39" for 36 x 38).
+                cen, yaw_, (l1_, l2_) = h
+                rad = math.atan2(cen[1] - arm.J1_XYZ[1], cen[0] - arm.J1_XYZ[0])
+                return l1_ if abs(math.sin(yaw_ - rad)) > 0.707 else l2_
+
+            true = float(self.p['hole_size'][1])
+            seen = lateral(hole)
+            if abs(seen / true - 1.0) > 0.05:
+                frame, q0 = self._rgb_frame(), self.io.joints()
+                best = None
+                for ddeg in np.arange(-self.p['droop_max_step'], self.p['droop_max_step'] + 0.01, 0.25):
+                    qd = np.array(q0, float)
+                    qd[2] += math.radians(ddeg)
+                    hh, _ = self._find_hole(hc, top, frame=frame, q=qd, max_dist=0.15)
+                    if hh is not None:
+                        err = abs(lateral(hh) - true)
+                        if best is None or err < best[0]:
+                            best = (err, ddeg)
+                if best is not None and abs(best[1]) >= 0.5:
+                    arm.J3_OFFSET += math.radians(best[1])
+                    log.warn(f'[hole] droop check: the opening looked {seen * 1000:.0f} mm across, it is {true * 1000:.0f} mm -> '
+                             f'joint 3 offset changed by {best[1]:+.2f} deg to {math.degrees(arm.J3_OFFSET):+.1f} deg')
+                    hole, hmsg = self._find_hole(hc, top, max_dist=0.15)
+                    if hole is None:
+                        self.arm_default()
+                        return False, f'hole lost after the droop correction ({hmsg})'
+                    hc, hyaw, hsize = hole
+                    log.info(f'[hole] after the droop correction: {hmsg}; centre ({hc[0]:.3f}, {hc[1]:.3f})')
+            else:
+                log.info(f'[hole] droop check: opening {seen * 1000:.0f} mm across (real {true * 1000:.0f}): arm model is right')
+        # too far to work on? say so in plain words (02:05: "staging spot out of reach (50)" told the user nothing)
+        if hc[0] > self.p['hole_max_reach']:
+            self.arm_default()
+            return False, (f'hole: the opening is {hc[0] * 100:.0f} cm from the robot centre, the arm works on the box top only up '
+                           f'to {self.p["hole_max_reach"] * 100:.0f} cm: the robot stands about {(hc[0] - 0.285) * 100:.0f} cm too far '
+                           f'from the box (still holding the {color} cube)')
         def mv(q, t, **k):                 # every move with the cube near the opening, slowed down (user 12-11)
             self._move(q, t * float(self.p['hole_slow']), **k)
 
