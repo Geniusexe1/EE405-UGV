@@ -347,3 +347,26 @@ def test_rules_fallback_when_every_llm_attempt_fails():
     ok, res = Planner([llm], log=lambda *_: None).plan('stack all cubes red then blue then green', WORLD_JSON, 'zone_3')
     assert ok and res['backend'] == 'rules'
     assert validate_plan(res['plan'], WORLD, 'zone_3', 'stack all cubes red then blue then green') is None
+
+
+def test_ontop_spellings_and_no_stacking_on_the_hole_box():
+    """Hardware 2026-12-10: 'stack blue ontop of red ontop of green' was read upside down; and a cube in the
+    hole zone stands on the 8 cm box, where the arm cannot reach a second level."""
+    from demo_mission.llm_planner import parse_stack_goals, rule_plan
+    for c in ('stack blue ontop of red ontop of green', 'stack blue on top of red on top of green',
+              'stack blue atop red atop green', 'stack blue on-top of red on-top of green'):
+        assert parse_stack_goals(c) == [['green', 'red', 'blue']], c
+    # red stands on the hole box in zone_1 (as the real scan reports it), blue zone_2, green zone_3
+    wj = json.loads(json.dumps(WORLD_JSON))
+    for it in wj['items']:
+        if it['label'].startswith('cube_'):
+            it['on_box'] = it['label'] == 'cube_red'
+    world = WorldIndex(wj)
+    assert 'ON the hole box' in world.summary()
+    on_box = P(('goto', 'zone_2'), ('pick', 'blue'), ('goto', 'zone_1'), ('place_on', 'cube_red'), ('done', ''))
+    assert 'hole box' in validate_plan(on_box, world, 'zone_3')
+    plan, why = rule_plan('stack blue on red', world, 'zone_3')
+    assert plan, why
+    seq = [(s['skill'], s['arg']) for s in plan]
+    assert seq.index(('pick', 'red')) < seq.index(('pick', 'blue'))          # red is taken off the box first
+    assert validate_plan(plan, world, 'zone_3', 'stack blue on red') is None

@@ -121,6 +121,8 @@ class WorldState:
             it.update(id=i, n=1, stamp=round(time.time(), 2))
             if d.get('hits'):
                 it['hits'] = int(d['hits'])
+            if 'on_box' in d:
+                it['on_box'] = bool(d['on_box'])
             self.items[i], self.weights[i] = it, w_new
             if self.kind(d['label']) == 'pic':
                 self.votes[i] = {d['label'][4:]: d['conf']}
@@ -167,6 +169,8 @@ class WorldState:
                 it['placed'] = True
                 w = self.max_weight
             self.weights[i] = min(w + w_new, self.max_weight)
+            if 'on_box' in d:              # stands on the hole box (scan in a box-layout zone / placed there)
+                it['on_box'] = bool(d['on_box'])
             it['conf'] = max(it['conf'], d['conf'])
             it['n'] += 1
             it['stamp'] = round(time.time(), 2)

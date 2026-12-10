@@ -500,7 +500,9 @@ class SkillServer(Node):
                 out.append((layout, np.load(path).astype(float), pose))
         return out
 
-    def fine_dock(self, zone):
+    def fine_dock(self, zone, lock_x=False, want_layout=None):
+        """lock_x: correct only sideways + yaw (box layout: forward is not observable in the scan).
+        want_layout: use this layout's reference (decided before, from the staging pose)."""
         refs = self.zone_refs(zone)
         if not refs:
             return True, 'no reference scan (re-record zone for mm docking)'
@@ -510,12 +512,18 @@ class SkillServer(Node):
                 self.stop()
                 return False, 'fine dock: stopped'
             cur = self.fresh_points()
+            for _ in range(3):                  # the lidar topic stalls now and then under load (seen 12-08, 12-10)
+                if cur is not None or self.aborted():
+                    break
+                self.get_logger().warn('[fine] no fresh lidar scan in 3 s, waiting')
+                cur = self.fresh_points(settle=0.0)
             if cur is None:
                 return False, 'fine dock: no scan'
             if ref is None:
                 # first step: the layout whose reference matches best (most inliers among the good matches)
                 tried = [(lay, r, ps) + tuple(icp_2d(cur, r)) for lay, r, ps in refs]
-                good = [t for t in tried if t[6] <= 0.03 and t[7] >= 0.5]
+                min_frac = 0.3 if lock_x else 0.5       # the box layout shows few points (two side walls)
+                good = [t for t in tried if t[6] <= 0.03 and t[7] >= min_frac]
                 if not good:
                     stats = ', '.join(f'{t[0]} rmse {t[6] * 100:.1f} cm {t[7]:.0%}' for t in tried)
                     return False, f'fine dock: poor scan match ({stats} inliers)'
@@ -525,7 +533,7 @@ class SkillServer(Node):
                 # with the hole box hides it (0 points).
                 n_front = int(((np.abs(cur[:, 1]) < 0.12) & (cur[:, 0] - self.hl > 0.18)
                                & (cur[:, 0] - self.hl < 0.50)).sum())
-                want = 'normal' if n_front >= 8 else 'box'
+                want = want_layout or ('normal' if n_front >= 8 else 'box')
                 pick = [t for t in good if t[0] == want] or good
                 layout, ref, pose, x, y, th, rmse, frac = max(pick, key=lambda t: t[7])
                 self.zone_layout[zone] = want
@@ -535,19 +543,22 @@ class SkillServer(Node):
                                            f'wall; ' + ', '.join(f'{t[0]} {t[7]:.0%}' for t in tried) + ' inliers)')
             else:
                 x, y, th, rmse, frac = icp_2d(cur, ref)
-            if rmse > 0.03 or frac < 0.5:
+            if rmse > 0.03 or frac < (0.3 if lock_x else 0.5):
                 return False, f'fine dock: poor scan match (rmse {rmse * 100:.1f} cm, {frac:.0%} inliers)'
             # robot is at (x, y, th) in the zone frame; target is the zone origin
             c, s = math.cos(th), math.sin(th)
             ex, ey = c * -x + s * -y, -s * -x + c * -y
+            if lock_x:
+                ex = 0.0
             d, eyaw = math.hypot(ex, ey), -th
             self.get_logger().info(f'[fine] it {it}: {d * 1000:.1f} mm, {math.degrees(eyaw):.2f} deg '
                                    f'(rmse {rmse * 1000:.1f} mm, {frac:.0%})')
             if d > self.fine_max_offset:
                 return False, f'fine dock: scan match says {d * 100:.0f} cm away (wrong spot?)'
             if d < self.fine_tol and abs(eyaw) < self.fine_yaw_tol:
-                return True, (f'fine {d * 1000:.0f} mm, {math.degrees(eyaw):.1f} deg in {it} steps'
-                              + (f' ({layout} layout)' if len(refs) > 1 else '') + self.reanchor(zone, pose))
+                return True, (f'fine {d * 1000:.0f} mm{" sideways" if lock_x else ""}, {math.degrees(eyaw):.1f} deg in {it} steps'
+                              + (f' ({layout} layout)' if len(refs) > 1 else '')
+                              + ('' if lock_x else self.reanchor(zone, pose)))
             # stall handling: if the last pulse barely moved us, go faster (same distance, shorter time)
             if last_d is not None and d > 0.9 * last_d:
                 gain = min(2.0, gain * 1.4)
@@ -674,19 +685,23 @@ class SkillServer(Node):
         return float(np.percentile(pts[m, 0], 10)) - self.hl
 
     def fallback_dock(self, zone, z):
-        """No reference scan matches (layout not recorded): if the lidar sees something straight ahead within
-        desk_split (a desk it can't see under), creep to dock_gap from it; otherwise stay at the AMCL dock.
-        Never drives toward a far wall: on 12-08 that drove the robot into a desk that wasn't against it."""
+        """No reference scan matches: STAY at the AMCL dock. No forward creep on a lidar guess any more:
+        2026-12-08 it drove at a far wall into a desk, 2026-12-10 it took a point 13 cm ahead (a desk leg, the
+        lidar looks under the desk top) for the desk front and drove 11 cm onto the desk."""
         g = self.front_gap()
-        if g is None or g > self.desk_split:
-            return True, ('approx. dock (AMCL; nothing close ahead' + ('' if g is None else f', first hit {g * 100:.0f} cm')
-                          + '): record this desk layout with zone_recorder')
-        move = float(np.clip(g - self.dock_gap, -0.05, 0.25))
-        if abs(move) < 0.01:
-            return True, f'lidar dock: desk {g * 100:.0f} cm ahead, ok'
-        x, y, yaw = self.robot_pose()
-        ok, msg = self.creep_to(x + move * math.cos(yaw), y + move * math.sin(yaw), yaw)
-        return ok, f'lidar dock: desk {g * 100:.0f} cm ahead, moved {move * 100:+.0f} cm: {msg}'
+        return True, ('approx. dock (AMCL only' + ('' if g is None else f'; lidar first hit {g * 100:.0f} cm ahead')
+                      + '): record this desk layout with zone_recorder')
+
+    def detect_layout(self, zone):
+        """'box' if the lidar no longer sees the back wall straight ahead (desk rotated, hole box on it), else
+        'normal'. None if the zone has no box reference. Works from the staging pose and from the dock."""
+        if not any(lay == 'box' for lay, _, _ in self.zone_refs(zone)):
+            return None
+        cur = self.fresh_points()
+        if cur is None:
+            return None
+        n = int(((np.abs(cur[:, 1]) < 0.12) & (cur[:, 0] - self.hl > 0.18) & (cur[:, 0] - self.hl < 0.70)).sum())
+        return 'normal' if n >= 8 else 'box'
 
     def set_footprint(self, carrying):
         hl, hw = float(self.hl), float(self.hw)
@@ -726,7 +741,8 @@ class SkillServer(Node):
                     return False, f'arm not in a known pose and {msg}'
                 self.arm_state = 'default'
             self.arm_to(self.zone_pose, wait=True)
-            ok, msg = self.fine_dock(zone)
+            was_box = self.zone_layout.get(zone) == 'box'
+            ok, msg = self.fine_dock(zone, lock_x=was_box, want_layout='box' if was_box else None)
             if ok:
                 self.at_zone = zone
                 return True, f'already at {zone} ({msg})'
@@ -778,14 +794,26 @@ class SkillServer(Node):
         self.arm_to(self.zone_pose, wait=False)   # no-op if already triggered (short trips)
 
         # 2. dock: final straight approach with a 1 cm lidar buffer
+        # Which desk layout? In the box layout the scan match cannot fix the forward position (only the two
+        # side walls are visible), so the robot goes all the way to the pose recorded for that layout
+        # (zone_recorder 1r/2r/3r) on AMCL and the scan match only corrects sideways + yaw.
+        box = False
         if staged:
-            # stop coarse_standoff short of the AMCL target along the approach line
-            zx, zy = float(z['x']), float(z['y'])
+            lay = self.detect_layout(zone)
+            box = lay == 'box' and isinstance(z.get('alt'), dict)
+            if lay:
+                self.zone_layout[zone] = lay
+                self.manip.zone_layout = dict(self.zone_layout)
+                steps.append(f'{lay} desk layout')
+        zd = z['alt'] if box else z
+        if staged:
+            # stop coarse_standoff short of the AMCL target along the approach line (box layout: go all the way)
+            zx, zy = float(zd['x']), float(zd['y'])
             ax, ay = zx - sx, zy - sy
             al = math.hypot(ax, ay)
-            back = min(self.coarse_standoff, al)
+            back = 0.0 if box else min(self.coarse_standoff, al)
             cx, cy = (zx - ax / al * back, zy - ay / al * back) if al > 1e-6 else (zx, zy)
-            ok, msg = self.creep_to(cx, cy, float(z['yaw']))
+            ok, msg = self.creep_to(cx, cy, float(zd['yaw']))
             steps.append(f'dock: {msg}')
             if not ok:
                 return False, f'{zone}: ' + '; '.join(steps)
@@ -795,11 +823,10 @@ class SkillServer(Node):
         waited = self.arm_wait()
         if waited > 0.05:
             steps.append(f'waited {waited:.1f}s for arm')
-        ok, msg = self.fine_dock(zone)
+        ok, msg = self.fine_dock(zone, lock_x=box, want_layout='box' if box else None)
         steps.append(msg)
         if not ok and self._match_failed(msg):
-            self.get_logger().warn(f'[goto] {zone}: {msg} -> lidar dock to the desk '
-                                   f'(re-record the zone if this desk layout is final)')
+            self.get_logger().warn(f'[goto] {zone}: {msg} -> staying at the AMCL dock')
             ok, msg = self.fallback_dock(zone, z)
             steps.append(msg)
         if not ok:

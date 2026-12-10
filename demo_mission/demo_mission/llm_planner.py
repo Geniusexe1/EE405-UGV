@@ -69,6 +69,8 @@ class WorldIndex:
         self.pics = {}                            # picture name -> set(zones)
         self.on = {}                              # bottom colour -> colour directly on top of it
         self.in_hole = []                         # colours already dropped into a hole
+        self.on_box = set()                       # colours standing ON the hole box (too high to stack on)
+        self.box_zones_known = False              # True when the world model marks box cubes (real robot)
         items = [it for it in (world.get('items', []) or []) if it.get('zone') in ZONES]
         holes_xyz = [(it['zone'], _xy(it)) for it in items if str(it.get('label', '')).lower() == 'hole']
         cube_xyz = []                             # (colour, zone, xyz)
@@ -81,6 +83,10 @@ class WorldIndex:
                     self.in_hole.append(label[5:])
                     continue
                 self.cubes[label[5:]].append(zone)
+                if 'on_box' in it:
+                    self.box_zones_known = True
+                    if it.get('on_box'):
+                        self.on_box.add(label[5:])
                 if p:
                     cube_xyz.append((label[5:], zone, p))
             elif label == 'hole':
@@ -158,6 +164,9 @@ class WorldIndex:
             lines.append('Inferred (not seen, but must be there): ' + ', '.join(self.inferred))
         if self.in_hole:
             lines.append(f'Already in the hole (cannot be used): {", ".join(c + " cube" for c in self.in_hole)}')
+        if self.on_box:
+            lines.append('Standing ON the hole box (can be picked, but NOTHING can be stacked on it there; move it to '
+                         'another zone first): ' + ', '.join(c + ' cube' for c in sorted(self.on_box)))
         if missing:
             lines.append(f'NOT in the arena (cannot be used): {", ".join(c + " cube" for c in missing)}')
         if not self.holes:
@@ -363,6 +372,15 @@ _CLAUSE_END = re.compile(r'[,.;]?\s*(?:and\s+)?(?:then\s+)?\b(put|place|press|pu
                          r'tell)\b')
 
 
+def _norm_cmd(command):
+    """Lower case, single spaces, and the many ways of writing "on top of" made one: 'ontop of', 'on-top',
+    'atop' (hardware 2026-12-10: "stack blue ontop of red ontop of green" was read as a plain list
+    blue, red, green = blue at the BOTTOM, and the validator then rejected the LLM's correct plan)."""
+    t = re.sub(r'\s+', ' ', command.lower()).strip()
+    t = re.sub(r'\bon[- ]?top(?:\s+of)?\b(?=\s+(?:the\s+)?(?:red|green|blue)\b)|\batop\b', 'on top of', t)
+    return re.sub(r'\bon-top\b|\bontop\b', 'on top', t)
+
+
 def parse_stack_goals(command):
     """Stacks the command asks for, as lists of colours BOTTOM -> TOP; ['*'] = "stack all the cubes" (any order).
       "stack blue on red"                         -> [['red', 'blue']]
@@ -370,7 +388,7 @@ def parse_stack_goals(command):
       "stack all cubes red then blue then green"  -> [['red', 'blue', 'green']]   (first named = bottom)
       "make a tower blue green red"               -> [['blue', 'green', 'red']]
       "stack all the cubes"                       -> [['*']]"""
-    text = re.sub(r'\s+', ' ', command.lower())
+    text = _norm_cmd(command)
     goals, spans = [], []
     for m in _CHAIN.finditer(text):
         cols = re.findall(r'red|green|blue', m.group(0))
@@ -397,7 +415,7 @@ _CLAUSE_SPLIT = re.compile(r'\bthen\b|\band\b|\bafter that\b|\bafterwards\b|[,;.
 
 def _cube_text(command):
     """Lower-case command with 'red button' -> 'button' (that red is not a cube)."""
-    return re.sub(r'\b(red|green|blue)\s+(button|switch)\b', 'button', re.sub(r'\s+', ' ', command.lower()))
+    return re.sub(r'\b(red|green|blue)\s+(button|switch)\b', 'button', _norm_cmd(command))
 
 
 def missing_things(command, world):
@@ -646,11 +664,24 @@ def rule_plan(command, world, robot_zone=None):
     if not acts:
         return None, 'command not understood by the rules'
     steps = []
+    where = {c: (z[0] if z else None) for c, z in world.cubes.items()}
+    boxed = set(getattr(world, 'on_box', ()))
     for a in acts:
         if a[0] == 'stack':
+            # a bottom cube on the hole box is too high to stack on: move it to a normal desk first
+            if a[2] in boxed:
+                dest = where.get(a[1]) if where.get(a[1]) and where.get(a[1]) not in world.holes else \
+                    next((z for z in ZONES if z not in world.holes), None)
+                if dest is None:
+                    return None, 'every zone has a hole box'
+                steps += [{'skill': 'pick', 'arg': a[2]}, {'skill': 'goto', 'arg': dest}, {'skill': 'place_on', 'arg': dest}]
+                where[a[2]] = dest
+                boxed.discard(a[2])
             steps += [{'skill': 'pick', 'arg': a[1]}, {'skill': 'place_on', 'arg': f'cube_{a[2]}'}]
+            where[a[1]] = where.get(a[2])
         elif a[0] == 'move':
             steps += [{'skill': 'pick', 'arg': a[1]}, {'skill': 'goto', 'arg': a[2]}, {'skill': 'place_on', 'arg': a[3]}]
+            where[a[1]] = a[2]
         elif a[0] == 'hole':
             if not world.holes:
                 return None, 'no hole'
@@ -715,6 +746,7 @@ def validate_plan(plan, world, robot_zone=None, command=None):
     cur = robot_zone if robot_zone in GOTO_TARGETS else None
     cube_zones = {c: list(z) for c, z in world.cubes.items()}
     covered = dict(world.on)   # colour -> colour stacked on top of it (stacks already in the world)
+    on_box = set(getattr(world, 'on_box', ()))    # cubes standing on the hole box (see place_on cube_<c>)
     holding = None
     history = []                # covered-state after each step (stack goals may be undone later)
     events = []                 # ('place', colour, zone, arg) / ('press', zone) for the goal checks
@@ -750,6 +782,7 @@ def validate_plan(plan, world, robot_zone=None, command=None):
             if covered.get(arg):
                 return f'{tag}: the {covered[arg]} cube is stacked on the {arg} cube.'
             cube_zones[arg].remove(cur)
+            on_box.discard(arg)
             for k, v in list(covered.items()):
                 if v == arg:
                     del covered[k]
@@ -769,6 +802,13 @@ def validate_plan(plan, world, robot_zone=None, command=None):
                     return f'{tag}: the {c} cube is in {cube_zones[c][0]}, but the robot is in {cur}.'
                 if covered.get(c):
                     return f'{tag}: the {c} cube already has the {covered[c]} cube on top.'
+                if c in on_box:
+                    # the hole zone's desk carries the 8 cm box: a cube there stands on the box top, and the
+                    # arm cannot reach a second level up there (IK: level 2 only within 22 cm, level 3 never)
+                    other = [z for z in ZONES if z not in world.holes]
+                    return (f'{tag}: {cur} has the hole box; a cube there stands too high to stack on. '
+                            f'Build the stack in another zone: take the {c} cube to {other[0] if other else "another zone"} '
+                            f'first (pick {c}, goto, place_on zone_N), or use a bottom cube that is not in {cur}.')
                 covered[c] = holding
             elif arg == 'hole':
                 if cur not in world.holes:
@@ -787,6 +827,8 @@ def validate_plan(plan, world, robot_zone=None, command=None):
                 return f'{tag}: target must be cube_<colour>, hole, next_to:<picture> or zone_N.'
             if arg != 'hole':
                 cube_zones[holding].append(cur)
+                if cur in world.holes and getattr(world, 'on_box', None) is not None and world.box_zones_known:
+                    on_box.add(holding)
             events.append(('place', holding, cur, arg))
             holding = None
         elif skill == 'press_button':
@@ -842,6 +884,8 @@ Rules:
    cube that has a cube on top (stack=red<blue in WORLD means blue is on top of red).
    To move a cube that has a cube on top (also one your own plan stacked earlier): first pick the top cube and
    place_on zone_N of the zone you are in, then pick the cube below.
+   A cube listed as "Standing ON the hole box" is too high to stack on. If it has to be the bottom of a stack,
+   first move it to another zone (pick it, goto zone_N, place_on zone_N), then stack there.
 5. Only use things that are in WORLD. If the command needs a cube, picture, hole or button that is not in WORLD,
    reply {"plan": [], "say": "<short reason>", "feasible": false}.
 6. Do exactly what the command asks, in order, nothing more. End with done.
@@ -1064,6 +1108,8 @@ def make_backends(order, ollama_url='http://localhost:11434', ollama_model='qwen
                   gemini_fallback_models=('gemini-3.5-flash', 'gemini-3.1-flash-lite')):
     out = []
     for name in order:
+        if name in ('', 'none', 'rules'):       # no LLM at all: the command rules write every plan (tests, emergencies)
+            continue
         if name == 'ollama':
             out.append(OllamaBackend(ollama_url, ollama_model, ollama_timeout))
         elif name == 'gemini':

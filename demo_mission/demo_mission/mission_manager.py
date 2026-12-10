@@ -29,7 +29,8 @@ Parameters:
   zones ([zone_1, zone_2, zone_3]), start_zone ("") robot zone if skip_explore
   timeout_<skill>        per-skill timeouts [s]; plan_timeout [s]
   max_retries (1)        retries per failed skill (a failed pick does scan_zone before retrying)
-  speak_progress (true), return_home (true: also after a failed mission), place_retries (2), world_settle_s (1.0)
+  speak_progress (true), return_home (true: also after a failed mission), place_retries (2), replans (2: after a
+  failed step put the held cube down, scan, plan the command again), world_settle_s (1.0)
   use_asr (false)        /mission/start listens via /asr/listen; asr_timeout (40 s), asr_attempts (2)
   default_command ("")   command for /mission/start when use_asr is false
   tts_timeout_s (4.0)    extra wait for /tts/done on top of the estimated speaking time (0.45 s/word)
@@ -162,6 +163,7 @@ class MissionManager(Node):
         self.speak_progress = p('speak_progress', True).value
         self.return_home = p('return_home', True).value    # back to the start pose after EVERY mission (user 12-08)
         self.place_retries = int(p('place_retries', 2).value)   # re-stack attempts when a stack is not verified
+        self.replans = int(p('replans', 2).value)   # after a failed step: put the cube down, look again, plan again
         self.held = None            # colour of the last cube picked (for the re-stack recovery)
         self.world_settle_s = float(p('world_settle_s', 1.0).value)
         self.use_asr = p('use_asr', False).value
@@ -410,6 +412,8 @@ class MissionManager(Node):
             raise MissionFailed(f'{skill}({arg}) failed: {msg}')
         if skill == 'pick':
             self.held = arg
+        elif skill == 'place_on':
+            self.held = None
         return msg
 
     # ------------------------------------------------------------------ mission
@@ -420,7 +424,29 @@ class MissionManager(Node):
             if not self.skip_explore:
                 self.explore()
             plan, say = self.make_plan(cmd)
-            self.execute(plan, say)
+            for attempt in range(self.replans + 1):
+                try:
+                    self.execute(plan, say)
+                    break
+                except MissionFailed as e:
+                    # A step failed for good (e.g. the cube to stack on is not where the plan thought).
+                    # Do not give up holding a cube: put it down here, look at this zone again and plan the
+                    # WHOLE command again from what is really there (user, 2026-12-10).
+                    if attempt >= self.replans or self.dry_run:
+                        raise
+                    self.get_logger().warn(f'step failed ({e}) -> recovery {attempt + 1}/{self.replans}: '
+                                           f'put down, scan, re-plan')
+                    self.set_state(detail=f'recovering: {str(e)[:80]}')
+                    self.say('That did not work. Let me look again and re-plan.')
+                    if self.held and self.robot_zone and self.robot_zone.startswith('zone_'):
+                        ok, msg = self.call_skill('place_on', self.robot_zone)
+                        self.get_logger().info(f'recovery: put the {self.held} cube down -> {ok} {msg[:120]}')
+                        if ok:
+                            self.held = None
+                    if self.robot_zone and self.robot_zone.startswith('zone_'):
+                        self.call_skill('scan_zone', '')
+                    time.sleep(self.world_settle_s)
+                    plan, say = self.make_plan(cmd)
             self.go_home()
             self.set_state('DONE', detail='task complete', current='')
             self.say('Task complete.')

@@ -216,7 +216,9 @@ class Manipulation:
         # items stand on a table table_height m above the floor: every support plane moves up with it
         # (grasp/place heights, ray-plane intersections, stack levels). 0.0 = items on the floor.
         self.table_height = float(table_height)
-        self.p['floor_z'] = float(self.p['floor_z']) + self.table_height
+        self.floor_off = float(self.p['floor_z'])       # fingertips touch this far above a surface (0.007)
+        self.p['floor_z'] = self.floor_off + self.table_height
+        self.on_box_zone = False                        # current zone's desk carries the hole box
         self.calib = None               # {'points': [[cmd_x, cmd_y, act_x, act_y], ...]} base frame
         self._calib_new = []            # points collected by /skill/arm_calib this session
         self._calib_lv = []             # their stack levels
@@ -363,6 +365,38 @@ class Manipulation:
         yaw = math.atan2(e[1], e[0])
         yaw = (yaw + math.pi / 4) % (math.pi / 2) - math.pi / 4
         return yaw, f'{l1 * 1000:.0f}x{l2 * 1000:.0f} mm'
+
+    def _top_colours(self, xy, top_z, yaw=0.0, frame=None, q=None, shrink=0.6):
+        """What colour is where a cube's TOP FACE should be? Share of red / green / blue among the pixels of
+        the (shrunk) top-face square at base xy, height top_z, or None if it is not in the image.
+        Stack check: the placed colour there = it is on top; the colour of the cube below there = nothing on it."""
+        import cv2
+        frame = self._rgb_frame() if frame is None else frame
+        q = self.io.joints() if q is None else q
+        if frame is None or q is None:
+            return None
+        cs = self.p['cube_size'] * shrink / 2
+        c, s_ = math.cos(yaw or 0.0), math.sin(yaw or 0.0)
+        poly = []
+        for dx, dy in ((-cs, -cs), (cs, -cs), (cs, cs), (-cs, cs)):
+            pr = arm.project(q, [xy[0] + c * dx - s_ * dy, xy[1] + s_ * dx + c * dy, top_z])
+            if pr is None:
+                return None
+            poly.append(pr[:2])
+        poly = np.array(poly)
+        h, w = frame.shape[:2]
+        if poly[:, 0].min() < 2 or poly[:, 1].min() < 2 or poly[:, 0].max() > w - 3 or poly[:, 1].max() > h - 3:
+            return None
+        mask = np.zeros((h, w), np.uint8)
+        cv2.fillConvexPoly(mask, poly.astype(np.int32), 1)
+        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)[mask > 0]
+        if len(hsv) < 20:
+            return None
+        H, S, V = hsv[:, 0].astype(int), hsv[:, 1], hsv[:, 2]
+        ok = (S >= 90) & (V >= 45)
+        n = float(len(hsv))
+        return {'red': float((ok & ((H <= 20) | (H >= 160))).sum()) / n, 'green': float((ok & (H > 35) & (H < 95)).sum()) / n,
+                'blue': float((ok & (H >= 95) & (H < 140)).sum()) / n}
 
     def _cv_top_center(self, p_base, color, level, yaw=None, frame=None, q=None, top_z=None):
         """Cube centre xy (base frame) from the colour blob in the current close-up image, or (None, why).
@@ -515,7 +549,7 @@ class Manipulation:
             return False, 'place_on hole needs a known cube colour in the gripper (pick it with the pick skill)'
         cs = self.p['cube_size']
         top = self.table_height + float(self.p['hole_box_height'])      # box top (base z)
-        base_z = top + (self.p['floor_z'] - self.table_height)          # "fingertips touch" height on the box top
+        base_z = top + self.floor_off                                   # "fingertips touch" height on the box top
         gh, off = self.p['grasp_height'], self._level_offset(1)
         prior, src = self._hole_prior(zone, Tbm)
         log = self.log
@@ -706,6 +740,14 @@ class Manipulation:
         top = float(np.percentile(zb, 97))
         log.info(f'depth top: {top * 1000:.1f} mm (box px r{r0}-{r1} c{c0}-{c1}, {len(zb)} pts, median {np.median(zb) * 1000:.1f} mm)')
         return top
+
+    def _set_support(self, zone):
+        """Height of the surface the cubes stand on in this zone. A desk in the box layout carries the 8 cm
+        hole box over everything the arm can reach, so cubes there stand on the BOX TOP. Until 2026-12-10 they
+        were treated as desk height: a place_on a cube there drove 7 cm too low, into the cube and the box."""
+        box = bool(zone) and self.zone_layout.get(zone) == 'box' and self.table_height > 0.02 and not self.dry_run
+        self.on_box_zone = box
+        self.p['floor_z'] = self.floor_off + self.table_height + (float(self.p['hole_box_height']) if box else 0.0)
 
     def detector_down(self):
         """None if the cube detector is publishing, else a message that says how to start it.
@@ -1062,7 +1104,7 @@ class Manipulation:
         cand = [d for d in dets if (color is None or d['color'] in (color, None))
                 and np.linalg.norm(d['p'][:2] - p_base[:2]) < self.p['closeup_match']]
         if not cand:
-            return None, f'close-up saw {len(dets)} cubes, none {color or ""} near the estimate'
+            return None, f'close-up had {len(dets)} cube detections, none {color or ""} near the estimate'
         # prefer coloured detections of the right colour, then the median of the nearest cluster
         cl = self._cluster(cand, 1)
         cl.sort(key=lambda c: (-c['n'], np.linalg.norm(c['p'][:2] - p_base[:2])))
@@ -1370,6 +1412,7 @@ class Manipulation:
         if explore:
             arg = ''
         zone = self._zone(zone or (arg or None))
+        self._set_support(zone)
         if self.detector_down():
             return False, self.detector_down()
         self.set_anchor()          # this desk's map <- odom is frozen until the next goto
@@ -1490,7 +1533,7 @@ class Manipulation:
             out.append({'label': f'cube_{c["color"]}', 'zone': zone, 'x': round(float(pm[0]), 4),
                         'y': round(float(pm[1]), 4), 'z': round(float(pm[2]), 4),
                         'conf': round(float(c['conf']), 3), 'source': 'yolo', 'level_checked': True,
-                        'hits': int(c['n'])})
+                        'hits': int(c['n']), 'on_box': bool(self.on_box_zone)})
         # box layout (the lidar no longer sees the back wall: skill_server fine dock): this zone holds the
         # hole box, whether or not Gemini spotted the opening. Publish it at the place the box geometry gives.
         if zone and self.zone_layout.get(zone) == 'box' and self.table_height > 0.02:
@@ -1516,6 +1559,7 @@ class Manipulation:
         if color not in COLORS:
             return False, f'unknown colour {arg!r} (red|green|blue)'
         zone = self._zone(zone)
+        self._set_support(zone)
         if self.detector_down():
             return False, self.detector_down()
         held, g = self._gripper_held()
@@ -1633,6 +1677,7 @@ class Manipulation:
     def _place_on(self, arg, zone):
         target = arg.strip()
         zone = self._zone(zone)
+        self._set_support(zone)
         held, g = self._gripper_held()
         if not self.holding:
             if held:
@@ -1760,11 +1805,25 @@ class Manipulation:
                 pc, bw = self._cv_top_center(p_chk, placed, place_level)
                 blob = None if pc is None else float(np.linalg.norm(pc - spot[:2]))
                 vm += f'; colour blob: {bw if pc is None else f"{blob * 1000:.0f} mm off axis"}'
+            # third cue: the colour where the new top face should be. The placed colour = it is there; the
+            # colour of the cube BELOW showing there = nothing is on it (hardware 12-10: red fell off blue,
+            # the close-up saw blue 16 times and no red, and the check still said "assume it holds")
+            tc = self._top_colours(spot[:2], spot[2] + cs, place_yaw)
+            below = target[5:]
             self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
+            if tc is not None:
+                vm += f'; colour at the top: ' + ', '.join(f'{k} {v:.0%}' for k, v in tc.items() if v > 0.05)
             # FAIL only on positive evidence that the cube is somewhere else. "Saw nothing" is not evidence.
             if off is not None and off > self.p['verify_xy'] and (blob is None or blob > self.p['verify_xy']):
                 return False, (f'stack NOT verified: {placed} is not on {target} '
                                f'({placed} seen {off * 100:.1f} cm from the {target[5:]} cube)')
+            if (off is None or off > self.p['verify_xy']) and tc is not None and below in tc \
+                    and tc[below] >= 0.45 and tc.get(placed, 0.0) < 0.15:
+                return False, (f'stack NOT verified: {placed} is not on {target} (the top of the {below} cube is '
+                               f'uncovered: {vm})')
+            if off is None and tc is not None and tc.get(placed, 0.0) >= 0.45:
+                off = 0.0
+                vm += ' -> on top by colour'
             if off is not None and off <= self.p['verify_xy']:
                 info = (info + '; ' if info else '') + f'verified on top ({off * 1000:.0f} mm off axis)'
             elif blob is not None and blob <= 1.5 * self.p['verify_xy']:
@@ -1779,12 +1838,14 @@ class Manipulation:
             # in_hole: the world model / planner must treat it as gone (not pickable again)
             self._publish([{'label': f'cube_{placed}', 'zone': zone, 'x': round(float(pm[0]), 4),
                             'y': round(float(pm[1]), 4), 'z': round(float(self._apply(Tmb, [spot[0], spot[1], z_c])[2]), 4),
-                            'conf': 0.6, 'source': 'place', 'in_hole': target == 'hole'}])
+                            'conf': 0.6, 'source': 'place', 'in_hole': target == 'hole',
+                            'on_box': bool(self.on_box_zone) and target != 'hole'}])
         return True, f'placed {placed} on {target} at map ({pm[0]:.2f}, {pm[1]:.2f}) [{info or pmsg}]'
 
     # ---------------- press_button ----------------
     def _press_button(self, arg, zone):
         zone = self._zone(zone)
+        self._set_support(zone)
         held, g = self._gripper_held()
         if self.holding or held:
             return False, f'holding {self.holding or "something"}; place it before pressing the button'

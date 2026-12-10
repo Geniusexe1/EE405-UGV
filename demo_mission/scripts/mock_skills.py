@@ -52,6 +52,7 @@ class MockSkills(Node):
         self.scale = float(p('time_scale', 1.0).value)
         self.fail_picks = int(p('fail_pick_times', 0).value)
         self.fail_stacks = int(p('fail_stack_times', 0).value)   # first N stacks fall: cube ends on the desk
+        self.lost_targets = int(p('lost_target_times', 0).value)  # first N place_on cube_X: 'not confirmed', cube stays in the gripper
         self.unreachable = p('unreachable_zone', '').value
         self.hang = p('hang_skill', '').value
         self.zone, self.held, self.scanned, self.log = 'home', None, set(), []
@@ -83,7 +84,24 @@ class MockSkills(Node):
         self.get_logger().info(f'mock skills at {prefix}/*, world={list(self.truth["zones"].items())}')
 
     def publish(self):
-        items = [it for it in self.truth['items'] if it['zone'] in self.scanned]
+        # cubes where they are NOW (the real world model follows picks / places / rescans; a static list made
+        # the re-plan after a recovery start from stale positions)
+        items, base = [], {}
+        for it in self.truth['items']:
+            if not it['label'].startswith('cube_'):
+                if it['zone'] in self.scanned:
+                    items.append(it)
+                continue
+            zone = self.cubes.get(it['label'][5:])
+            if zone in self.scanned:
+                cur = dict(it, zone=zone)
+                if zone != it['zone']:                      # moved: its own spot on that desk
+                    cur.update(x=float(zone[-1]) + 0.37 + 0.11 * len(base), y=0.37)
+                base[it['label'][5:]] = cur
+        for bottom, top in self.on.items():                 # stacked: same xy, one cube higher
+            if bottom in base and top in base:
+                base[top].update(x=base[bottom]['x'], y=base[bottom]['y'], z=float(base[bottom].get('z') or 0.0) + 0.03)
+        items += list(base.values())
         zones = {z: v for z, v in self.truth['zones'].items() if z in self.scanned}
         self.pub.publish(String(data=json.dumps({'items': items, 'zones': zones})))
 
@@ -178,6 +196,9 @@ class MockSkills(Node):
                 ok, msg = False, f'no picture {a[8:]} in {self.zone}'
             elif a.startswith('zone_') and a != self.zone:
                 ok, msg = False, f'robot is in {self.zone}, not {a}'
+            elif a.startswith('cube_') and self.lost_targets > 0:
+                self.lost_targets -= 1          # like hardware 2026-12-10: target cube not seen, still holding
+                ok, msg = False, f'{a} not confirmed: close-up had 16 cube detections, none near the estimate (mock)'
             elif a.startswith('cube_') and self.fail_stacks > 0:
                 self.fail_stacks -= 1          # like the real skill: released, looked, the cube is not on top
                 self.cubes[self.held] = self.zone
@@ -191,6 +212,8 @@ class MockSkills(Node):
         elif s == 'press_button':
             if not self.has('button', self.zone):
                 ok, msg = False, f'no button in {self.zone}'
+        if s in ('pick', 'place_on'):
+            self.publish()
         self.get_logger().info(f'{s}({a}) -> {"OK" if ok else "FAIL"} {msg}  [zone={self.zone} held={self.held} '
                                f'stacks={self.on}]')
         res.success, res.message = ok, msg

@@ -400,6 +400,7 @@ def _hole_mock(arm_err, gain=1.0, hole=(0.287, 0.012, 3.0)):
     m = object.__new__(si.Manipulation)
     m.p = dict(si.PARAMS)
     m.table_height, m.dry_run, m.calib, m.holding = 0.165, False, None, 'red'
+    m.floor_off, m.on_box_zone, m.zone_layout = 0.007, True, {'zone_3': 'box'}
     m.p['floor_z'] = 0.172
     m.log = logging.getLogger('hole_mock')
     top = 0.245
