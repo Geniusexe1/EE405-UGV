@@ -99,9 +99,14 @@ def main():
     ap.add_argument('--rounds', type=int, default=2)
     ap.add_argument('-k', default='', help='only cases whose command contains this text')
     ap.add_argument('-v', action='store_true')
+    ap.add_argument('--model', default='qwen2.5:3b', help='ollama model, e.g. qwen3:4b-instruct or team5-planner')
+    ap.add_argument('--style', default='full', choices=['full', 'compact'],
+                    help='compact = short prompt for the fine-tuned model')
+    ap.add_argument('--no-rules', action='store_true', help='score the LLM alone (no rescue by the command rules)')
     a = ap.parse_args()
     logs = []
-    pl = Planner(make_backends(a.backends.split(',')), log=logs.append, rounds=a.rounds, n_examples=a.examples)
+    pl = Planner(make_backends(a.backends.split(','), ollama_model=a.model, ollama_prompt_style=a.style),
+                 log=logs.append, rounds=a.rounds, n_examples=a.examples, rules_fallback=not a.no_rules)
     rows, t_all = [], time.time()
     for wk, rz, cmd, check in CASES:
         if a.k and a.k not in cmd:
@@ -127,7 +132,7 @@ def main():
     by_rules = sum(1 for r in rows if r[0] and r[5].get('backend') == 'rules' and r[4] > 0)
     print(f'\n{sum(r[0] for r in rows)}/{n} passed ({first} on the first LLM call, {by_rules} rescued by the rules), '
           f'mean {sum(r[3] for r in rows) / max(n, 1):.1f}s, max {max(r[3] for r in rows):.1f}s, '
-          f'total {time.time() - t_all:.0f}s  [{a.backends}, {a.examples} examples, {a.rounds} rounds]')
+          f'total {time.time() - t_all:.0f}s  [{a.backends} {a.model} {a.style}, {a.examples} examples, {a.rounds} rounds]')
 
 
 if __name__ == '__main__':

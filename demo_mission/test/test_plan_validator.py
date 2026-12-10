@@ -392,3 +392,31 @@ def test_cubes_named_by_their_place():
     wj['items'] = [it for it in wj['items'] if it['label'] != 'cube_blue']
     ok, res = Planner([], log=lambda *_: None).plan('stack the cube at the cat on the cube at the dog', wj, 'zone_3')
     assert not ok and res['error'] == 'infeasible' and 'cube at the cat' in res['say']
+
+
+def test_rules_regressions_2026_12_10():
+    """Found by the fine-tuning data generator."""
+    from demo_mission.llm_planner import Planner, WorldIndex, parse_actions, resolve_refs
+    from demo_mission.planner_examples import world_json
+    pl = Planner([], log=lambda *_: None)
+    # red under blue under green, "stack red on green": the stack bookkeeping looped for ever
+    wj = world_json({'zone_1': ('airplane', [], False, False), 'zone_2': ('cow', [], False, False),
+                     'zone_3': ('zebra', [['red', 'blue', 'green']], False, False)})
+    ok, res = pl.plan('stack red on green, then put blue on top', wj, 'zone_3')
+    assert ok and [s['arg'] for s in res['plan'] if s['skill'] == 'place_on'][-2:] == ['cube_green', 'cube_red']
+    # "every cube next to X" is all cubes, not "the cube at X"
+    wj = world_json({'zone_1': ('cow', [['red'], ['green']], False, False), 'zone_2': ('airplane', [['blue']], False, True),
+                     'zone_3': ('bicycle', [], True, False)})
+    w = WorldIndex(wj)
+    acts = parse_actions(resolve_refs('move every cube next to the airplane', w), w)
+    assert sorted(a[1] for a in acts) == ['green', 'red'] and all(a[2] == 'zone_2' for a in acts)
+    # greeting, new verbs, "before placing": no clause may be lost
+    w = WorldIndex(world_json({'zone_1': ('horse', [['red']], False, True), 'zone_2': ('apple', [['green']], True, False),
+                               'zone_3': ('cat', [['blue']], False, False)}))
+    assert parse_actions('Hey robot, stack red on green, then put blue on top.', w) == \
+        [('stack', 'red', 'green'), ('stack', 'blue', 'red')]
+    assert parse_actions('please stack red onto green before placing blue on top', w) == \
+        [('stack', 'red', 'green'), ('stack', 'blue', 'red')]
+    assert parse_actions('place red atop green, then shift green close to the horse', w) == \
+        [('stack', 'red', 'green'), ('move', 'green', 'zone_1', 'next_to:horse')]
+    assert parse_actions('could you place red on green and head home?', w) == [('stack', 'red', 'green'), ('home',)]

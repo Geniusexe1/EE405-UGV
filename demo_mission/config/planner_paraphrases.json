@@ -1,0 +1,320 @@
+{
+ "0": [
+  "Can you set {A} over {B}?",
+  "Could you please place {A} on top of {B}?",
+  "Drop {A} onto {B}.",
+  "Hey robot, put {A} on {B} right now.",
+  "I would like you to carefully take {A} and stack it directly onto {B}.",
+  "Please execute a stack of {A} onto {B}.",
+  "Put {A} on {B}.",
+  "stack {A} on {B}"
+ ],
+ "1": [
+  "Can you set the {A} cube over the {B} cube?",
+  "Hey, put the {A} cube on top of the {B} cube.",
+  "Kindly take the {A} cube and position it securely on the {B} cube.",
+  "Place {A} cube onto {B} cube.",
+  "Please move the {A} cube onto the {B} cube.",
+  "Put {A} on {B} cube.",
+  "Would you mind placing the {A} cube on the {B} cube?",
+  "put the {A} cube on top of the {B} cube"
+ ],
+ "2": [
+  "Can you build a stack: {A} on {B} on {C}?",
+  "Could you please stack {A} on {B} and then add {C}?",
+  "Hey robot, make a tower of {A}, {B}, and {C}.",
+  "I need you to create a stack by placing {A} on {B} and then {C} on that.",
+  "Please arrange a stack with {A}, {B}, and {C}.",
+  "Put {A} on {B} on {C}.",
+  "Stack {A}, {B}, {C}.",
+  "stack {A} on {B} on {C}"
+ ],
+ "3": [
+  "Can you stack {A} then {B} then {C}?",
+  "Hey, stack {A} then {B} then {C} right away.",
+  "Please take all the cubes and stack them in this exact order: first {A}, then {B}, and then {C}.",
+  "Process the cubes by stacking {A} then {B} then {C}.",
+  "Stack {A} first, {B} second, {C} third.",
+  "Stack {A}, {B}, {C}.",
+  "Would you mind stacking all the cubes starting with {A}, then {B}, and finally {C}?",
+  "stack all cubes {A} then {B} then {C}"
+ ],
+ "4": [
+  "Can you build a tower with {A} at the bottom, then {B}, then {C}?",
+  "Could you please build a tower where {A} is at the bottom, {B} is in the middle, and {C} is at the top?",
+  "Hey, build a tower with {A} at the bottom, then {B}, then {C}.",
+  "I want you to construct a tower with {A} serving as the base, followed by {B}, and topped with {C}.",
+  "Make a tower: {A} down low, then {B}, then {C}.",
+  "Please assemble a tower having {A} at the bottom, {B} in the middle, and {C} at the top.",
+  "Tower: {A} bottom, {B}, {C}.",
+  "build a tower with {A} at the bottom, then {B}, then {C}"
+ ],
+ "5": [
+  "Can you stack {A} on {B} and then put {C} on top?",
+  "Could you please stack {A} on {B} and afterwards place {C} on top?",
+  "Hey robot, stack {A} on {B}, then put {C} on top.",
+  "I would like you to first place {A} on {B}, and then finish by putting {C} on the very top.",
+  "Please stack {A} onto {B} before placing {C} on top.",
+  "Put {A} on {B}, top with {C}.",
+  "Stack {A} on {B}, add {C}.",
+  "stack {A} on {B}, then put {C} on top"
+ ],
+ "6": [
+  "Can you place the {A} cube next to the {P}?",
+  "Hey, put the {A} cube next to the {P}.",
+  "I need you to pick up the {A} cube and set it down right next to the {P}.",
+  "Move {A} cube beside {P}.",
+  "Please position the {A} cube next to the {P}.",
+  "Put {A} by {P}.",
+  "Would you be so kind as to place the {A} cube next to the {P}?",
+  "put the {A} cube next to the {P}"
+ ],
+ "7": [
+  "Can you put {A} next to the {P} and {B} next to the {Q}?",
+  "Could you please place {A} next to the {P} and also {B} next to the {Q}?",
+  "Hey, put {A} next to the {P} and {B} next to the {Q}.",
+  "I would like you to take {A} and put it next to the {P}, and then take {B} and place it next to the {Q}.",
+  "Move {A} beside {P} and {B} beside {Q}.",
+  "Please set {A} next to the {P} and {B} next to the {Q}.",
+  "Put {A} by {P}, {B} by {Q}.",
+  "put {A} next to the {P} and {B} next to the {Q}"
+ ],
+ "8": [
+  "could you please transfer the {A} cube over to zone {N}?",
+  "do me a favour and shift the {A} cube to zone {N}",
+  "hey, put the {A} cube in zone {N}",
+  "move the {A} cube to zone {N}",
+  "relocate the {A} cube to zone {N}",
+  "robot, would you be so kind as to take the {A} cube and place it into zone {N} for me?",
+  "send the {A} cube to zone {N}",
+  "transfer the {A} block to zone number {N}"
+ ],
+ "9": [
+  "drop the {A} cube down into the hole",
+  "drop {A} in the hole",
+  "if you wouldn't mind, could you place the {A} cube into the hole?",
+  "please drop the {A} cube inside the hole",
+  "put the {A} block in the hole",
+  "put the {A} cube in the hole",
+  "slide the {A} cube into the hole",
+  "take the {A} cube and put it into the hole"
+ ],
+ "10": [
+  "all cubes in the hole",
+  "drop all the cubes into the hole",
+  "please drop every single cube into the hole",
+  "put all cubes in the hole",
+  "sweep all cubes into the hole",
+  "throw all the cubes in the hole",
+  "transfer all cubes into the hole",
+  "would you be so kind as to gather all the cubes and put them inside the hole?"
+ ],
+ "11": [
+  "activate the button",
+  "could you please push the button?",
+  "give the button a press",
+  "hit the button",
+  "if it's not too much trouble, go ahead and press the button for me",
+  "press that button",
+  "press the button",
+  "push the button down"
+ ],
+ "12": [
+  "could you please push the red button two times?",
+  "give the red button two presses",
+  "hit the red button twice",
+  "if you wouldn't mind, press the red button on the panel twice",
+  "press the red button twice",
+  "press the red button two times",
+  "push the red button twice",
+  "tap the red button twice"
+ ],
+ "13": [
+  "could you please exchange the positions of the {A} cube and the {B} cube?",
+  "exchange the {A} cube and the {B} cube",
+  "if it is no trouble at all, please trade the places of the {A} cube and the {B} cube",
+  "swap the {A} and the {B} cube",
+  "swap {A} with the {B} cube",
+  "switch the {A} cube and the {B} cube around",
+  "switch {A} and {B}",
+  "trade the {A} cube and the {B} cube"
+ ],
+ "14": [
+  "break the tower apart",
+  "could you please disassemble the tower?",
+  "disassemble the stacked tower",
+  "dismantle tower",
+  "if you don't mind, I would like you to take the tower apart completely",
+  "take apart the tower",
+  "take the tower apart",
+  "unstack the tower"
+ ],
+ "15": [
+  "could you please place the {A} cube on top of the {B} cube, and afterwards push the button?",
+  "place {A} on {B} then push the button",
+  "put {A} on {B} then hit the button",
+  "stack {A} on {B} then press the button",
+  "stack {A} on {B}, press button",
+  "stack {A} upon {B} and then press the button"
+ ],
+ "16": [
+  "Could you hit the button and drop the {A} block into the opening?",
+  "First of all, would you be so kind as to press the button located on your chassis, and subsequently place the {A} cube inside the designated hole?",
+  "after pushing the button, place the {A} cube into the hole",
+  "button, then {A} hole",
+  "go ahead and press the button, following that by putting the {A} cube down the hole",
+  "hit the switch and toss the {A} cube in the pit",
+  "press button, {A} in hole",
+  "press the button, then put the {A} cube in the hole"
+ ],
+ "17": [
+  "I would like you to create a stack by placing the {A} cube directly onto the {B} cube, and once that is completed, relocate {B} to the area next to the {P}.",
+  "Please place {A} on top of {B}, and then move {B} beside the {P}.",
+  "first stack {A} over {B}, then position {B} beside the {P}",
+  "place {A} atop {B}, then shift {B} close to the {P}",
+  "put {A} on {B} and then put {B} by the {P}",
+  "stack {A} on {B} then put {B} next to the {P}",
+  "stack {A} onto {B}, following this by placing {B} near {P}",
+  "{A} on {B}, {B} by {P}"
+ ],
+ "18": [
+  "Could you put {A} by the {P} and stack {B} on {C}?",
+  "I need you to first place the {A} cube next to the {P}, and then proceed to stack the {B} cube onto the {C} cube.",
+  "first position {A} next to the {P}, afterwards stack {B} onto {C}",
+  "move {A} near the {P}, then make a stack with {B} on {C}",
+  "place {A} beside the {P} and then pile {B} on {C}",
+  "put {A} by {P}, then put {B} on top of {C}",
+  "put {A} next to the {P}, then stack {B} on {C}",
+  "{A} to {P}, {B} on {C}"
+ ],
+ "19": [
+  "Could you please take the cube that is currently located at the {P} and stack it directly onto the cube that is situated at the {Q}?",
+  "Please place the cube from the {P} zone on top of the cube at the {Q}.",
+  "pile the {P} cube onto the {Q} cube",
+  "place the {P} zone cube over the {Q} zone cube",
+  "stack the cube at the {P} on the cube at the {Q}",
+  "stack the {P} item onto the {Q} item",
+  "take the cube at {P} and put it on the cube at {Q}",
+  "{P} cube on {Q} cube"
+ ],
+ "20": [
+  "Drop the cube from the {P} into the hole and hit the button, please.",
+  "I would appreciate it if you could take the cube located at the {P}, drop it inside the hole, and subsequently press the button.",
+  "drop the {P} cube into the hole and press the button",
+  "first put the {P} cube in the hole, then push the button",
+  "place the {P} cube in the pit and hit the switch",
+  "put the cube at the {P} in the hole and press the button",
+  "put {P} cube in hole, hit button",
+  "{P} cube in hole, button"
+ ],
+ "21": [
+  "Please move every cube over to the {P}.",
+  "Would you kindly gather all of the available cubes and position them right next to the {P}?",
+  "all cubes to {P}",
+  "bring all the cubes next to the {P}",
+  "gather all cubes near the {P}",
+  "move all the blocks by the {P}",
+  "shift all cubes next to {P}",
+  "transport every single cube to the {P}"
+ ],
+ "22": [
+  "I would like you to relocate each and every cube so that they end up in zone {N}.",
+  "Please transfer all cubes to zone {N}.",
+  "all cubes to zone {N}",
+  "move every cube to zone {N}",
+  "put all cubes in zone {N}",
+  "shift all blocks to zone {N}",
+  "take every cube to zone {N}",
+  "transfer all cubes over to zone {N}"
+ ],
+ "23": [
+  "Could you place {A} on {B} and head home?",
+  "I need you to carefully put the {A} cube on top of the {B} cube, and once that is done, please return to your starting position.",
+  "first put {A} on {B}, afterwards go home",
+  "place {A} atop {B} and then go back home",
+  "put {A} on {B} and then go home",
+  "stack {A} on {B} then return home",
+  "stack {A} onto {B} and head back home",
+  "{A} on {B}, go home"
+ ],
+ "24": [
+  "could you please place {A} on top of {B}, put {C} by the {P}, and hit the button?",
+  "if it is not too much trouble, would you be so kind as to take {A} and stack it onto {B}, afterwards place {C} adjacent to the {P}, and finally press the button?",
+  "place {A} on {B}, set {C} next to the {P}, press button",
+  "put {A} onto {B}, place {C} by the {P}, press the button",
+  "so like, put {A} on {B}, then get {C} next to the {P} and hit the button",
+  "stack {A} on {B}, put {C} next to the {P} and press the button",
+  "stack {A} on {B}, put {C} next to the {P}, push the button",
+  "stack {A} on {B}, {C} near {P}, hit button"
+ ],
+ "25": [
+  "drop {A} in hole, stack {B} on {C}",
+  "drop {A} into the hole, then stack {B} on {C}",
+  "kindly drop the {A} block in the hole, and then stack {B} on {C}",
+  "place the {A} cube into the hole, then stack {B} on {C}",
+  "put the {A} cube in the hole, then stack {B} on {C}",
+  "put {A} cube in hole, then stack {B} on {C}",
+  "throw the {A} cube in the hole, and then stack {B} on {C}",
+  "would you please take the {A} cube and place it inside the hole, and subsequently stack {B} on top of {C}?"
+ ],
+ "26": [
+  "grab the cube that's in zone {N} and put it by the {P}",
+  "move the cube in zone {N} next to the {P}",
+  "please move the cube from zone {N} beside the {P}",
+  "relocate the cube in zone {N} next to the {P}",
+  "shift the cube from zone {N} next to {P}",
+  "transfer the cube in zone {N} next to the {P}",
+  "would you be so kind as to take the cube currently located in zone {N} and relocate it next to the {P}?",
+  "zone {N} cube to {P}"
+ ],
+ "27": [
+  "exchange the {A} and {B} cubes then press the button",
+  "please switch the {A} and {B} cubes and hit the button",
+  "swap the {A} and {B} cubes then press the button",
+  "swap {A} and {B}, press button",
+  "swap {A} with {B}, then press button",
+  "switch {A} and {B} around, then hit the button",
+  "trade the {A} and {B} cubes, then press the button",
+  "would you kindly exchange the positions of the {A} and {B} cubes, and then press the button?"
+ ],
+ "28": [
+  "place {A} next to the {P} then drop it in the hole",
+  "please place {A} beside the {P} and then drop it in the hole",
+  "put {A} by {P}, then hole",
+  "put {A} next to the {P} and shove it in the hole",
+  "put {A} next to the {P} then move it to the hole",
+  "put {A} next to the {P} then put it in the hole",
+  "set {A} by the {P}, then put in hole",
+  "would you be so kind as to position {A} next to the {P} and subsequently place it into the hole?"
+ ],
+ "29": [
+  "bring {A} to zone {N} and stack it on {B}",
+  "bring {A} to zone {N}, stack on {B}",
+  "carry {A} to zone {N}, stack on {B}",
+  "could you please take {A} to zone {N} and stack it on {B}?",
+  "move {A} to zone {N} and stack it on {B}",
+  "take {A} to zone {N} and put it on top of {B}",
+  "transport {A} to zone {N} and stack it on {B}",
+  "would you be so kind as to transport {A} over to zone {N} and then stack it on top of {B}?"
+ ],
+ "30": [
+  "place the cube at the {P} onto the cube at the {Q} then press the red button",
+  "please stack the cube at the {P} on the cube at the {Q} and press the red button",
+  "put the cube from {P} on top of the cube at {Q}, then hit the red button",
+  "stack the cube at the {P} on top of the cube at the {Q} then press the red button",
+  "stack the cube at the {P} on top of the cube at the {Q}, then press the red button",
+  "stack {P} cube on {Q} cube, press red button",
+  "stack {P} cube onto {Q} cube, then push the red button",
+  "would you kindly take the cube located at the {P} and stack it on top of the cube found at the {Q}, and finally press the red button?"
+ ],
+ "31": [
+  "could you please place the {A} cube on the {B} cube and move {C} to zone {N}?",
+  "place the {A} cube on the {B} cube, then move {C} to zone {N}",
+  "put the {A} cube on the {B} cube, then move {C} to zone {N}",
+  "put the {A} cube on the {B} cube, then take {C} to zone {N}",
+  "put the {A} cube onto the {B} cube, then move {C} to zone {N}",
+  "set {A} cube on {B} cube, then shift {C} to zone {N}",
+  "would you be so kind as to position the {A} cube on top of the {B} cube, and subsequently transfer {C} to zone {N}?",
+  "{A} cube on {B} cube, move {C} to zone {N}"
+ ]
+}

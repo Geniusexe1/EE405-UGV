@@ -216,7 +216,9 @@ def parse_llm_output(text):
     raw = obj.get('plan', obj.get('steps', obj.get('actions', []))) or []
     steps = []
     for s in raw:
-        if isinstance(s, str):
+        if isinstance(s, str) and re.match(r'\s*(goto|pick|place_on|press_button|say|done)(\s+[^(]|\s*$)', s):
+            skill, _, arg = s.strip().partition(' ')          # short form of the fine-tuned model: "goto zone_2"
+        elif isinstance(s, str):
             m = re.match(r'\s*([a-z_ ]+?)\s*(?:\((.*)\))?\s*$', s.strip(), re.I)
             if not m:
                 raise ValueError(f'cannot parse step {s!r}')
@@ -365,7 +367,7 @@ def normalize_and_repair(steps, world, robot_zone=None):
 
 
 _C = r'(red|green|blue)(?:\s+(?:cube|block|one))?'
-_ON = r'\s+(?:on\s+top\s+of|onto|on|upon|above)\s+(?:the\s+)?'
+_ON = r'\s+(?:on\s+top\s+of|onto|on|upon|above|over)\s+(?:the\s+)?'
 _CHAIN = re.compile(_C + r'(?:' + _ON + _C + r')+')
 _STACK_WORD = re.compile(r'\b(stack|tower|pile)\b')
 _CLAUSE_END = re.compile(r'[,.;]?\s*(?:and\s+)?(?:then\s+)?\b(put|place|press|push|drop|move|go|pick|bring|say|'
@@ -376,7 +378,7 @@ def _norm_cmd(command):
     """Lower case, single spaces, and the many ways of writing "on top of" made one: 'ontop of', 'on-top',
     'atop' (hardware 2026-12-10: "stack blue ontop of red ontop of green" was read as a plain list
     blue, red, green = blue at the BOTTOM, and the validator then rejected the LLM's correct plan)."""
-    t = re.sub(r'\s+', ' ', command.lower()).strip()
+    t = re.sub(r'\s+', ' ', command.lower()).strip().replace('the very top', 'top')
     t = re.sub(r'\bon[- ]?top(?:\s+of)?\b(?=\s+(?:the\s+)?(?:red|green|blue)\b)|\batop\b', 'on top of', t)
     return re.sub(r'\bon-top\b|\bontop\b', 'on top', t)
 
@@ -413,7 +415,8 @@ def resolve_refs(command, world, empty=None):
         return f'{c} cube' if c else m.group(0)
 
     # "cube at (the) cat", "cube in zone 2" -- not after a colour word ("the red cube next to the cat" is a move)
-    text = re.sub(rf'(?<!red )(?<!green )(?<!blue )\b(?:cube|block|one)\s+{_REF_PREP}\s+(?:the\s+)?'
+    # nor after every / each / all / any ("move every cube next to the airplane" is a move of ALL cubes)
+    text = re.sub(rf'(?<!red )(?<!green )(?<!blue )(?<!every )(?<!each )(?<!all )(?<!any )\b(?:cube|block|one)\s+{_REF_PREP}\s+(?:the\s+)?'
                   rf'(?:(?P<pic>{pics})s?\b(?:\s+picture)?|zone[ _]?(?P<zn>[123])\b)', sub, text)
     # "the cat's cube", "the cat cube", "zone 2's cube"
     text = re.sub(rf'\b(?:(?P<pic>{pics})|zone[ _]?(?P<zn>[123]))(?:\'s|s)?\s+(?:cube|block)\b', sub, text)
@@ -562,9 +565,30 @@ def check_stack_goals(goals, world, covered, history=None):
 # Understands the common command shapes well enough to (a) check an LLM plan against what was asked and
 # (b) write the plan itself when every LLM failed. Anything it does not understand -> None (no rule checks).
 _VERBS = (r'put|place|press|push|hit|click|drop|throw|move|go|return|come|pick|bring|carry|take|stack|pile|'
-          r'build|make|swap|switch|exchange|replace|trade|unstack|dismantle|say|tell')
-_VERB_SPLIT = re.compile(rf'(?:[,;.]|\band\b|\bthen\b|\bafter that\b|\bafterwards\b|\bfirst\b|\bfinally\b|\bnext\b)+'
+          r'build|make|swap|switch|exchange|replace|trade|unstack|dismantle|say|tell|'
+          # 2026-12-10 (paraphrase test): a clause starting with a verb missing here was glued to the clause before
+          # it and silently lost ("place red on green, then shift green to the horse" = only the stack)
+          r'shift|position|transfer|set|head|shove|relocate|transport|insert|slide|deliver|send|lay|leave|get|'
+          r'construct|assemble|create|arrange|putting|placing|stacking|moving|pressing|dropping|bringing|taking|'
+          r'going|pushing|shifting|positioning|transferring|heading|relocating')
+_VERB_SPLIT = re.compile(rf'(?:[,;.]|\band\b|\bthen\b|\bafter that\b|\bafterwards\b|\bfirst\b|\bfinally\b|\bnext\b|'
+                         rf'\bbefore\b|\bsubsequently\b|\bfinish by\b|\bend by\b|\bfollowed by\b|\bfollowing this by\b|\bafter which\b)+'
                          rf'\s*(?=(?:please\s+)?(?:{_VERBS})\b)')
+_POLITE = re.compile(r'^(?:(?:hey|hi|hello|ok|okay|robot|now|please|first of all|first)\b[\s,!.]*)+|'
+                     r'^(?:(?:hey|hi|ok|okay|robot|please)\b[\s,!.]*)*(?:could|can|would|will) you (?:please |kindly )?'
+                     r'(?:mind |be so kind as to )?|'
+                     r'^i (?:want|need|would like|\'d like) you to (?:please )?(?:first )?')
+
+
+def _plain(command):
+    """Greeting / politeness in front of the command removed ("hey robot, could you please stack ...")."""
+    t = command.strip()
+    for _ in range(3):
+        t2 = _POLITE.sub('', t, count=1).strip()
+        if t2 == t:
+            break
+        t = t2
+    return re.sub(r'[\s,]*\b(?:please|right away|right now|for me|thanks|thank you)\b[\s.!?]*$', '', t).strip() or command
 _ALL = re.compile(r'\b(all|every|everything|each|both)\b')
 
 
@@ -583,21 +607,34 @@ def resolve_pronouns(command):
 def parse_actions(command, world):
     """Ordered high-level actions the command asks for, or None if a part is not understood:
     ('stack', top, bottom) ('move', colour, zone, target_arg) ('hole', colour) ('press',) ('home',) ('unstack', colour)"""
-    text = resolve_pronouns(command)
+    text = _plain(resolve_pronouns(command))
     acts = []
     here = {c: (z[0] if z else None) for c, z in world.cubes.items()}   # where each cube will be
     on = dict(world.on)
     last_top = None
 
     def top_of(c):
-        while c in on and on[c] != c:
+        for _ in range(len(COLORS)):
+            if c not in on:
+                break
             c = on[c]
         return c
+
+    def clear_above(c):
+        # the gripper holds ONE cube: before c is picked (or covered) everything standing on it is taken off
+        for _ in range(len(COLORS)):
+            if c not in on:
+                break
+            c = on.pop(c)
 
     def do_stack(hi, lo, any_order=False):
         nonlocal last_top
         for k in [k for k, v in on.items() if v == hi]:
             del on[k]
+        # "stack red on green" while green stands (anywhere) above red made a loop red>..>green>red here and
+        # top_of never returned (found 2026-12-10 by the dataset generator; would have hung the planner node)
+        clear_above(hi)
+        clear_above(lo)
         on[lo] = hi
         here[hi] = here[lo]
         acts.append(('stack', hi, lo) + (('any',) if any_order else ()))   # 'any': order is free
@@ -607,7 +644,7 @@ def parse_actions(command, world):
         nonlocal last_top
         for k in [k for k, v in on.items() if v == c]:
             del on[k]
-        on.pop(c, None)
+        clear_above(c)
         here[c] = zone
         acts.append(('move', c, zone, arg))
         last_top = c
@@ -636,7 +673,7 @@ def parse_actions(command, world):
             tops = []
             for bottom in [b for b in on if b not in on.values()]:
                 chain = [bottom]
-                while chain[-1] in on:
+                while chain[-1] in on and on[chain[-1]] not in chain:
                     chain.append(on[chain[-1]])
                 tops += chain[:0:-1]
             if not tops:
@@ -656,7 +693,7 @@ def parse_actions(command, world):
                     base = [c for c in present if c not in on.values()]       # keep an existing stack's bottom
                     g = sorted(present, key=lambda c: (c not in on, c not in base))
                     chain = [g[0]]
-                    while chain[-1] in on:
+                    while chain[-1] in on and on[chain[-1]] not in chain:
                         chain.append(on[chain[-1]])
                     g = chain + [c for c in present if c not in chain]
                 for lo, hi in zip(g, g[1:]):
@@ -944,6 +981,22 @@ Answer:
 """
 
 
+# Short prompt for a planner model FINE-TUNED on our task (scripts/make_planner_dataset.py): it has learned the
+# rules, so it gets no rule text and no examples (~250 tokens instead of ~2500 = several times faster to read).
+# The training data contains exactly this text: change it -> retrain.
+SYSTEM_COMPACT = ('You are the task planner of a mobile robot with one arm. Steps: "goto zone_1|zone_2|zone_3|home", '
+                  '"pick red|green|blue", "place_on cube_<colour>|hole|next_to:<picture>|zone_N", "press_button", '
+                  '"done". Reply with ONLY one JSON object: {"plan": ["goto zone_2", "pick red", ..., "done"], '
+                  '"say": "<one short sentence>"}. If the command needs something that is not in WORLD: '
+                  '{"plan": [], "say": "<reason>"}.')
+
+
+def short_steps(plan):
+    """[{'skill': 'goto', 'arg': 'zone_2'}, ...] -> ['goto zone_2', ...]: a third of the tokens, so a third of the
+    writing time (qwen3:4b writes ~8 tokens/s on the robot and a step in the long form is ~12 tokens)."""
+    return [(s['skill'] + ' ' + s['arg']).strip() for s in plan]
+
+
 def example_text(e):
     from demo_mission import planner_examples as pe
     w = WorldIndex(pe.world_json(e['world']))
@@ -973,8 +1026,10 @@ def user_prompt(command, world, robot_zone, n_examples=3, hints=()):
 class OllamaBackend:
     name = 'ollama'
 
-    def __init__(self, url='http://localhost:11434', model='qwen2.5:3b', timeout=90.0, keep_alive='2m'):
+    def __init__(self, url='http://localhost:11434', model='qwen2.5:3b', timeout=90.0, keep_alive='2m',
+                 prompt_style='full'):
         self.url, self.model, self.timeout, self.keep_alive = url.rstrip('/'), model, timeout, keep_alive
+        self.prompt_style = prompt_style   # 'compact' = for the fine-tuned model (SYSTEM_COMPACT, no examples)
 
     def available(self):
         try:
@@ -1092,9 +1147,11 @@ class Planner:
                     errors.append(f'{be.name}: {av}')
                     self.log(f'[{be.name}] skipped: {av}')
                     continue
-                msgs = [{'role': 'system', 'content': SYSTEM_PROMPT},
-                        {'role': 'user', 'content': user_prompt(command, world, robot_zone, self.n_examples,
-                                                                hints[-2:] if rnd else ())}]
+                compact = getattr(be, 'prompt_style', 'full') == 'compact'
+                msgs = [{'role': 'system', 'content': SYSTEM_COMPACT if compact else SYSTEM_PROMPT},
+                        {'role': 'user', 'content': user_prompt(command, world, robot_zone,
+                                                                0 if compact else self.n_examples,
+                                                                () if compact else (hints[-2:] if rnd else ()))}]
                 tb = time.time()
                 for attempt in range(self.max_retries + 1):
                     if attempt and time.time() - tb > self.backend_budget_s:
@@ -1154,13 +1211,13 @@ class Planner:
 
 def make_backends(order, ollama_url='http://localhost:11434', ollama_model='qwen2.5:3b', ollama_timeout=90.0,
                   gemini_model='gemini-3.5-flash-lite', gemini_timeout=30.0,
-                  gemini_fallback_models=('gemini-3.5-flash', 'gemini-3.1-flash-lite')):
+                  gemini_fallback_models=('gemini-3.5-flash', 'gemini-3.1-flash-lite'), ollama_prompt_style='full'):
     out = []
     for name in order:
         if name in ('', 'none', 'rules'):       # no LLM at all: the command rules write every plan (tests, emergencies)
             continue
         if name == 'ollama':
-            out.append(OllamaBackend(ollama_url, ollama_model, ollama_timeout))
+            out.append(OllamaBackend(ollama_url, ollama_model, ollama_timeout, prompt_style=ollama_prompt_style))
         elif name == 'gemini':
             out.append(GeminiBackend(gemini_model, gemini_timeout, gemini_fallback_models))
         else:
@@ -1188,7 +1245,8 @@ def main():
                 float(p('ollama_timeout', 90.0).value),
                 p('gemini_model', 'gemini-3.5-flash-lite').value,
                 float(p('gemini_timeout', 30.0).value),
-                list(p('gemini_fallback_models', ['gemini-3.5-flash', 'gemini-3.1-flash-lite']).value)),
+                list(p('gemini_fallback_models', ['gemini-3.5-flash', 'gemini-3.1-flash-lite']).value),
+                p('ollama_prompt_style', 'full').value),
                 max_retries=int(p('max_retries', 2).value),
                 log=lambda s: self.get_logger().info(s),
                 backend_budget_s=float(p('backend_budget_s', 120.0).value))

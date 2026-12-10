@@ -39,6 +39,8 @@ def generate_launch_description():
         DeclareLaunchArgument('local_mic', default_value='false'),
         DeclareLaunchArgument('skill_server', default_value='true'),
         DeclareLaunchArgument('backends', default_value='[ollama,gemini]'),
+        DeclareLaunchArgument('ollama_model', default_value='qwen2.5:3b'),     # or qwen3:4b-instruct / team5-planner
+        DeclareLaunchArgument('ollama_prompt_style', default_value='full'),    # compact for the fine-tuned team5-planner
         DeclareLaunchArgument('dry_run', default_value='false'),
         DeclareLaunchArgument('skip_explore', default_value='false'),
         DeclareLaunchArgument('return_home', default_value='true'),
@@ -66,7 +68,8 @@ def generate_launch_description():
         node('vlm_detector'),
         node('llm_planner', [{
             'backends': ParameterValue(LC('backends'), value_type=List[str]),
-            'ollama_model': 'qwen2.5:3b',
+            'ollama_model': LC('ollama_model'),
+            'ollama_prompt_style': LC('ollama_prompt_style'),   # compact = fine-tuned model
             'ollama_timeout': 90.0,
             'gemini_model': 'gemini-3.5-flash-lite',
             'gemini_fallback_models': ['gemini-3.5-flash', 'gemini-3.1-flash-lite'],
