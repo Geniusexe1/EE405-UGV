@@ -582,7 +582,15 @@ class Manipulation:
         p_g = self._calib_apply(np.array([pc[0], pc[1], z_g])) if self.calib else np.array([pc[0], pc[1], z_g])
         q0, tilt = arm.ik_down(p_g, yaw=0.0)
         p_u = self._calib_apply(np.array([pc[0], pc[1], z_g + 0.05])) if self.calib else np.array([pc[0], pc[1], z_g + 0.05])
-        qu0, _ = arm.ik_down(p_u, tilts=(tilt,) if q0 is not None else (0, 10, 20, 30, 40, 50), yaw=0.0)
+        # the lift: same lean if possible, else whatever lean reaches (02:46: 5 cm up at the same lean was out of
+        # reach at 30 cm and the whole thing refused); lower lifts as a last resort
+        qu0 = None
+        for up in (0.05, 0.04, 0.03):
+            p_u = self._calib_apply(np.array([pc[0], pc[1], z_g + up])) if self.calib else np.array([pc[0], pc[1], z_g + up])
+            order = ((tilt,) if q0 is not None else ()) + tuple(t for t in (0, 10, 20, 30, 40, 50) if t != tilt)
+            qu0, _ = arm.ik_down(p_u, tilts=order, yaw=0.0)
+            if qu0 is not None:
+                break
         if q0 is None or qu0 is None:
             self.arm_default()
             return False, f'unwedge: the cube at ({pc[0]:.2f}, {pc[1]:.2f}) is out of reach'
