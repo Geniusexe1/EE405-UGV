@@ -104,7 +104,9 @@ PARAMS = {
     'hole_size': [0.0335, 0.0345],  # m, opening along x (toward the robot) and y
     'hole_stage_offset': 0.045,  # m, the cube is first put down this far beside the hole
     'hole_side_tol': 0.0015,     # m, forward error cube vs opening that is corrected before the sideways move
-    'hole_insert_depth': 0.005,  # m, cube bottom this far below the box top when released (was 14 mm: a cube
+    'hole_slow': 2.0,            # x: the moves of the hole routine take this many times longer than normal
+    'hole_insert_depth': 0.0,    # m, cube bottom this far below the box top when released: 0 = dropped from the
+                                 # surface level (user 12-11; was 14 mm: a cube
                                  # caught on the rim was pushed down, rolled and wedged; released high it drops in)
     'hole_max_shift': 0.09,    # m, refuse a relative move longer than this (something was measured wrong)
     'release_pulse': 330,      # gripper pulse to release (not fully open: don't knock neighbours)
@@ -585,6 +587,9 @@ class Manipulation:
             return False, f'hole not found on the box top ({hmsg}; looked near ({prior[0]:.2f}, {prior[1]:.2f}) from {src})'
         hc, hyaw, hsize = hole
         log.info(f'[hole] {hmsg}; centre ({hc[0]:.3f}, {hc[1]:.3f}), turned {math.degrees(hyaw):.0f} deg')
+        def mv(q, t, **k):                 # every move with the cube near the opening, slowed down (user 12-11)
+            self._move(q, t * float(self.p['hole_slow']), **k)
+
         # 2. staging spot BESIDE the opening (same distance from the robot). Hardware 2026-12-11: one 56 mm
         # diagonal move from there put green in, but red caught the rim, rolled 45 deg and wedged. Now (user's
         # idea): line up ONE axis first, the forward one, where cube and opening lie side by side in the image and
@@ -603,19 +608,19 @@ class Manipulation:
         if q_rel is None or q_gr is None or q_up is None:
             self.arm_default()
             return False, f'hole: staging spot ({st[0]:.2f}, {st[1]:.2f}) on the box top is out of reach ({tilt})'
-        self._move(q_up, 1.2)
-        self._move(q_rel, 1.2, check_path=False)
+        mv(q_up, 1.2)
+        mv(q_rel, 1.2, check_path=False)
         self._gripper(self.p['release_pulse'], 0.8)
         self._sleep(0.3)
         yaw_cmd, shift, h2c, h2yaw = hyaw, None, hc, hyaw
         for step in range(3):
             # 3. centring grasp (jaws square and centre the cube), release, look
-            self._move(q_gr, 0.6, check_path=False)
+            mv(q_gr, 0.6, check_path=False)
             self._gripper(arm.GRIPPER_CLOSE, 0.9)
             self._sleep(0.2)
             self._gripper(self.p['release_pulse'], 0.8)
             self._sleep(0.3)
-            self._move(q_up, 1.0, check_path=False)
+            mv(q_up, 1.0, check_path=False)
             self.holding = None
             if not look(hc):
                 self.arm_default()
@@ -651,30 +656,30 @@ class Manipulation:
             if q_rel2 is None or q_gr2 is None or q_up2 is None:
                 break
             self._gripper(self.p['release_pulse'], 0.4)
-            self._move(q_gr, 0.8, check_path=False)
+            mv(q_gr, 0.8, check_path=False)
             self._gripper(arm.GRIPPER_CLOSE, 1.0)
             self._sleep(0.3)
             if self._gripper_held()[0] is False:
                 self._gripper(arm.GRIPPER_OPEN)
-                self._move(q_up, 1.0, check_path=False)
+                mv(q_up, 1.0, check_path=False)
                 self.arm_default()
                 return False, 'hole: could not re-grasp the cube beside the hole'
-            self._move(q_up, 0.8, check_path=False)
-            self._move(q_up2, 0.8, check_path=False)
-            self._move(q_rel2, 0.8, check_path=False)
+            mv(q_up, 0.8, check_path=False)
+            mv(q_up2, 0.8, check_path=False)
+            mv(q_rel2, 0.8, check_path=False)
             self._gripper(self.p['release_pulse'], 0.8)
             self._sleep(0.3)
             st, q_rel, q_gr, q_up = st2, q_rel2, q_gr2, q_up2
         # 4. same grasp again, lift, move by exactly the measured shift (now almost purely sideways), lower, release
         self._gripper(self.p['release_pulse'], 0.4)
-        self._move(q_up, 1.2)
-        self._move(q_gr, 1.0, check_path=False)
+        mv(q_up, 1.2)
+        mv(q_gr, 1.0, check_path=False)
         self._gripper(arm.GRIPPER_CLOSE, 1.0)
         self._sleep(0.3)
         held, g = self._gripper_held()
         if held is False:
             self._gripper(arm.GRIPPER_OPEN)
-            self._move(q_up, 1.0, check_path=False)
+            mv(q_up, 1.0, check_path=False)
             self.arm_default()
             return False, f'hole: could not re-grasp the cube beside the hole (gripper {g})'
         self.holding = placed
@@ -688,14 +693,14 @@ class Manipulation:
         if any(v is None for v in (q_lift, q_over, q_in, q_out)):
             self.arm_default()
             return False, 'hole: the move over the opening is out of reach (still holding the cube)'
-        self._move(q_lift, 0.8, check_path=False)
-        self._move(q_over, 1.2, check_path=False)
+        mv(q_lift, 0.8, check_path=False)
+        mv(q_over, 1.2, check_path=False)
         self._sleep(0.3)
-        self._move(q_in, 1.5, check_path=False)
+        mv(q_in, 1.5, check_path=False)
         self._gripper(self.p['release_pulse'], 0.8)
         self._sleep(0.4)
         self.holding = None
-        self._move(q_out, 1.0, check_path=False)
+        mv(q_out, 1.0, check_path=False)
         # 5. did it go in? FAIL only on positive evidence that it did not (2026-12-08 lesson: "saw nothing" is not
         # evidence): a cube stuck on the rim covers the dark opening with its colour. If the opening is still
         # there as a dark square, the cube is inside, even if some of its colour shows down in the hole.
