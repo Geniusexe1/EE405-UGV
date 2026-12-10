@@ -92,7 +92,19 @@ PARAMS = {
     'approach': 0.06,          # m, pre-grasp / pre-place height above the grasp / place tcp
     'lift_z': 0.13,            # m, tcp height after grasping (base frame)
     'place_clearance': 0.004,  # m, held cube bottom above the support when released (0.008 dropped + rotated the cube on hardware)
-    'hole_drop': 0.03,         # m, held cube bottom above the hole's z when released
+    'hole_drop': 0.03,         # m, held cube bottom above the hole's z when released (simple mode)
+    # The real hole (user 2026-12-10): a 30 x 20 x 8 cm box lying flat on the desk (desk rotated 90 deg), its
+    # front face flush with the desk's front edge; square opening in the middle of the top, cube size + 3.5 mm
+    # toward the robot, + 4.5 mm sideways, dark inside. 1.75 / 2.25 mm of slack per side: the arm alone
+    # (4-8 mm) cannot hit that, so place_on hole works RELATIVE to what the camera sees (see _place_in_hole).
+    'hole_precise': True,      # False = old behaviour: release hole_drop above the world-model hole
+    'hole_box_height': 0.08,   # m, box top above the desk
+    'hole_from_front': 0.10,   # m, hole centre behind the desk's front edge (box 20 cm deep, hole in the middle)
+    'hole_desk_front_x': 0.185,  # m, desk front edge from the robot centre when docked (body front 0.16 + gap)
+    'hole_size': [0.0335, 0.0345],  # m, opening along x (toward the robot) and y
+    'hole_stage_offset': 0.055,  # m, the cube is first put down this far beside the hole (on the box top)
+    'hole_insert_depth': 0.014,  # m, cube bottom this far below the box top when released
+    'hole_max_shift': 0.09,    # m, refuse a relative move longer than this (something was measured wrong)
     'release_pulse': 330,      # gripper pulse to release (not fully open: don't knock neighbours)
     'press_depth': 0.022,      # m, tcp target below the button's top (real button is stiff, ~1 mm travel: the servos push
                                # harder the deeper the target; 4 mm did not click, 20 mm did on hardware 2026-12-05)
@@ -134,9 +146,12 @@ PARAMS = {
     # fingertip target at that level: pick of a level-L cube AND place that puts the held cube at level L
     # (place on a level-(L-1) cube, or level 1 on the desk). Hardware 2026-12-05: level-1 grabs held the top back
     # corner -> [+1, 0, -1.5] cm; with it green-on-red (level 2) was good. Same offset at every level (user).
-    'grasp_offset_l1': [0.010, 0.0, -0.015],
-    'grasp_offset_l2': [0.010, 0.0, -0.015],
-    'grasp_offset_l3': [0.010, 0.0, -0.015],
+    # 2026-12-10: forward part removed (+1 cm -> 0). It compensated the back-corner grabs caused by the
+    # wrist-roll bug; with the wrist fixed the user reports grabs "too forward". Tune from the launch line:
+    # grasp_fwd:=<m> grasp_down:=<m> (skill_server params, applied to all three levels).
+    'grasp_offset_l1': [0.0, 0.0, -0.015],
+    'grasp_offset_l2': [0.0, 0.0, -0.015],
+    'grasp_offset_l3': [0.0, 0.0, -0.015],
     'calib_grip_pulse': 430,   # arm_calib: gripper open just wider than a cube (held cube reads ~510)
     # arm sags when stretched: fingertips end lower the further out (real robot 2026-12-05, 16.5 cm desk:
     # 0 mm at 0.20 m, ~5 mm at 0.27 m, ~10 mm at 0.34 m) -> command this much higher per m beyond r0
@@ -231,6 +246,7 @@ class Manipulation:
         self.lock = threading.Lock()
         self.holding = None             # colour held, 'unknown', or None
         self.button_seen = {}           # zone -> map xy where YOLO saw the button as a red 'cube' (scan_zone)
+        self.zone_layout = {}           # zone -> 'normal' | 'box' (set by skill_server after each fine dock)
         self.world = None               # last /world_model/items dict
         self.last_scan = {}             # zone -> list of cube detections (map frame) from our last scan
         self._cubes = []                # (t_recv, [det dicts]) from /yolo_detector/cubes
@@ -348,7 +364,7 @@ class Manipulation:
         yaw = (yaw + math.pi / 4) % (math.pi / 2) - math.pi / 4
         return yaw, f'{l1 * 1000:.0f}x{l2 * 1000:.0f} mm'
 
-    def _cv_top_center(self, p_base, color, level, yaw=None, frame=None, q=None):
+    def _cv_top_center(self, p_base, color, level, yaw=None, frame=None, q=None, top_z=None):
         """Cube centre xy (base frame) from the colour blob in the current close-up image, or (None, why).
         Independent of YOLO. The blob = top face + the side faces the camera sees; projected onto the top
         plane the side faces only stretch it TOWARD the camera, so the blob's far edge is the top face's far
@@ -359,7 +375,7 @@ class Manipulation:
         if frame is None or q is None or color not in COLORS:
             return None, 'no image'
         fz, cs = self.p['floor_z'], self.p['cube_size']
-        top = fz + level * cs
+        top = fz + level * cs if top_z is None else float(top_z)   # top_z: cube standing on something else (box)
         C = arm.fk(q, 'cam')
         pr = arm.project(q, [p_base[0], p_base[1], top])
         if pr is None:
@@ -410,6 +426,213 @@ class Manipulation:
             return None, f'blob {wid * 1000:.0f} mm wide is not a cube'
         mid = float(np.percentile(pw, 98) + np.percentile(pw, 2)) / 2
         return (far - half) * vdir + mid * wdir, f'blob {wid * 1000:.0f} mm wide'
+
+    def _find_hole(self, p_prior, top, frame=None, q=None, max_dist=0.07):
+        """The box's dark opening in the current image: (centre xy in base, yaw in [-45, 45) deg as rad,
+        (size along its two edges, m)) or (None, why). The opening lies in the plane z = top (box top).
+        p_prior: where it should be (base xy). Dark = much darker than the box top around it and not coloured
+        (a cube's shaded side is dark too, but saturated)."""
+        import cv2
+        frame = self._rgb_frame() if frame is None else frame
+        q = self.io.joints() if q is None else q
+        if frame is None or q is None:
+            return None, 'no image'
+        C = arm.fk(q, 'cam')
+        pr = arm.project(q, [p_prior[0], p_prior[1], top])
+        if pr is None:
+            return None, 'behind camera'
+        u, v, d = pr
+        h, w = frame.shape[:2]
+        px_per_m = arm.CAM_K[0, 0] / d
+        r = int(max_dist * px_per_m + 0.03 * px_per_m)
+        x0, x1, y0, y1 = max(0, int(u) - r), min(w, int(u) + r), max(0, int(v) - r), min(h, int(v) + r)
+        if x1 - x0 < 20 or y1 - y0 < 20:
+            return None, 'off image'
+        hsv = cv2.cvtColor(cv2.GaussianBlur(frame[y0:y1, x0:x1], (3, 3), 0), cv2.COLOR_BGR2HSV)
+        S, V = hsv[..., 1].astype(int), hsv[..., 2].astype(int)
+        plain = S < 90
+        if plain.sum() < 50:
+            return None, 'no box surface in view'
+        ref = float(np.percentile(V[plain], 75))                 # brightness of the box top
+        mask = ((V < 0.5 * ref) & (S < 110)).astype(np.uint8) * 255
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        Kinv = np.linalg.inv(arm.CAM_K)
+        want = sorted(float(v) for v in self.p['hole_size'])
+        best, why = None, 'no dark square of the right size'
+        for c in cnts:
+            if cv2.contourArea(c) < 0.25 * (want[0] * px_per_m) ** 2:
+                continue
+            xb, yb, wb, hb = cv2.boundingRect(c)
+            if xb <= 0 or yb <= 0 or xb + wb >= x1 - x0 - 1 or yb + hb >= y1 - y0 - 1:
+                continue                                         # touches the window border: not the whole opening
+            box = cv2.boxPoints(cv2.minAreaRect(c)) + [x0, y0]
+            pts = [arm.ray_floor_hit(C, Kinv @ np.array([bu, bv, 1.0]), top) for bu, bv in box]
+            if any(p is None for p in pts):
+                continue
+            pts = np.array(pts)[:, :2]
+            e1, e2 = pts[1] - pts[0], pts[2] - pts[1]
+            l1, l2 = float(np.linalg.norm(e1)), float(np.linalg.norm(e2))
+            lo_, hi_ = sorted((l1, l2))
+            if not (0.75 * want[0] < lo_ and hi_ < 1.35 * want[1]):
+                why = f'dark blob {l1 * 1000:.0f} x {l2 * 1000:.0f} mm is not the opening'
+                continue
+            cen = pts.mean(0)
+            dist = float(np.linalg.norm(cen - np.asarray(p_prior[:2], float)))
+            if dist > max_dist:
+                continue
+            yaw = math.atan2(e1[1], e1[0])
+            yaw = (yaw + math.pi / 4) % (math.pi / 2) - math.pi / 4
+            if best is None or dist < best[3]:
+                best = (cen, yaw, (l1, l2), dist)
+        if best is None:
+            return None, why
+        return best[:3], f'opening {best[2][0] * 1000:.0f} x {best[2][1] * 1000:.0f} mm, {best[3] * 100:.1f} cm from the expected spot'
+
+    def _hole_prior(self, zone, Tbm):
+        """Where the hole should be (base xy): world-model hole of this zone, else the box geometry."""
+        item, pb = self._nearest(self._items('hole', zone), Tbm)
+        if item is not None and pb is not None and 0.15 < pb[0] < 0.45 and abs(pb[1]) < 0.2:
+            return np.array([pb[0], pb[1]]), 'world model'
+        return np.array([self.p['hole_desk_front_x'] + self.p['hole_from_front'], 0.0]), 'box geometry'
+
+    def _place_in_hole(self, zone, Tmb):
+        """Put the held cube into the box opening. Everything is measured RELATIVE in one camera view, so the
+        arm's absolute error cancels:
+          1. look at the box top: find the opening (dark square);
+          2. put the cube down on the box top beside the opening, turned like the opening;
+          3. grasp + release it once at that spot (the jaws centre and square it), then look again: the image
+             now shows cube AND opening -> exact shift and turn still needed;
+          4. grasp again at the same spot, lift a little, move by exactly that shift (same arm tilt), turn,
+             lower into the opening, release;
+          5. look: the cube must not stick out of the box top.
+        NOT TESTED ON HARDWARE (written 2026-12-10 from the box drawing): watch the first runs."""
+        Tbm = np.linalg.inv(Tmb)
+        placed = self.holding
+        color = placed if placed in COLORS else None
+        if color is None:
+            return False, 'place_on hole needs a known cube colour in the gripper (pick it with the pick skill)'
+        cs = self.p['cube_size']
+        top = self.table_height + float(self.p['hole_box_height'])      # box top (base z)
+        base_z = top + (self.p['floor_z'] - self.table_height)          # "fingertips touch" height on the box top
+        gh, off = self.p['grasp_height'], self._level_offset(1)
+        prior, src = self._hole_prior(zone, Tbm)
+        log = self.log
+
+        def look(p_xy):
+            q = arm.closeup_pose(np.array([p_xy[0], p_xy[1], top]))
+            if q is None:
+                return False
+            self._move(q, 1.0)
+            self._sleep(self.p['settle'])
+            return True
+
+        def ik(p_xy, z, yaw, tilt=None):
+            p = self._calib_apply(np.array([p_xy[0], p_xy[1], z])) if self.calib else np.array([p_xy[0], p_xy[1], z])
+            tilts = (tilt,) if tilt is not None else (0, 10, 20, 30, 40, 50)
+            q, t = arm.ik_down(p, tilts=tilts, yaw=yaw)
+            if q is None and tilt is not None:
+                q, t = arm.ik_down(p, yaw=yaw)                         # other tilt rather than no solution
+            return q, t
+
+        # 1. find the opening
+        if not look(prior):
+            self.arm_default()
+            return False, f'hole: no camera pose for the box top at ({prior[0]:.2f}, {prior[1]:.2f})'
+        hole, hmsg = self._find_hole(prior, top)
+        if hole is None:
+            self.arm_default()
+            return False, f'hole not found on the box top ({hmsg}; looked near ({prior[0]:.2f}, {prior[1]:.2f}) from {src})'
+        hc, hyaw, hsize = hole
+        log.info(f'[hole] {hmsg}; centre ({hc[0]:.3f}, {hc[1]:.3f}), turned {math.degrees(hyaw):.0f} deg')
+        # 2. staging spot beside the opening (sideways: same reach -> same arm tilt and sag as at the hole)
+        side = -1.0 if hc[1] > 0 else 1.0
+        st = np.array([hc[0], hc[1] + side * self.p['hole_stage_offset']])
+        z_rel = base_z + self.p['place_clearance'] + gh + off[2]
+        z_grasp = base_z + gh + off[2]
+        q_rel, tilt = ik(st, z_rel, hyaw)
+        q_gr, _ = ik(st, z_grasp, hyaw, tilt)
+        q_up, _ = ik(st, z_rel + 0.05, hyaw, tilt)
+        if q_rel is None or q_gr is None or q_up is None:
+            self.arm_default()
+            return False, f'hole: staging spot ({st[0]:.2f}, {st[1]:.2f}) on the box top is out of reach ({tilt})'
+        self._move(q_up, 1.2)
+        self._move(q_rel, 1.2, check_path=False)
+        self._gripper(self.p['release_pulse'], 0.8)
+        self._sleep(0.3)
+        # 3. centring grasp (jaws square and centre the cube), release, look
+        self._move(q_gr, 0.6, check_path=False)
+        self._gripper(arm.GRIPPER_CLOSE, 0.9)
+        self._sleep(0.2)
+        self._gripper(self.p['release_pulse'], 0.8)
+        self._sleep(0.3)
+        self._move(q_up, 1.0, check_path=False)
+        self.holding = None
+        if not look(hc):
+            self.arm_default()
+            return False, 'hole: no camera pose for the second look (cube left on the box top)'
+        hole2, h2msg = self._find_hole(hc, top)
+        cc, cmsg = self._cv_top_center(np.array([st[0], st[1], top + cs / 2]), color, 1, yaw=hyaw, top_z=top + cs)
+        if hole2 is None or cc is None:
+            self.arm_default()
+            return False, (f'hole: second look failed (opening: {h2msg}; cube: {cmsg}); the {color} cube is on the box '
+                           f'top beside the hole')
+        h2c, h2yaw, _ = hole2
+        shift = h2c - cc
+        dist = float(np.linalg.norm(shift))
+        log.info(f'[hole] cube at ({cc[0]:.3f}, {cc[1]:.3f}), opening at ({h2c[0]:.3f}, {h2c[1]:.3f}): '
+                 f'move ({shift[0] * 1000:+.0f}, {shift[1] * 1000:+.0f}) mm')
+        if not (0.02 < dist < self.p['hole_max_shift']):
+            self.arm_default()
+            return False, f'hole: measured shift {dist * 100:.1f} cm makes no sense; cube left on the box top'
+        # 4. same grasp again, lift, move by exactly the measured shift, lower into the opening
+        self._gripper(self.p['release_pulse'], 0.4)
+        self._move(q_up, 1.2)
+        self._move(q_gr, 1.0, check_path=False)
+        self._gripper(arm.GRIPPER_CLOSE, 1.0)
+        self._sleep(0.3)
+        held, g = self._gripper_held()
+        if held is False:
+            self._gripper(arm.GRIPPER_OPEN)
+            self._move(q_up, 1.0, check_path=False)
+            self.arm_default()
+            return False, f'hole: could not re-grasp the cube beside the hole (gripper {g})'
+        self.holding = placed
+        tgt = st + shift                                       # commanded target = staging command + measured shift
+        z_hover = z_grasp + 0.025
+        z_in = base_z - self.p['hole_insert_depth'] + gh + off[2]
+        q_lift, _ = ik(st, z_hover, hyaw, tilt)
+        q_over, _ = ik(tgt, z_hover, h2yaw, tilt)
+        q_in, _ = ik(tgt, z_in, h2yaw, tilt)
+        q_out, _ = ik(tgt, z_hover + 0.04, h2yaw, tilt)
+        if any(v is None for v in (q_lift, q_over, q_in, q_out)):
+            self.arm_default()
+            return False, 'hole: the move over the opening is out of reach (still holding the cube)'
+        self._move(q_lift, 0.8, check_path=False)
+        self._move(q_over, 1.2, check_path=False)
+        self._sleep(0.3)
+        self._move(q_in, 1.5, check_path=False)
+        self._gripper(self.p['release_pulse'], 0.8)
+        self._sleep(0.4)
+        self.holding = None
+        self._move(q_out, 1.0, check_path=False)
+        # 5. did it go in? a cube stuck on the rim shows its colour beyond the opening's outline
+        verdict = 'not checked'
+        if look(h2c):
+            pc, why = self._cv_top_center(np.array([h2c[0], h2c[1], top]), color, 1, yaw=h2yaw, top_z=top + cs / 2)
+            if pc is None:
+                verdict = 'cube no longer visible at the box top: in the hole'
+            else:
+                verdict = f'{color} still visible at the opening ({why}, {np.linalg.norm(pc - h2c) * 1000:.0f} mm off)'
+                self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
+                return False, f'hole NOT verified: {verdict}'
+        self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
+        pm = self._apply(Tmb, [h2c[0], h2c[1], top])
+        self._publish([{'label': f'cube_{placed}', 'zone': zone, 'x': round(float(pm[0]), 4), 'y': round(float(pm[1]), 4),
+                        'z': round(float(pm[2]), 4), 'conf': 0.6, 'source': 'place', 'in_hole': True}])
+        return True, (f'placed {placed} in the hole at map ({pm[0]:.2f}, {pm[1]:.2f}) [{hmsg}; shift '
+                      f'({shift[0] * 1000:+.0f}, {shift[1] * 1000:+.0f}) mm; {verdict}]')
 
     def _info_cb(self, m):
         if self._depth_K is None:
@@ -1256,6 +1479,15 @@ class Manipulation:
                         'y': round(float(pm[1]), 4), 'z': round(float(pm[2]), 4),
                         'conf': round(float(c['conf']), 3), 'source': 'yolo', 'level_checked': True,
                         'hits': int(c['n'])})
+        # box layout (the lidar no longer sees the back wall: skill_server fine dock): this zone holds the
+        # hole box, whether or not Gemini spotted the opening. Publish it at the place the box geometry gives.
+        if zone and self.zone_layout.get(zone) == 'box' and self.table_height > 0.02:
+            hx = self.p['hole_desk_front_x'] + self.p['hole_from_front']
+            top = self.table_height + float(self.p['hole_box_height'])
+            pm = self._apply(Tmb, [hx, 0.0, top])
+            out.append({'label': 'hole', 'zone': zone, 'x': round(float(pm[0]), 4), 'y': round(float(pm[1]), 4),
+                        'z': round(float(pm[2]), 4), 'conf': 0.7, 'source': 'layout'})
+            notes.append('desk is in the box layout: hole marked from the box geometry')
         self._publish(out)
         self.last_scan[zone] = out
         ok_home, m_home = self.arm_default()
@@ -1450,6 +1682,8 @@ class Manipulation:
             support_top = fz + level * cs          # top face of the target (tower height from the level)
             spot = np.array([pb[0], pb[1], support_top])
             info += f'; target level {level}, top z {support_top:.3f}'
+        elif target == 'hole' and self.p['hole_precise'] and not self.dry_run and self.table_height > 0.02:
+            return self._place_in_hole(zone, Tmb)
         elif target == 'hole':
             item, pb = self._nearest(self._items('hole', zone), Tbm)
             if item is None:

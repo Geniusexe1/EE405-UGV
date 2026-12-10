@@ -23,7 +23,7 @@ def setup(context):
         if n == 'skill_server':
             out.append(Node(package='team5_sim', executable='sim_skill_server', name='skill_server', output='screen',
                             parameters=[{'scans_dir': LaunchConfiguration('scans_dir').perform(context),
-                                         'reach_dr': 0.0, 'arm_calib_file': ''}]))   # sim arm is exact
+                                         'reach_dr': 0.0, 'hole_precise': False, 'arm_calib_file': ''}]))   # sim arm is exact
         elif n == 'tts_node':   # sim: no sound, no HTTP port (the real tts_node may hold 8766)
             out.append(Node(package='demo_mission', executable=n, name=n, output='screen',
                             parameters=[{'player': LaunchConfiguration('tts_player').perform(context),

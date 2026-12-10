@@ -19,6 +19,8 @@ Args:
   skip_explore (false)  plan from the current world model (no goto/scan of the zones)
   return_home (true)    goto home (the start pose) at the end of every mission, also a failed one
   table_height (0.165)  zone table height in m (measured 2026-12-04); 0 = items on the floor
+  hole_precise (true)   place_on hole: camera-relative insertion into the box opening (false = old simple drop)
+  grasp_fwd (0.0), grasp_down (0.015)  grab point vs the calibrated spot, metres (too far forward -> negative grasp_fwd)
   wrist_sign (1.0), wrist_offset_deg (0.0)   real wrist vs the arm model: see scripts/wrist_test.py
 """
 from typing import List
@@ -41,6 +43,9 @@ def generate_launch_description():
         DeclareLaunchArgument('skip_explore', default_value='false'),
         DeclareLaunchArgument('return_home', default_value='true'),
         DeclareLaunchArgument('table_height', default_value='0.165'),
+        DeclareLaunchArgument('hole_precise', default_value='true'),
+        DeclareLaunchArgument('grasp_fwd', default_value='0.0'),
+        DeclareLaunchArgument('grasp_down', default_value='0.015'),
         DeclareLaunchArgument('wrist_sign', default_value='1.0'),
         DeclareLaunchArgument('wrist_offset_deg', default_value='0.0'),
     ]
@@ -51,6 +56,9 @@ def generate_launch_description():
 
     return LaunchDescription(args + [
         node('skill_server', [{'table_height': ParameterValue(LC('table_height'), value_type=float),
+                               'hole_precise': ParameterValue(LC('hole_precise'), value_type=bool),
+                               'grasp_fwd': ParameterValue(LC('grasp_fwd'), value_type=float),
+                               'grasp_down': ParameterValue(LC('grasp_down'), value_type=float),
                                'wrist_sign': ParameterValue(LC('wrist_sign'), value_type=float),
                                'wrist_offset_deg': ParameterValue(LC('wrist_offset_deg'), value_type=float)}],
              condition=IfCondition(LC('skill_server'))),

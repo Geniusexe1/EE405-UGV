@@ -52,9 +52,9 @@ SR = 16000
 FRAME = 480  # 30 ms @ 16 kHz
 
 COLORS = ['red', 'green', 'blue']
-# Candidate picture names (the 9 real ones are not fixed yet; override with param `picture_names`).
-DEFAULT_PICTURES = ['horse', 'elephant', 'giraffe', 'lion', 'cat', 'dog', 'rabbit', 'bird', 'fish',
-                    'cow', 'pig', 'sheep', 'monkey', 'bear', 'tiger', 'duck', 'zebra', 'chicken']
+# The 9 arena pictures (Zone_Figures.pdf, 2026-12-08). The first 9 go into the whisper prompt, so these
+# MUST be the real ones: the old list had elephant/giraffe/lion and no apple/bicycle/airplane/zebra.
+DEFAULT_PICTURES = ['horse', 'apple', 'cat', 'bicycle', 'cow', 'bird', 'zebra', 'dog', 'airplane']
 DOMAIN_WORDS = set(COLORS + ['cube', 'cubes', 'block', 'stack', 'place', 'put', 'pick', 'next', 'hole',
                              'button', 'press', 'push', 'zone', 'go', 'move', 'on', 'top'])
 
@@ -76,16 +76,24 @@ FIXES = [  # common whisper confusions in this domain
     (r'\b(read|rad|rid)\b(?=\s+(cube|block|one)\b)', 'red'),
     (r'\bblew\b', 'blue'), (r'\bgrey?n\b', 'green'),
     (r'\bq(?:ue)?be?s?\b|\bcubic\b|\bkube\b|\bcoob\b', 'cube'),
+    (r'\b(red|green|blue)\s+(?:queues?|cues?|cubed|cub|tube)\b', r'\1 cube'),   # only right after a colour
     (r'\b(stuck|sack|snack|stag)\b', 'stack'), (r'\bwhole\b', 'hole'),
     (r'\bzones\b', 'zone'),
+    (r'\bzebr[oe]s?\b|\bzeebra\b', 'zebra'), (r'\baero ?plane\b|\bair plane\b', 'airplane'),
 ]
 
 
 def fix_words(text):
     """Apply FIXES (case-insensitive) but keep the sentence as is: 'Sack blue on red' -> 'stack blue on red'.
-    This is what goes to /mission/command (unless publish_normalized)."""
+    This is what goes to /mission/command (unless publish_normalized).
+    Zone numbers become digits ('zone three' / 'zone number two' / 'zone to' -> 'zone 3' / 'zone 2'):
+    whisper writes them as words and the planner's command parser only reads digits (selftest 12-10:
+    'bring the red cube to zone three' was not understood)."""
     for pat, rep in FIXES:
         text = re.sub(pat, rep, text, flags=re.I)
+    text = re.sub(r'\b(zone)[\s_-]*(?:number\s+)?(one|won|two|too|to|three|tree|free|first|second|third)\b'
+                  r'(?!\s+(?:the|a|an)\b)',
+                  lambda m: f'{m.group(1)} {NUM[m.group(2).lower()]}', text, flags=re.I)
     return text
 
 
@@ -641,8 +649,8 @@ def main():
             if is_hallucination(raw):
                 raw = ''
             norm = normalize(raw)
-            info.update(text=raw, normalized=norm, backend=backend, audio_s=round(len(pcm) / SR, 2),
-                        latency_s=round(dt, 2), published=False)
+            info.update(text=raw, normalized=norm, command=fix_words(raw), backend=backend,
+                        audio_s=round(len(pcm) / SR, 2), latency_s=round(dt, 2), published=False)
             self.get_logger().info(f'ASR [{source}, {backend} {len(pcm) / SR:.1f}s audio, {dt:.2f}s]: "{raw}"')
             if self.save_dir:
                 os.makedirs(self.save_dir, exist_ok=True)

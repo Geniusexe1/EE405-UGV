@@ -334,3 +334,56 @@ def test_calibration_drops_a_point_the_others_contradict():
     pts[12][3] -= 0.04                      # the bad one
     keep, dropped = calib_inliers(pts)
     assert [i for i, _ in dropped] == [12] and len(keep) == 14
+
+
+def _render_box_top(q, hole_xy, hole_yaw, top, size=(0.0335, 0.0345), cube=None):
+    """640x360 view of the hole box from arm pose q: light box top with the dark opening, optional cube on it."""
+    import cv2
+    import numpy as np
+    from demo_mission import arm
+    img = np.full((360, 640, 3), 60, np.uint8)
+    px = lambda x, y, z: np.array(arm.project(q, [x, y, z])[:2])  # noqa: E731
+    boxc = [(hole_xy[0] - 0.10, -0.15), (hole_xy[0] + 0.10, -0.15), (hole_xy[0] + 0.10, 0.15), (hole_xy[0] - 0.10, 0.15)]
+    cv2.fillConvexPoly(img, np.array([px(x, y, top) for x, y in boxc]).astype(np.int32), (200, 205, 210))
+    c, s = np.cos(hole_yaw), np.sin(hole_yaw)
+    hc = [(hole_xy[0] + c * dx - s * dy, hole_xy[1] + s * dx + c * dy) for dx, dy in
+          ((-size[0] / 2, -size[1] / 2), (size[0] / 2, -size[1] / 2), (size[0] / 2, size[1] / 2), (-size[0] / 2, size[1] / 2))]
+    cv2.fillConvexPoly(img, np.array([px(x, y, top) for x, y in hc]).astype(np.int32), (18, 18, 20))
+    if cube is not None:
+        sub = _render_cube(q, cube[:2], cube[2], top)
+        m = (sub != 90).any(axis=2)
+        img[m] = sub[m]
+    return img
+
+
+def test_hole_opening_found_on_the_box_top():
+    """place_on hole, step 1 and 3: the dark opening (33.5 x 34.5 mm) and the cube beside it are located in
+    ONE image to about 1.5 mm, so the shift between them does not depend on the arm's absolute accuracy."""
+    import numpy as np
+    from types import SimpleNamespace
+    from demo_mission import arm
+    from demo_mission import skills_impl as si
+    m = object.__new__(si.Manipulation)
+    m.p = dict(si.PARAMS)
+    m.p['floor_z'] = 0.172
+    top = 0.165 + 0.08
+    worst = worst_yaw = worst_rel = 0.0
+    for hx, hy, hyaw in ((0.285, 0.0, 0.0), (0.27, 0.02, 4.0), (0.30, -0.025, -5.0), (0.29, 0.01, 2.0)):
+        q = arm.closeup_pose(np.array([hx, hy, top]))
+        assert q is not None
+        m.io = SimpleNamespace(joints=lambda q=q: q)
+        cube = (hx + 0.004, hy + 0.055, np.radians(hyaw + 3.0))
+        img = _render_box_top(q, (hx, hy), np.radians(hyaw), top, cube=cube)
+        hole, why = m._find_hole(np.array([hx + 0.03, hy - 0.02]), top, frame=img)     # prior is 3.6 cm off
+        assert hole is not None, why
+        c, yaw, size = hole
+        worst = max(worst, float(np.hypot(c[0] - hx, c[1] - hy)))
+        worst_yaw = max(worst_yaw, abs(np.degrees(yaw) - hyaw))
+        assert 0.030 < min(size) and max(size) < 0.039, size
+        pc, why = m._cv_top_center(np.array([cube[0] + 0.006, cube[1] - 0.005, top + 0.015]), 'red', 1, yaw=cube[2],
+                                   frame=img, top_z=top + 0.03)
+        assert pc is not None, why
+        rel = (c - pc) - (np.array([hx, hy]) - np.array(cube[:2]))                   # error of the measured SHIFT
+        worst_rel = max(worst_rel, float(np.linalg.norm(rel)))
+    assert worst < 0.0015 and worst_yaw < 3.0, (worst, worst_yaw)
+    assert worst_rel < 0.004, worst_rel

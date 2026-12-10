@@ -11,6 +11,7 @@ Run:
   python3 pc_mic_client.py --robot 10.249.39.111 --play-tts       # also play the robot's speech on this PC
   python3 pc_mic_client.py --list-devices                         # pick an input with --device <index>
   python3 pc_mic_client.py --robot 10.249.39.111 --wav test.wav   # send a file (test, no mic)
+  python3 pc_mic_client.py --robot 10.249.39.111 --check          # connection test only: ASR + robot speech
   --no-publish: only transcribe, don't send to the mission.   Ctrl+C quits.
 """
 import argparse
@@ -140,6 +141,9 @@ def send(robot, port, wav_bytes, publish=True, timeout=60):
     sent = 'sent to mission' if j.get('published') else 'NOT a command (not published)'
     print(f'  "{j.get("text", "")}"   [{j.get("backend")}, asr {j.get("latency_s")} s, round trip {dt:.2f} s, '
           f'{sent}]')
+    cmd = j.get('command')
+    if cmd and cmd != j.get('text'):
+        print(f'  robot reads it as: "{cmd}"')
     return j
 
 
@@ -170,6 +174,50 @@ def tts_player(robot, port, stop):
             time.sleep(2.0)  # robot/tts_node not up (yet)
 
 
+def check(robot, port, tts_port):
+    """Connection test without a microphone: asr_node health, a silent clip through /transcribe, and the
+    robot-speech endpoint used by --play-tts. Returns True if everything answered."""
+    ok = True
+    try:
+        h = requests.get(f'http://{robot}:{port}/health', timeout=5).json()
+        print(f'[ok]   speech recognition: http://{robot}:{port}  (backend {h.get("backend")})')
+    except Exception as e:
+        print(f'[FAIL] speech recognition: http://{robot}:{port}/health -> {type(e).__name__}. On the robot: '
+              f'ros2 launch demo_mission mission.launch.py asr:=true ; same network? firewall?')
+        return False
+    try:
+        r = requests.post(f'http://{robot}:{port}/transcribe?publish=0', data=to_wav(np.zeros(16000, np.int16), 16000),
+                          headers={'Content-Type': 'audio/wav'}, timeout=30)
+        j = r.json()
+        print(f'[ok]   upload works (1 s of silence -> "{j.get("text", "")}" {j.get("error", "")})')
+    except Exception as e:
+        ok = False
+        print(f'[FAIL] upload: {type(e).__name__}: {e}')
+    try:
+        r = requests.get(f'http://{robot}:{tts_port}/tts/latest', params={'after': -1, 'wait': 0}, timeout=5)
+        if r.status_code == 200:
+            with wave.open(io.BytesIO(r.content), 'rb') as w:
+                dur = w.getnframes() / w.getframerate()
+            from urllib.parse import unquote
+            print(f'[ok]   robot speech: last sentence "{unquote(r.headers.get("X-TTS-Text", ""))}" ({dur:.1f} s of audio)')
+        else:
+            print(f'[ok]   robot speech endpoint answers (HTTP {r.status_code}: nothing spoken yet)')
+    except Exception as e:
+        ok = False
+        print(f'[FAIL] robot speech: http://{robot}:{tts_port}/tts/latest -> {type(e).__name__} (is tts_node running?)')
+    try:
+        sd = need_sd()
+        info = sd.query_devices(None, 'input')
+        print(f'[ok]   microphone on this PC: {info["name"]} @ {int(info["default_samplerate"])} Hz')
+    except SystemExit as e:
+        ok = False
+        print(f'[FAIL] microphone: {e}')
+    except Exception as e:
+        ok = False
+        print(f'[FAIL] microphone: {type(e).__name__}: {e} (try --list-devices)')
+    return ok
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--robot', help='robot IP / hostname')
@@ -181,6 +229,7 @@ def main():
     ap.add_argument('--wav', nargs='+', help='send these WAV files instead of recording')
     ap.add_argument('--play-tts', action='store_true', help="play the robot's speech on this PC")
     ap.add_argument('--no-publish', action='store_true', help='only transcribe (test)')
+    ap.add_argument('--check', action='store_true', help='test the connection (ASR, robot speech, mic) and exit')
     a = ap.parse_args()
 
     if a.list_devices:
@@ -190,6 +239,9 @@ def main():
         return
     if not a.robot:
         ap.error('--robot <ip> is required')
+
+    if a.check:
+        sys.exit(0 if check(a.robot, a.port, a.tts_port) else 1)
 
     try:
         h = requests.get(f'http://{a.robot}:{a.port}/health', timeout=5).json()

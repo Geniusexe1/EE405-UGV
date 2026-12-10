@@ -142,6 +142,7 @@ class SkillServer(Node):
         # fine dock failed (no recorded layout matches; record both: zone_recorder 1/2/3 and 1r/2r/3r)
         # then: something straight ahead nearer than desk_split = a desk it can't see under -> dock_gap from it
         self.dock_gap = p('dock_gap', 0.02).value            # wanted robot front -> desk front
+        self.zone_layout = {}      # zone -> 'normal' | 'box' (desk rotated, hole box on it), from the last fine dock
         self.desk_split = p('desk_split', 0.25).value
         self.desk_probe_hw = p('desk_probe_half_width', 0.08).value
         self.fine_speed = p('fine_speed', 0.04).value          # m/s per pulse (raised if it stalls)
@@ -187,6 +188,12 @@ class SkillServer(Node):
                                           'z_sag_per_m': p('z_sag_per_m', 0.075).value,
                                           'button_height': p('button_height', 0.040).value,
                                           'press_depth': p('press_depth', 0.022).value})
+        self.manip.p['hole_precise'] = bool(p('hole_precise', True).value)   # camera-relative hole insertion
+        # grab point tuning without editing code: metres forward (+ = away from the robot) and down
+        gf, gd = float(p('grasp_fwd', 0.0).value), float(p('grasp_down', 0.015).value)
+        for lv in (1, 2, 3):
+            self.manip.p[f'grasp_offset_l{lv}'] = [gf, 0.0, -gd]
+        self.get_logger().info(f'grab offset: {gf * 1000:+.0f} mm forward, {gd * 1000:.0f} mm down (all levels)')
         # real wrist vs the arm model (scripts/wrist_test.py): direction and zero of servo 5
         from demo_mission import arm as _arm
         _arm.WRIST_SIGN = float(p('wrist_sign', 1.0).value)
@@ -512,10 +519,20 @@ class SkillServer(Node):
                 if not good:
                     stats = ', '.join(f'{t[0]} rmse {t[6] * 100:.1f} cm {t[7]:.0%}' for t in tried)
                     return False, f'fine dock: poor scan match ({stats} inliers)'
-                layout, ref, pose, x, y, th, rmse, frac = max(good, key=lambda t: t[7])
+                # Which desk layout is this? The inlier share cannot tell: a box-layout scan is a SUBSET of
+                # the normal one (both match ~100 %). The back wall can: with the normal desk the lidar sees
+                # it under the desk (26-27 points straight ahead in every recorded scan), the rotated desk
+                # with the hole box hides it (0 points).
+                n_front = int(((np.abs(cur[:, 1]) < 0.12) & (cur[:, 0] - self.hl > 0.18)
+                               & (cur[:, 0] - self.hl < 0.50)).sum())
+                want = 'normal' if n_front >= 8 else 'box'
+                pick = [t for t in good if t[0] == want] or good
+                layout, ref, pose, x, y, th, rmse, frac = max(pick, key=lambda t: t[7])
+                self.zone_layout[zone] = want
+                self.manip.zone_layout = dict(self.zone_layout)
                 if len(refs) > 1:
-                    self.get_logger().info(f'[fine] {zone}: {layout} desk layout ('
-                                           + ', '.join(f'{t[0]} {t[7]:.0%}' for t in tried) + ' inliers)')
+                    self.get_logger().info(f'[fine] {zone}: {want} desk layout ({n_front} lidar points on the back '
+                                           f'wall; ' + ', '.join(f'{t[0]} {t[7]:.0%}' for t in tried) + ' inliers)')
             else:
                 x, y, th, rmse, frac = icp_2d(cur, ref)
             if rmse > 0.03 or frac < 0.5:
