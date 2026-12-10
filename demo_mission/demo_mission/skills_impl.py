@@ -107,11 +107,15 @@ PARAMS = {
     'droop_check': True,         # measure the elbow droop from the opening's apparent size before every insertion
     'droop_max_step': 5.0,       # deg, largest change of the joint-3 offset one check may make
     'hole_stage_offset': 0.045,  # m, the cube is first put down this far beside the hole
-    'hole_side_tol': 0.0015,     # m, forward error cube vs opening that is corrected before the sideways move
+    'hole_side_tol': 0.006,      # m, forward error cube vs opening that is corrected by RE-PLACING the cube before the
+                                 # sideways move. Recording 12-11 02:17: a re-place lands +-5 mm from where it was
+                                 # meant (a +2 mm correction gave -6.4), so smaller errors go into the final move instead
+    'hole_bias': [-0.002, 0.0],  # m (forward, sideways) added to the final target
+    'hole_direct': False,        # True (or place_on "hole direct"): no staging, straight from the hand into the opening
     'hole_slow': 3.0,            # x: the moves of the hole routine take this many times longer than normal
     'hole_insert_depth': 0.0145,  # m, cube bottom this far below the box top when released (user 12-11: back to
                                  # 14.5 after trying 5 and 0)
-    'hole_tamp': True,           # after the release, press the cube down with the closed gripper
+    'hole_tamp': False,          # after the release, press the cube down with the closed gripper
     'hole_tamp_depth': 0.010,    # m, how far below "fingertips touch the box top" the press goes
     'hole_lift': 0.003,          # m, every grasp / put-down ON the box top is done this much higher: the
                                  # fingertips brushed the box (user 12-11: the gripper must not touch it)
@@ -641,6 +645,46 @@ class Manipulation:
         def mv(q, t, **k):                 # every move with the cube near the opening, slowed down (user 12-11)
             self._move(q, t * float(self.p['hole_slow']), **k)
 
+        if self.p['hole_direct']:
+            # DIRECT (experiment, user 12-11): no staging. One more look with the opening in the image centre (the
+            # view the arm calibration was measured in; the first look read it 2 cm further out), then straight in.
+            if look(hc):
+                h3, m3 = self._find_hole(hc, top, max_dist=0.06)
+                if h3 is not None:
+                    log.info(f'[hole] direct: centred look: {m3}; centre ({h3[0][0]:.3f}, {h3[0][1]:.3f}) (first look ({hc[0]:.3f}, {hc[1]:.3f}))')
+                    hc, hyaw = h3[0], h3[1]
+            tgt = np.asarray(hc, float) + np.asarray(self.p['hole_bias'], float)
+            z_grasp = base_z + gh + off[2]
+            z_in = base_z - float(self.p['hole_lift']) - self.p['hole_insert_depth'] + gh + off[2]
+            q_over, tilt = ik(tgt, z_grasp + 0.025, hyaw)
+            q_in, _ = ik(tgt, z_in, hyaw, tilt)
+            q_out, _ = ik(tgt, z_grasp + 0.065, hyaw, tilt)
+            if any(v is None for v in (q_over, q_in, q_out)):
+                self.arm_default()
+                return False, f'hole direct: the opening at ({tgt[0]:.2f}, {tgt[1]:.2f}) is out of reach (still holding the cube)'
+            log.info(f'[hole] direct: aiming at ({tgt[0]:.3f}, {tgt[1]:.3f}), tool tilt {tilt} deg')
+            mv(q_over, 1.2)
+            self._sleep(0.3)
+            mv(q_in, 1.5, check_path=False)
+            self._gripper(self.p['release_pulse'], 0.8)
+            self._sleep(0.4)
+            self.holding = None
+            mv(q_out, 1.0, check_path=False)
+            verdict = 'not checked'
+            if look(hc):
+                pc, why = self._cv_top_center(np.array([hc[0], hc[1], top]), color, 1, yaw=hyaw, top_z=top + cs / 2)
+                still, _ = self._find_hole(hc, top, max_dist=0.03)
+                if pc is not None and still is None:
+                    self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
+                    return False, (f'hole direct NOT verified: the {color} cube sits on the opening ({why}, '
+                                   f'{np.linalg.norm(pc - hc) * 1000:.0f} mm from its centre)')
+                verdict = 'opening still dark and open: cube is inside' if still is not None else 'cube no longer visible'
+            self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
+            pm = self._apply(Tmb, [hc[0], hc[1], top])
+            self._publish([{'label': f'cube_{placed}', 'zone': zone, 'x': round(float(pm[0]), 4), 'y': round(float(pm[1]), 4),
+                            'z': round(float(pm[2]), 4), 'conf': 0.6, 'source': 'place', 'in_hole': True}])
+            return True, f'placed {placed} in the hole DIRECTLY at base ({tgt[0]:.3f}, {tgt[1]:.3f}) [{verdict}]'
+
         # 2. staging spot BESIDE the opening (same distance from the robot). Hardware 2026-12-11: one 56 mm
         # diagonal move from there put green in, but red caught the rim, rolled 45 deg and wedged. Now (user's
         # idea): line up ONE axis first, the forward one, where cube and opening lie side by side in the image and
@@ -734,7 +778,9 @@ class Manipulation:
             self.arm_default()
             return False, f'hole: could not re-grasp the cube beside the hole (gripper {g})'
         self.holding = placed
-        tgt = st + shift                                       # commanded target = staging command + measured shift
+        # commanded target = staging command + measured shift, + bias (user 12-11: the far edge of the opening
+        # clipped the cube: aim 2 mm nearer to the robot)
+        tgt = st + shift + np.asarray(self.p['hole_bias'], float)
         z_hover = z_grasp + 0.025
         z_in = base_z - float(self.p['hole_lift']) - self.p['hole_insert_depth'] + gh + off[2]
         q_lift, _ = ik(st, z_hover, hyaw, tilt)
@@ -1900,6 +1946,10 @@ class Manipulation:
 
     def _place_on(self, arg, zone):
         target = arg.strip()
+        # "hole direct" = experiment: straight from the hand into the opening (no staging beside it)
+        self.p['hole_direct'] = target.replace('_', ' ').lower() == 'hole direct'
+        if self.p['hole_direct']:
+            target = 'hole'
         zone = self._zone(zone)
         self._set_support(zone)
         held, g = self._gripper_held()
