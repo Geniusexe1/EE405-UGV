@@ -104,10 +104,11 @@ PARAMS = {
     'hole_size': [0.0335, 0.0345],  # m, opening along x (toward the robot) and y
     'hole_stage_offset': 0.045,  # m, the cube is first put down this far beside the hole
     'hole_side_tol': 0.0015,     # m, forward error cube vs opening that is corrected before the sideways move
-    'hole_slow': 2.0,            # x: the moves of the hole routine take this many times longer than normal
-    'hole_insert_depth': 0.0,    # m, cube bottom this far below the box top when released: 0 = dropped from the
-                                 # surface level (user 12-11; was 14 mm: a cube
-                                 # caught on the rim was pushed down, rolled and wedged; released high it drops in)
+    'hole_slow': 3.0,            # x: the moves of the hole routine take this many times longer than normal
+    'hole_insert_depth': 0.0145,  # m, cube bottom this far below the box top when released (user 12-11: back to
+                                 # 14.5 after trying 5 and 0)
+    'hole_lift': 0.003,          # m, every grasp / put-down ON the box top is done this much higher: the
+                                 # fingertips brushed the box (user 12-11: the gripper must not touch it)
     'hole_max_shift': 0.09,    # m, refuse a relative move longer than this (something was measured wrong)
     'release_pulse': 330,      # gripper pulse to release (not fully open: don't knock neighbours)
     'press_depth': 0.022,      # m, tcp target below the button's top (real button is stiff, ~1 mm travel: the servos push
@@ -556,7 +557,7 @@ class Manipulation:
             return False, 'place_on hole needs a known cube colour in the gripper (pick it with the pick skill)'
         cs = self.p['cube_size']
         top = self.table_height + float(self.p['hole_box_height'])      # box top (base z)
-        base_z = top + self.floor_off                                   # "fingertips touch" height on the box top
+        base_z = top + self.floor_off + float(self.p['hole_lift'])      # "fingertips touch" height on the box top, + margin
         gh, off = self.p['grasp_height'], self._level_offset(1)
         prior, src = self._hole_prior(zone, Tbm)
         log = self.log
@@ -685,7 +686,7 @@ class Manipulation:
         self.holding = placed
         tgt = st + shift                                       # commanded target = staging command + measured shift
         z_hover = z_grasp + 0.025
-        z_in = base_z - self.p['hole_insert_depth'] + gh + off[2]
+        z_in = base_z - float(self.p['hole_lift']) - self.p['hole_insert_depth'] + gh + off[2]
         q_lift, _ = ik(st, z_hover, hyaw, tilt)
         q_over, _ = ik(tgt, z_hover, yaw_cmd, tilt)
         q_in, _ = ik(tgt, z_in, yaw_cmd, tilt)
@@ -1122,7 +1123,7 @@ class Manipulation:
     # ======================= motion =======================
     def _duration(self, q0, q1, min_d=1.0, max_d=3.0):
         dp = np.abs(arm.q_to_pulses(q1) - arm.q_to_pulses(q0)).max() if q0 is not None else 1000
-        return float(np.clip(dp / 250.0, min_d, max_d))
+        return float(np.clip(dp / 250.0, min_d, max(max_d, min_d)))
 
     def _move(self, q, min_d=1.0, check_path=True):
         """Move servos 1-5 to q with a collision-checked joint-space path (via the 'far' look pose if
