@@ -179,6 +179,13 @@ class YoloPoseEstimator:
                 continue
             cv2.drawFrameAxes(drawn_image, self.camera_matrix, self.dist_coeffs, rvec, tvec, 0.05, 3)
             u, v = image_points.mean(axis=0)
+            # The dark opening of the hole box is a black square the size of a cube top: YOLO calls it a cube
+            # (hardware 2026-12-10: a "green cube" at the hole). No cube face is black.
+            qm = np.zeros(frame.shape[:2], np.uint8)
+            cv2.fillConvexPoly(qm, image_points.astype(np.int32), 1)
+            qv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)[..., 2][qm > 0]
+            if len(qv) >= 10 and np.median(qv) < 40:
+                continue
             yolo_color, hsv_color = color, self._hsv_color(frame, image_points)
             if hsv_color is not None and hsv_color != color:
                 color = hsv_color  # YOLO class is unreliable for colour (e.g. blue seen as Red_Cube)

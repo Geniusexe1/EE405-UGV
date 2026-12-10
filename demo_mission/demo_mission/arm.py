@@ -268,7 +268,11 @@ def closeup_pose(target, margin_px=60, dist=(0.14, 0.40)):
     phi = math.atan2(tgt[1] - J1_XYZ[1], tgt[0] - J1_XYZ[0])
     u = np.array([math.cos(phi), math.sin(phi), 0.0])
     best, best_score = None, None
-    for h in (0.08, 0.10, 0.12, 0.15, 0.18):
+    # 0.065 / 0.05: last resort for targets near the top of the arm's reach (cubes on the 8 cm hole box:
+    # hardware 2026-12-10 "no close-up pose" for every spot on the box); tried last, so nothing else changes
+    for h in (0.08, 0.10, 0.12, 0.15, 0.18, 0.065, 0.05):
+        if best is not None and h < 0.08:
+            break
         for t in (0, 10, 20, 30, -10, -20, 40):
             for off in (0.0, -0.03, -0.06, 0.03, -0.09):
                 for elbow in (+1, -1):
