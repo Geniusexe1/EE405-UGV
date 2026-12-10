@@ -139,7 +139,7 @@ PARAMS = {
     # 2026-12-04, table 16.5 cm, cube 28 cm out: fingertips closed 1.2 cm beyond the cube -> -0.012;
     # then still grabbing the far edge of the cube -> -0.020.
     # Tune with skill_server -p reach_dr:=...  (+ = reach further).
-    'reach_dr': -0.020,
+    'reach_dr': 0.0,
     'arm_calib_file': '~/ros2_ws/src/demo_mission/config/arm_calib.yaml',  # '' = none; replaces reach_dr when loaded
     'calib_residual_weight': 0.5,
     # Correction of the calibration's bias at each cube level, base frame [forward, left, up] m. Applied to every
@@ -1530,6 +1530,16 @@ class Manipulation:
                     notes.append(f'hole box seen from the rest pose ({bmsg}): scanning from higher up')
                     self.zone_surface[zone] = 'box'
                     self._set_support(zone)
+                elif self.zone_surface.get(zone) == 'box':
+                    # the box was here at the last scan and its opening is not in view now. Hardware 2026-12-11:
+                    # the user took the box away and the scan still used the raised looks. Ask Gemini (same view)
+                    # before going low: an opening hidden by a cube must not send the gripper into the box.
+                    vd0, _ = self._call_vlm(zone)
+                    still = isinstance(vd0, list) and any(isinstance(d_, dict) and d_.get('label') == 'hole' for d_ in vd0)
+                    if not still:
+                        notes.append('no hole box in view any more: plain desk')
+                        self.zone_surface[zone] = 'desk'
+                        self._set_support(zone)
             got = []
             if name in CUBE_LOOKS or name in VLM_LOOKS:
                 got = self.collect_cubes(hints=hints)

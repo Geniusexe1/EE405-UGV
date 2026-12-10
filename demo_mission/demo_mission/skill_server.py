@@ -201,6 +201,8 @@ class SkillServer(Node):
         from demo_mission import arm as _arm
         _arm.WRIST_SIGN = float(p('wrist_sign', 1.0).value)
         _arm.WRIST_OFFSET = math.radians(float(p('wrist_offset_deg', 0.0).value))
+        _arm.J3_OFFSET = math.radians(float(p('j3_offset_deg', 3.7).value))   # elbow zero error (arm.J3_OFFSET); sim: 0
+        self.get_logger().info(f'joint 3 zero offset: {math.degrees(_arm.J3_OFFSET):+.1f} deg (compensated in every arm command)')
         # real camera pose on the wrist link (see arm.CAM_FIX_REAL); the simulator passes zeros
         cam_fix = [float(v) for v in p('cam_fix', list(_arm.CAM_FIX_REAL)).value]
         _arm.set_cam_fix(cam_fix)

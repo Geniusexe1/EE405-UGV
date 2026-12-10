@@ -49,6 +49,13 @@ T_J4_CAM = T_J4_CAM_URDF.copy()
 CAM_FIX_REAL = (0.0, 0.0, 0.0, 0.0)       # shift x, y, z (m, optical frame: right, down, forward), pitch (deg). 2026-12-11: the 11.5 deg was joint 3 hanging in its play (loose); tightened by the user -> back to the URDF until re-measured
 
 
+# Joint 3 (elbow) zero error: REAL angle = commanded angle + J3_OFFSET. 2026-12-11: the joint had ~10 deg of play
+# (found with the cube top / hole opening as rulers: everything looked 40 % too big); after the user tightened it
+# no play is left but the horn sits 3.7 deg off (fit over 5 looks, rms 2.3 mm). ArmIO subtracts it from every
+# command and adds it to every joint reading, so FK / IK / the camera pose all work with the REAL angle.
+J3_OFFSET = 0.0                           # rad; set by skill_server (param j3_offset_deg)
+
+
 def set_cam_fix(fix):
     """Correct the camera pose relative to the URDF mount: ``fix`` = (dx, dy, dz, pitch_deg) in the optical
     frame. skill_server calls this at start-up (param cam_fix); config/arm_calib.yaml must have been measured
@@ -387,11 +394,14 @@ class ArmIO:
         """Current joint angles (rad). /controller_manager/joint_states = last COMMANDED pulses;
         falls back to reading the servos."""
         if self._js is not None and time.monotonic() - self._js_time < 1.0:
-            return self._js.copy()
-        p = self.read_pulses([1, 2, 3, 4, 5])
-        if p is None or any(v is None for v in p):
-            return None
-        return pulses_to_q(p)
+            q = self._js.copy()
+        else:
+            p = self.read_pulses([1, 2, 3, 4, 5])
+            if p is None or any(v is None for v in p):
+                return None
+            q = pulses_to_q(p)
+        q[2] += J3_OFFSET                  # commanded / servo angle -> real angle
+        return q
 
     def read_pulses(self, ids, timeout=1.0):
         from ros_robot_controller_msgs.msg import GetBusServoCmd
@@ -433,13 +443,16 @@ class ArmIO:
         self.pub.publish(msg)
 
     def move_q(self, q, duration):
-        p = q_to_pulses(q)
+        qs = np.asarray(q, float).copy()
+        qs[2] -= J3_OFFSET                 # wanted real angle -> what the servo must be told
+        p = q_to_pulses(qs)
         if np.any(p < 0) or np.any(p > 1000):
             raise ValueError(f'pulses out of range: {p.tolist()}')
         with self.lock:
             self.send_pulses([(i + 1, int(v)) for i, v in enumerate(p)], duration)
             self._wait(duration + 0.25)
         self.q_cmd = pulses_to_q(p)
+        self.q_cmd[2] += J3_OFFSET
 
     def gripper(self, pulse, duration=0.8):
         self.grip_cmd = int(pulse)

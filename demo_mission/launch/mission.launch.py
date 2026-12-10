@@ -50,6 +50,8 @@ def generate_launch_description():
         DeclareLaunchArgument('grasp_down', default_value='0.015'),
         DeclareLaunchArgument('wrist_sign', default_value='1.0'),
         DeclareLaunchArgument('wrist_offset_deg', default_value='0.0'),
+        DeclareLaunchArgument('j3_offset_deg', default_value='3.7'),     # elbow zero error, measured 2026-12-11
+        DeclareLaunchArgument('arm_calib', default_value='~/ros2_ws/src/demo_mission/config/arm_calib.yaml'),  # none = no map
     ]
 
     def node(exe, params=None, condition=None):
@@ -62,7 +64,9 @@ def generate_launch_description():
                                'grasp_fwd': ParameterValue(LC('grasp_fwd'), value_type=float),
                                'grasp_down': ParameterValue(LC('grasp_down'), value_type=float),
                                'wrist_sign': ParameterValue(LC('wrist_sign'), value_type=float),
-                               'wrist_offset_deg': ParameterValue(LC('wrist_offset_deg'), value_type=float)}],
+                               'wrist_offset_deg': ParameterValue(LC('wrist_offset_deg'), value_type=float),
+                               'j3_offset_deg': ParameterValue(LC('j3_offset_deg'), value_type=float),
+                               'arm_calib_file': ParameterValue(LC('arm_calib'), value_type=str)}],
              condition=IfCondition(LC('skill_server'))),
         node('world_model_node'),
         node('vlm_detector'),
