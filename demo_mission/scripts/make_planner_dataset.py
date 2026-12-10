@@ -69,6 +69,9 @@ SLOTS = re.compile(r'\{([ABCPQN])\}')
 OTHER_COLOURS = ['yellow', 'purple', 'orange', 'white', 'black', 'pink']
 
 
+REJECTED = []      # labels thrown away by keeps_stacks (should stay empty: each one is a bug in the command rules)
+
+
 def slots_of(t):
     return sorted(SLOTS.findall(t))
 
@@ -152,6 +155,26 @@ def fill(rng, template, world):
     return vals
 
 
+def keeps_stacks(acts, plan):
+    """False when the plan takes a stack apart that the command asked for, without a later part of the command
+    touching one of its two cubes (a label like that would teach the model to undo its own work)."""
+    on, held = {}, None
+    for s in plan:
+        if s['skill'] == 'pick':
+            held = s['arg']
+            on = {lo: hi for lo, hi in on.items() if hi != held}
+        elif s['skill'] == 'place_on':
+            if s['arg'].startswith('cube_'):
+                on[s['arg'][5:]] = held
+            held = None
+    for i, a in enumerate(acts or []):
+        if a[0] == 'stack' and on.get(a[2]) != a[1]:
+            later = {x for b in acts[i + 1:] for x in b[1:3] if b[0] in ('stack', 'move', 'hole', 'unstack')}
+            if not later & {a[1], a[2]}:
+                return False
+    return True
+
+
 def say_for(command, world, plan):
     acts = parse_actions(command, world) or []
     parts = []
@@ -186,6 +209,9 @@ def example(rng, planner, phrasings, split):
     if ok:
         resolved = resolve_refs(canon_text, world)
         if validate_plan(res['plan'], world, robot, resolved) is not None:
+            return None
+        if not keeps_stacks(parse_actions(resolved, world), res['plan']):
+            REJECTED.append(canon_text)
             return None
         target = {'plan': short_steps(res['plan']), 'say': say_for(resolved, world, res['plan'])}
         assert parse_llm_output(json.dumps(target))[0] == res['plan']      # the planner reads it back the same
@@ -298,6 +324,8 @@ def main():
         lens = [len(r['messages'][1]['content']) + len(r['messages'][2]['content']) for r in rows]
         print(f'{split}: {len(rows)} examples ({feas} with a plan, {len(rows) - feas} infeasible), '
               f'{len(set(r["template"] for r in rows))} templates used, mean {sum(lens) // max(len(lens), 1)} characters')
+    print(f'{len(REJECTED)} labels rejected because the plan undid a stack it was asked to build' +
+          (': e.g. ' + ' | '.join(REJECTED[:3]) if REJECTED else ''))
     print(f'written to {OUT}')
 
 

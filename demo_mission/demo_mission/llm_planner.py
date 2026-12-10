@@ -742,6 +742,20 @@ def rule_plan(command, world, robot_zone=None):
     steps = []
     where = {c: (z[0] if z else None) for c, z in world.cubes.items()}
     boxed = set(getattr(world, 'on_box', ()))
+    # A cube that a LATER action has to pick but that is buried now is dug out FIRST. Otherwise the stack an
+    # earlier action builds on top of it gets taken apart again ("stack blue on red, then put green on top" with
+    # red standing on green ended with blue beside red; found in the training data 2026-12-10).
+    under = {hi: lo for lo, hi in world.on.items()}
+    for a in acts[1:]:
+        if a[0] not in ('stack', 'move', 'hole') or a[1] not in world.on:
+            continue
+        chain = [a[1]]
+        while chain[-1] in world.on and world.on[chain[-1]] not in chain and world.on[chain[-1]] in under:
+            chain.append(world.on[chain[-1]])
+        for c in chain[:0:-1]:                                  # top first; each goes down on its own desk
+            if under.pop(c, None) is not None and where.get(c):
+                steps += [{'skill': 'pick', 'arg': c}, {'skill': 'place_on', 'arg': where[c]}]
+                boxed.discard(c)
     for a in acts:
         if a[0] == 'stack':
             # a bottom cube on the hole box is too high to stack on: move it to a normal desk first
@@ -755,9 +769,13 @@ def rule_plan(command, world, robot_zone=None):
                 boxed.discard(a[2])
             steps += [{'skill': 'pick', 'arg': a[1]}, {'skill': 'place_on', 'arg': f'cube_{a[2]}'}]
             where[a[1]] = where.get(a[2])
+            # a cube that was picked up no longer stands on the box (2026-12-10: the stale flag made the rules
+            # take a cube they had just stacked off again and build the tower somewhere else)
+            boxed.discard(a[1])
         elif a[0] == 'move':
             steps += [{'skill': 'pick', 'arg': a[1]}, {'skill': 'goto', 'arg': a[2]}, {'skill': 'place_on', 'arg': a[3]}]
             where[a[1]] = a[2]
+            boxed.discard(a[1])
         elif a[0] == 'hole':
             if not world.holes:
                 return None, 'no hole'

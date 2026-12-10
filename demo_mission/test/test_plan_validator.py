@@ -420,3 +420,34 @@ def test_rules_regressions_2026_12_10():
     assert parse_actions('place red atop green, then shift green close to the horse', w) == \
         [('stack', 'red', 'green'), ('move', 'green', 'zone_1', 'next_to:horse')]
     assert parse_actions('could you place red on green and head home?', w) == [('stack', 'red', 'green'), ('home',)]
+
+
+def test_rules_keep_the_stack_they_build():
+    from demo_mission.llm_planner import Planner
+    from demo_mission.planner_examples import world_json
+    pl = Planner([], log=lambda *_: None)
+
+    def final_on(plan):
+        on, held = {}, None
+        for s in plan:
+            if s['skill'] == 'pick':
+                held = s['arg']
+                on = {lo: hi for lo, hi in on.items() if hi != held}
+            elif s['skill'] == 'place_on' and s['arg'].startswith('cube_'):
+                on[s['arg'][5:]] = held
+        return on
+    # red stands on green; green is needed last: dig it out first, do not dismantle blue-on-red afterwards
+    wj = world_json({'zone_1': ('bicycle', [], False, False), 'zone_2': ('cow', [['blue']], False, True),
+                     'zone_3': ('horse', [['green', 'red']], False, False)})
+    ok, res = pl.plan('stack blue on red, then put green on top', wj, 'zone_2')
+    assert ok and final_on(res['plan']) == {'red': 'blue', 'blue': 'green'}
+    ok, res = pl.plan('stack blue on red, put green next to the cow and press the button', wj, 'zone_2')
+    assert ok and final_on(res['plan']).get('red') == 'blue'
+    # the cube picked up from the hole box is no longer "on the box" once it has been stacked
+    wj = world_json({'zone_1': ('horse', [['red']], False, False), 'zone_2': ('dog', [['blue']], False, True),
+                     'zone_3': ('zebra', [['green']], True, False)})
+    for it in wj['items']:
+        if it['label'].startswith('cube_'):
+            it['on_box'] = it['zone'] == 'zone_3'
+    ok, res = pl.plan('stack green on red and afterwards place blue on top', wj, 'zone_1')
+    assert ok and final_on(res['plan']) == {'red': 'green', 'green': 'blue'}
