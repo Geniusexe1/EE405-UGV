@@ -1171,7 +1171,9 @@ class Planner:
                                                                 0 if compact else self.n_examples,
                                                                 () if compact else (hints[-2:] if rnd else ()))}]
                 tb = time.time()
-                for attempt in range(self.max_retries + 1):
+                # the fine-tuned model is not helped by being told its mistake (exam 2026-12-11: 6 tries, 38 s, on its
+                # one failure): one retry, then the command rules write the plan
+                for attempt in range((1 if compact else self.max_retries) + 1):
                     if attempt and time.time() - tb > self.backend_budget_s:
                         self.log(f'[{be.name}] time budget {self.backend_budget_s:.0f}s used up, next backend')
                         break

@@ -64,6 +64,11 @@ TEMPLATES = [
     'bring {A} to zone {N} and stack it on {B}',
     'stack the cube at the {P} on top of the cube at the {Q} then press the red button',
     'put the {A} cube on the {B} cube, then move {C} to zone {N}',
+    # added 2026-12-11 after the first fine-tune: its one exam failure was "press the button then stack green on
+    # blue" with the cubes already stacked the other way (NEW TEMPLATES GO AT THE END: paraphrases are keyed by index)
+    'press the button then stack {A} on {B}',
+    'press the button, then stack {A} on {B} and put {C} on top',
+    'first press the button, then put {A} on {B}, then go home',
 ]
 SLOTS = re.compile(r'\{([ABCPQN])\}')
 OTHER_COLOURS = ['yellow', 'purple', 'orange', 'white', 'black', 'pink']

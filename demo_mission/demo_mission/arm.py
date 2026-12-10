@@ -46,7 +46,7 @@ T_J4_CAM = T_J4_CAM_URDF.copy()
 # 5 cm short", which the tape checks of 12-04 rule out; with the pitch they say 2 cm (sd 4 mm). The same pitch
 # explains "heights seen from the rest pose read 5-8 cm too high" and the 7.7 deg an agent measured on 12-02.
 # The simulator renders from the URDF, so it passes zeros.
-CAM_FIX_REAL = (0.0, 0.0, 0.025, -11.5)   # shift x, y, z (m, optical frame: right, down, forward), pitch (deg)
+CAM_FIX_REAL = (0.0, 0.0, 0.0, 0.0)       # shift x, y, z (m, optical frame: right, down, forward), pitch (deg). 2026-12-11: the 11.5 deg was joint 3 hanging in its play (loose); tightened by the user -> back to the URDF until re-measured
 
 
 def set_cam_fix(fix):
