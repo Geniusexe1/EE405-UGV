@@ -37,6 +37,7 @@ the gripper read (used by test/manip_dry_run.py).
 import json
 import math
 import os
+import re
 import threading
 import time
 
@@ -115,6 +116,7 @@ PARAMS = {
     'hole_slow': 3.0,            # x: the moves of the hole routine take this many times longer than normal
     'hole_insert_depth': 0.0,     # m, cube bottom this far below the box top when released (user 12-11: back to
                                  # 14.5 after trying 5 and 0)
+    'hole_unwedge_tries': 2,     # a cube that wedges on the opening is pulled out and inserted again this many times
     'hole_tamp': False,          # after the release, press the cube down with the closed gripper
     'hole_tamp_depth': 0.010,    # m, how far below "fingertips touch the box top" the press goes
     'hole_lift': 0.003,          # m, every grasp / put-down ON the box top is done this much higher: the
@@ -549,6 +551,69 @@ class Manipulation:
             return np.array([pb[0], pb[1]]), 'world model'
         return np.array([self.p['hole_desk_front_x'] + self.p['hole_from_front'], 0.0]), 'box geometry'
 
+    def _unwedge(self, zone, Tmb, color):
+        """A cube wedged in the opening (one edge down in it, the other up on the rim): grip it where it sticks
+        out and lift it clear. Jaws across the opening first; if they close on nothing (the cube lies the other
+        way and shows them its sloping faces), turned 90 deg. Leaves the cube in the hand. (ok, message)"""
+        log = self.log
+        top = self.table_height + float(self.p['hole_box_height'])
+        base_z = top + self.floor_off + float(self.p['hole_lift'])
+        cs = self.p['cube_size']
+        slow = float(self.p['hole_slow'])
+        prior, _ = self._hole_prior(zone, np.linalg.inv(Tmb))
+        pc = None
+        for target in (prior, None):                 # look at the expected spot, then centred on the cube itself
+            q = arm.closeup_pose(np.array([*(prior if target is not None else pc), top]))
+            if q is None:
+                break
+            self._gripper(arm.GRIPPER_OPEN, 0.5)
+            self._move(q, 1.2)
+            self._sleep(self.p['settle'])
+            found, why = self._cv_top_center(np.array([*(prior if pc is None else pc), top]), color, 1, yaw=0.0,
+                                             top_z=top + cs / 2)
+            if found is None:
+                if pc is None:
+                    self.arm_default()
+                    return False, f'unwedge: no {color} cube seen at the opening ({why})'
+                break
+            pc = np.asarray(found, float)
+        log.info(f'[hole] unwedge: {color} cube at ({pc[0]:.3f}, {pc[1]:.3f})')
+        z_g = base_z + 0.004                          # fingertips just above the box top: the cube is widest there
+        p_g = self._calib_apply(np.array([pc[0], pc[1], z_g])) if self.calib else np.array([pc[0], pc[1], z_g])
+        q0, tilt = arm.ik_down(p_g, yaw=0.0)
+        p_u = self._calib_apply(np.array([pc[0], pc[1], z_g + 0.05])) if self.calib else np.array([pc[0], pc[1], z_g + 0.05])
+        qu0, _ = arm.ik_down(p_u, tilts=(tilt,) if q0 is not None else (0, 10, 20, 30, 40, 50), yaw=0.0)
+        if q0 is None or qu0 is None:
+            self.arm_default()
+            return False, f'unwedge: the cube at ({pc[0]:.2f}, {pc[1]:.2f}) is out of reach'
+        tried = []
+        for turn in (0.0, math.pi / 2, -math.pi / 2):
+            q_g, q_up = q0.copy(), qu0.copy()
+            q_g[4], q_up[4] = arm.wrap(q0[4] + turn), arm.wrap(qu0[4] + turn)
+            if not (arm.in_limits(q_g) and arm.in_limits(q_up)):
+                continue
+            if turn and abs(turn) in tried:
+                continue
+            tried.append(abs(turn))
+            self._gripper(arm.GRIPPER_OPEN, 0.5)
+            self._move(q_up, 1.2 * slow)
+            self._move(q_g, 1.0 * slow, check_path=False)
+            self._gripper(arm.GRIPPER_CLOSE, 1.0)
+            self._sleep(0.3)
+            held, g = self._gripper_held()
+            log.info(f'[hole] unwedge: jaws turned {math.degrees(turn):+.0f} deg: gripper {g} -> {"HOLDING" if held else "nothing"}')
+            if held:
+                self._move(q_up, 1.2 * slow, check_path=False)
+                held2, g2 = self._gripper_held()
+                if held2:
+                    self.holding = color
+                    return True, f'pulled the {color} cube out of the opening (jaws turned {math.degrees(turn):+.0f} deg, gripper {g2})'
+                log.info(f'[hole] unwedge: lost it on the way up (gripper {g2})')
+            self._gripper(arm.GRIPPER_OPEN, 0.5)
+            self._move(q_up, 1.0, check_path=False)
+        self.arm_default()
+        return False, f'unwedge: could not get a grip on the wedged {color} cube'
+
     def _place_in_hole(self, zone, Tmb):
         """Put the held cube into the box opening. Everything is measured RELATIVE in one camera view, so the
         arm's absolute error cancels:
@@ -818,6 +883,14 @@ class Manipulation:
             pc, why = self._cv_top_center(np.array([h2c[0], h2c[1], top]), color, 1, yaw=h2yaw, top_z=top + cs / 2)
             still, _ = self._find_hole(h2c, top, max_dist=0.03)
             if pc is not None and still is None:
+                # wedged on the rim: pull it out and do the whole insertion again (user 12-11)
+                if getattr(self, '_unwedge_left', 0) > 0 and color:
+                    self._unwedge_left -= 1
+                    log.warn(f'[hole] the {color} cube is wedged on the opening ({why}): pulling it out, trying again')
+                    ok_u, m_u = self._unwedge(zone, Tmb, color)
+                    log.info(f'[hole] {m_u}')
+                    if ok_u:
+                        return self._place_in_hole(zone, Tmb)
                 self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
                 return False, (f'hole NOT verified: the {color} cube sits on the opening ({why}, '
                                f'{np.linalg.norm(pc - h2c) * 1000:.0f} mm from its centre) and the opening is covered')
@@ -1959,6 +2032,20 @@ class Manipulation:
             target = 'hole'
         zone = self._zone(zone)
         self._set_support(zone)
+        self._unwedge_left = int(self.p['hole_unwedge_tries'])
+        # "hole unwedge blue": a cube is ALREADY wedged in the opening (hand empty): pull it out, then insert it
+        mw = re.match(r'hole[ _]unwedge[ _](red|green|blue)$', target.lower())
+        if mw:
+            Tmb = self.T_map_base()
+            if Tmb is None:
+                return False, 'no TF map <- base_footprint'
+            if not self.on_box_zone:
+                return False, 'unwedge: no hole box known here (scan_zone first)'
+            ok_u, m_u = self._unwedge(zone, Tmb, mw.group(1))
+            if not ok_u:
+                return False, m_u
+            ok_p, m_p = self._place_in_hole(zone, Tmb)
+            return ok_p, f'{m_u}; then: {m_p}'
         held, g = self._gripper_held()
         if not self.holding:
             if held:
