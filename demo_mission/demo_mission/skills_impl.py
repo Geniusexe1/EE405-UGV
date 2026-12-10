@@ -948,7 +948,11 @@ class Manipulation:
         """Height of the surface the cubes stand on in this zone. A desk in the box layout carries the 8 cm
         hole box over everything the arm can reach, so cubes there stand on the BOX TOP. Until 2026-12-10 they
         were treated as desk height: a place_on a cube there drove 7 cm too low, into the cube and the box."""
-        box = bool(zone) and self.zone_surface.get(zone) == 'box' and self.table_height > 0.02 and not self.dry_run
+        # zone unknown (robot not within 12 cm of a recorded zone pose: after teleop, or AMCL has wandered) -> the
+        # surface seen where the robot stands NOW ('_here'). 2026-12-11: without a zone the box check was skipped
+        # and the scan went back to the low looks over the box.
+        zone = zone or '_here'
+        box = self.zone_surface.get(zone) == 'box' and self.table_height > 0.02 and not self.dry_run
         self.on_box_zone = box
         self.p['floor_z'] = self.floor_off + self.table_height + (float(self.p['hole_box_height']) if box else 0.0)
 
@@ -1668,16 +1672,16 @@ class Manipulation:
             except RuntimeError as e:
                 notes.append(f'{name}: skipped ({e})')
                 continue
-            if name == 'wide' and zone and not self.dry_run and self.table_height > 0.02:
+            if name == 'wide' and not self.dry_run and self.table_height > 0.02:
                 # From the rest pose, BEFORE any low look: is the hole box on this desk? Then every later look of
                 # this scan is done from higher up (the low ones drive the gripper into the box).
                 self._sleep(self.p['settle'])
                 box_seen, bmsg = self._box_in_view()
                 if box_seen:
                     notes.append(f'hole box seen from the rest pose ({bmsg}): scanning from higher up')
-                    self.zone_surface[zone] = 'box'
+                    self.zone_surface[zone or '_here'] = 'box'
                     self._set_support(zone)
-                elif self.zone_surface.get(zone) == 'box':
+                elif self.zone_surface.get(zone or '_here') == 'box':
                     # the box was here at the last scan and its opening is not in view now. Hardware 2026-12-11:
                     # the user took the box away and the scan still used the raised looks. Ask Gemini (same view)
                     # before going low: an opening hidden by a cube must not send the gripper into the box.
@@ -1685,7 +1689,7 @@ class Manipulation:
                     still = isinstance(vd0, list) and any(isinstance(d_, dict) and d_.get('label') == 'hole' for d_ in vd0)
                     if not still:
                         notes.append('no hole box in view any more: plain desk')
-                        self.zone_surface[zone] = 'desk'
+                        self.zone_surface[zone or '_here'] = 'desk'
                         self._set_support(zone)
             got = []
             if name in CUBE_LOOKS or name in VLM_LOOKS:
@@ -1724,8 +1728,11 @@ class Manipulation:
         # Is the hole box on this desk? ONLY if Gemini saw a hole in this scan. Not the lidar ("no back wall" also
         # means "view blocked": 12-10 run 1) and not the depth camera's absolute heights (they read 5-8 cm high on
         # the real robot: 12-10 run 2 "found" a box on all three desks, the button was then pressed 8 cm too high).
-        if zone and not self.dry_run:
-            self.zone_surface[zone] = 'box' if (hole_seen or box_seen) else 'desk'
+        if not self.dry_run:
+            if not zone:
+                notes.append('robot is NOT at a recorded zone pose (moved by hand, or the map position has wandered): '
+                             'items are not assigned to a zone')
+            self.zone_surface[zone or '_here'] = 'box' if (hole_seen or box_seen) else 'desk'
             self._set_support(zone)
             if hole_seen:
                 notes.append('Gemini sees a hole: this desk carries the hole box, cubes here stand on the box top')
