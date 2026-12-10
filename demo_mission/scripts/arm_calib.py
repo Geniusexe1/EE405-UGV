@@ -51,6 +51,13 @@ def main():
         print(('  OK   ' if r.success else '  FAIL ') + r.message)
         return r.success, r.message
 
+    # the camera measure needs the cube detector: check BEFORE the user jogs 15 points for nothing
+    if node.count_publishers('/yolo_detector/cubes') == 0:
+        import time
+        time.sleep(1.5)                      # discovery
+    if node.count_publishers('/yolo_detector/cubes') == 0:
+        sys.exit('The cube detector is NOT running (nothing publishes /yolo_detector/cubes).\n'
+                 'Start it first:  ros2 launch yolo_detector pose_estimation.launch.py')
     done = []
     if a.resume:
         ok, msg = call('resume')
@@ -60,7 +67,7 @@ def main():
         print(f'resumed {len(done)} points')
     else:
         call('clear')
-    n, stop = len(done), False
+    n, stop, fails = len(done), False, 0
     for lv in a.levels:
         if stop:
             break
@@ -92,8 +99,15 @@ def main():
             if k == 's':
                 continue
             print('  hands off: arm moves')
-            ok, _ = call('measure')
+            ok, msg = call('measure')
             n += ok
+            fails = 0 if ok else fails + 1
+            if fails >= 2:
+                print('\n!! 2 measures in a row saw no cube. Stopping here so you do not jog more points for nothing.'
+                      '\n   Check: is the stack in view and lit? `ros2 topic echo /yolo_detector/cubes --once` must show'
+                      ' the cube.\n   Continue later with: arm_calib.py --resume')
+                stop = True
+                break
     if n >= 4:
         call('save')
     else:

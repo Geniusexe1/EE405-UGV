@@ -472,6 +472,17 @@ class Manipulation:
         log.info(f'depth top: {top * 1000:.1f} mm (box px r{r0}-{r1} c{c0}-{c1}, {len(zb)} pts, median {np.median(zb) * 1000:.1f} mm)')
         return top
 
+    def detector_down(self):
+        """None if the cube detector is publishing, else a message that says how to start it.
+        (2026-12-10: a whole arm calibration ran with YOLO not started: 15 x "no cube seen".)"""
+        if self.dry_run:
+            return None
+        t = _now()
+        if (self._cubes and t - self._cubes[-1][0] < 3.0) or self.node.count_publishers('/yolo_detector/cubes') > 0:
+            return None
+        return ('the cube detector is NOT running (nothing publishes /yolo_detector/cubes): start it with '
+                '`ros2 launch yolo_detector pose_estimation.launch.py`')
+
     def _cubes_cb(self, m):
         try:
             dets = json.loads(m.data)
@@ -1004,6 +1015,8 @@ class Manipulation:
     def _arm_calib(self, arg, zone):
         a = arg.split()
         cmd = a[0] if a else 'status'
+        if cmd in ('hover', 'measure') and self.detector_down():
+            return False, self.detector_down()     # before the user jogs anything
         fz, cs = self.p['floor_z'], self.p['cube_size']
         # reference height = the grasp pose of the TOP cube of an L stack: fingertips grasp_height above
         # its bottom face. The gripper is open just wider than a cube; the user puts the stack in it.
@@ -1122,6 +1135,8 @@ class Manipulation:
         if explore:
             arg = ''
         zone = self._zone(zone or (arg or None))
+        if self.detector_down():
+            return False, self.detector_down()
         self.set_anchor()          # this desk's map <- odom is frozen until the next goto
         Tmb = self.T_map_base()
         if Tmb is None:
@@ -1257,6 +1272,8 @@ class Manipulation:
         if color not in COLORS:
             return False, f'unknown colour {arg!r} (red|green|blue)'
         zone = self._zone(zone)
+        if self.detector_down():
+            return False, self.detector_down()
         held, g = self._gripper_held()
         if self.holding or held:
             return False, f'already holding {self.holding or "something"} (gripper {g}); place it first'
