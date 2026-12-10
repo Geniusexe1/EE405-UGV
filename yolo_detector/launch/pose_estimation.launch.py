@@ -6,7 +6,7 @@ from launch_ros.actions import Node
 
 def generate_launch_description():
     return LaunchDescription([
-        DeclareLaunchArgument('model_path', default_value='~/ros2_ws/src/yolo_detector/checkpoints/best.pt'),
+        DeclareLaunchArgument('model_path', default_value='~/ros2_ws/src/yolo_detector/checkpoints/best_arena_v1.pt'),  # 2026-12-10: fine-tuned on arena views; team original = best.pt
         DeclareLaunchArgument('image_topic', default_value='/depth_cam/rgb/image_raw'),
         DeclareLaunchArgument('calib_file_path', default_value='~/ros2_ws/src/yolo_detector/checkpoints/camera_calibration.npz'),
         Node(package='yolo_detector', executable='pose_node', output='screen',

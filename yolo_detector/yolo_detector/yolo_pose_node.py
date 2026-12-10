@@ -21,7 +21,7 @@ class YoloPoseNode(Node):
         # Initialize CvBridge and YOLO Estimator
         self.bridge = CvBridge()
         # Paths/topic come from launch parameters (see launch/pose_estimation.launch.py); '~' is expanded
-        self.declare_parameter('model_path', '~/ros2_ws/src/yolo_detector/checkpoints/best.pt')
+        self.declare_parameter('model_path', '~/ros2_ws/src/yolo_detector/checkpoints/best_arena_v1.pt')
         self.declare_parameter('calib_file_path', '~/ros2_ws/src/manipulation_experiment/resources/camera_calibration.npz')
         self.declare_parameter('image_topic', '/depth_cam/rgb/image_raw')
         model_path = os.path.expanduser(self.get_parameter('model_path').value)
