@@ -113,7 +113,7 @@ PARAMS = {
     'hole_bias': [-0.002, 0.0],  # m (forward, sideways) added to the final target
     'hole_direct': False,        # True (or place_on "hole direct"): no staging, straight from the hand into the opening
     'hole_slow': 3.0,            # x: the moves of the hole routine take this many times longer than normal
-    'hole_insert_depth': 0.0145,  # m, cube bottom this far below the box top when released (user 12-11: back to
+    'hole_insert_depth': 0.0,     # m, cube bottom this far below the box top when released (user 12-11: back to
                                  # 14.5 after trying 5 and 0)
     'hole_tamp': False,          # after the release, press the cube down with the closed gripper
     'hole_tamp_depth': 0.010,    # m, how far below "fingertips touch the box top" the press goes
