@@ -98,7 +98,7 @@ PARAMS = {
     # toward the robot, + 4.5 mm sideways, dark inside. 1.75 / 2.25 mm of slack per side: the arm alone
     # (4-8 mm) cannot hit that, so place_on hole works RELATIVE to what the camera sees (see _place_in_hole).
     'hole_precise': True,      # False = old behaviour: release hole_drop above the world-model hole
-    'hole_box_height': 0.06,   # m, box top above the desk (user measured 2026-12-10: ~6 cm, 22.5 cm above the floor; was 0.08)
+    'hole_box_height': 0.0635,  # m, box top above the desk (user measured: 63.5 mm, 22.85 cm above the floor; was 0.08)
     'hole_from_front': 0.10,   # m, hole centre behind the desk's front edge (box 20 cm deep, hole in the middle)
     'hole_desk_front_x': 0.185,  # m, desk front edge from the robot centre when docked (body front 0.16 + gap)
     'hole_size': [0.0335, 0.0345],  # m, opening along x (toward the robot) and y
