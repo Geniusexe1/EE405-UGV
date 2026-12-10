@@ -370,3 +370,25 @@ def test_ontop_spellings_and_no_stacking_on_the_hole_box():
     seq = [(s['skill'], s['arg']) for s in plan]
     assert seq.index(('pick', 'red')) < seq.index(('pick', 'blue'))          # red is taken off the box first
     assert validate_plan(plan, world, 'zone_3', 'stack blue on red') is None
+
+
+def test_cubes_named_by_their_place():
+    """Hardware 2026-12-10: 'stack cube at cat ontop of cube at apple then press red button' ended as 'press the
+    button' only. Mock world: red at the horse (zone_1), blue at the cat (zone_2), green at the dog (zone_3)."""
+    from demo_mission.llm_planner import resolve_refs
+    assert resolve_refs('stack cube at cat ontop of cube at dog then press red button', WORLD) == \
+        'stack blue cube on top of green cube then press red button'
+    assert resolve_refs("put the cat's cube on the cube in zone 3", WORLD) == 'put the blue cube on the green cube'
+    assert resolve_refs('put the red cube next to the cat', WORLD) == 'put the red cube next to the cat'   # a move, untouched
+    ok, res = Planner([], log=lambda *_: None).plan('stack cube at cat ontop of cube at dog then press red button',
+                                                    WORLD_JSON, 'zone_3')
+    seq = [(s['skill'], s['arg']) for s in res['plan']]
+    assert ok and ('place_on', 'cube_green') in seq and ('press_button', '') in seq, seq
+    # a plan that only presses the button is NOT enough any more
+    only_press = P(('goto', 'zone_2'), ('press_button', ''), ('done', ''))
+    assert validate_plan(only_press, WORLD, 'zone_3', resolve_refs('stack cube at cat ontop of cube at dog then press red button', WORLD))
+    # a place that has no cube
+    wj = json.loads(json.dumps(WORLD_JSON))
+    wj['items'] = [it for it in wj['items'] if it['label'] != 'cube_blue']
+    ok, res = Planner([], log=lambda *_: None).plan('stack the cube at the cat on the cube at the dog', wj, 'zone_3')
+    assert not ok and res['error'] == 'infeasible' and 'cube at the cat' in res['say']

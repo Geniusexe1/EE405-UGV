@@ -743,38 +743,6 @@ class Manipulation:
         log.info(f'depth top: {top * 1000:.1f} mm (box px r{r0}-{r1} c{c0}-{c1}, {len(zb)} pts, median {np.median(zb) * 1000:.1f} mm)')
         return top
 
-    def surface_kind(self, max_age=1.5, x0=0.26, x1=0.40):
-        """('box' | 'desk' | None, note): is the surface in front of the robot the bare desk top or the top of
-        the hole box (desk + hole_box_height)? From the DEPTH image in the current (wide) arm pose: which of the
-        two heights holds more points straight ahead. This is the proof that a box is there. The lidar's
-        "no back wall" is not: on 2026-12-10 zone 1 had NO box, the lidar view was merely blocked, and the zone
-        was treated as the box layout (phantom hole in the world model)."""
-        dp, K, q = self._depth, self._depth_K, self.io.joints()
-        if dp is None or K is None or q is None or self.table_height <= 0.02:
-            return None, 'no depth image'
-        img, t = dp
-        if _now() - t > max_age:
-            return None, 'no fresh depth image'
-        C = arm.fk(q, 'cam')
-        h, w = img.shape
-        vv, uu = np.mgrid[0:h:2, 0:w:2]
-        z = img[0:h:2, 0:w:2].astype(float) * 1e-3
-        ok = (z >= self.p['depth_min_range']) & (z < 1.0)
-        if ok.sum() < 500:
-            return None, 'depth image nearly empty'
-        z, uu, vv = z[ok], uu[ok], vv[ok]
-        P = C @ np.stack([(uu - K[0, 2]) / K[0, 0] * z, (vv - K[1, 2]) / K[1, 1] * z, z, np.ones_like(z)])
-        front = (np.abs(P[1]) < 0.12) & (P[0] > x0) & (P[0] < x1)
-        box_z = self.table_height + float(self.p['hole_box_height'])
-        n_box = int((front & (np.abs(P[2] - box_z) < 0.02)).sum())
-        n_desk = int((front & (np.abs(P[2] - self.table_height) < 0.02)).sum())
-        note = f'{n_desk} depth points at desk height, {n_box} at box height'
-        if n_box >= 150 and n_box > 2 * n_desk:
-            return 'box', note
-        if n_desk >= 150 and n_desk > 2 * n_box:
-            return 'desk', note
-        return None, note
-
     def _set_support(self, zone):
         """Height of the surface the cubes stand on in this zone. A desk in the box layout carries the 8 cm
         hole box over everything the arm can reach, so cubes there stand on the BOX TOP. Until 2026-12-10 they
@@ -1453,7 +1421,7 @@ class Manipulation:
         Tmb = self.T_map_base()
         if Tmb is None:
             return False, 'no TF map <- base_footprint (is navigation/AMCL running?)'
-        notes, dets, button_xy = [], [], []
+        notes, dets, button_xy, hole_seen = [], [], [], False
         hints = self._stack_hints(np.linalg.inv(Tmb))
         for name in SCAN_SEQUENCE:
             self.check_abort()
@@ -1462,17 +1430,6 @@ class Manipulation:
             except RuntimeError as e:
                 notes.append(f'{name}: skipped ({e})')
                 continue
-            if name == 'wide' and zone and not self.dry_run:
-                # bare desk or hole box? decided here, from the depth camera, for every later skill in this zone
-                self._sleep(self.p['settle'])
-                kind, knote = self.surface_kind()
-                if kind:
-                    self.zone_surface[zone] = kind
-                    self._set_support(zone)
-                    if kind == 'box':
-                        notes.append(f'hole box on this desk ({knote})')
-                elif self.zone_layout.get(zone) == 'box':
-                    notes.append(f'lidar saw no back wall but the depth camera cannot confirm a box ({knote}): treated as a bare desk')
             got = []
             if name in CUBE_LOOKS or name in VLM_LOOKS:
                 got = self.collect_cubes(hints=hints)
@@ -1483,6 +1440,8 @@ class Manipulation:
             if name in VLM_LOOKS:
                 vd, m = self._call_vlm(zone)
                 notes.append(f'{name}: {m}')
+                if isinstance(vd, list) and any(isinstance(d_, dict) and d_.get('label') == 'hole' for d_ in vd):
+                    hole_seen = True
                 # YOLO calls the red BUTTON a Red_Cube (hardware 12-08: blue got stacked on the button).
                 # Same arm pose, same image: a red detection inside Gemini's button box is the button.
                 bt = self._button_hits(got, vd, arm.pulses_to_q(LOOK_POSES[name]))
@@ -1505,6 +1464,14 @@ class Manipulation:
                 np.linalg.norm(np.asarray(d['p'][:2]) - b) for b in at_button) < self.p['button_reject_dist'])]
             if n0 != len(dets):
                 notes.append(f'{n0 - len(dets)} red detection(s) at the button ignored')
+        # Is the hole box on this desk? ONLY if Gemini saw a hole in this scan. Not the lidar ("no back wall" also
+        # means "view blocked": 12-10 run 1) and not the depth camera's absolute heights (they read 5-8 cm high on
+        # the real robot: 12-10 run 2 "found" a box on all three desks, the button was then pressed 8 cm too high).
+        if zone and not self.dry_run:
+            self.zone_surface[zone] = 'box' if hole_seen else 'desk'
+            self._set_support(zone)
+            if hole_seen:
+                notes.append('Gemini sees a hole: this desk carries the hole box, cubes here stand on the box top')
         cubes = self._cluster([d for d in dets if d['color'] in COLORS], self.p['min_hits'])
         # the SAME cube under two colour labels (hardware 12-08: the red cube read half 'red', half
         # 'green', each with low confidence, and the scan ended with no cube at all): clusters of different
@@ -1587,7 +1554,7 @@ class Manipulation:
             pm = self._apply(Tmb, [hx, 0.0, top])
             out.append({'label': 'hole', 'zone': zone, 'x': round(float(pm[0]), 4), 'y': round(float(pm[1]), 4),
                         'z': round(float(pm[2]), 4), 'conf': 0.7, 'source': 'layout'})
-            notes.append('the depth camera sees the hole box on the desk: hole marked from the box geometry')
+            notes.append('hole position taken from the box geometry')
         self._publish(out)
         self.last_scan[zone] = out
         ok_home, m_home = self.arm_default()

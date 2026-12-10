@@ -715,7 +715,28 @@ class SkillServer(Node):
         for pub in self.fp_pubs:
             pub.publish(m)
 
+    def wait_localised(self, timeout=25.0):
+        """Wait until the lidar delivers scans again and map <- base_footprint can be looked up.
+        2026-12-10: /scan stalled ~25 s under CPU load (load average 12 on 6 cores); AMCL's transform went
+        stale, every goto failed at once with a TF ExtrapolationException and two zones were skipped."""
+        t_end, warned = time.time() + timeout, False
+        while time.time() < t_end and not self.aborted():
+            try:
+                self.robot_pose()
+                if self.dry_run or (self.scan is not None and time.monotonic() - self.scan_time < 2.0):
+                    return True
+            except Exception:  # noqa: BLE001  (tf2 Lookup/Extrapolation while AMCL catches up)
+                pass
+            if not warned:
+                self.get_logger().warn('[goto] waiting for the lidar / localisation (no fresh scan or map transform)')
+                warned = True
+            time.sleep(0.3)
+        return False
+
     def goto(self, zone):
+        if not self.wait_localised():
+            return False, ('localisation not available: no fresh lidar scan or map transform for 25 s '
+                           '(lidar / AMCL stalled; is the CPU overloaded?)')
         self.manip.clear_anchor()   # leaving the desk: the frozen map <- odom no longer applies
         carrying = bool(getattr(self.manip, 'holding', None))
         self.set_footprint(carrying)
@@ -807,14 +828,10 @@ class SkillServer(Node):
                 self.zone_layout[zone] = lay
                 self.manip.zone_layout = dict(self.zone_layout)
             if no_wall:
-                # no back wall in the lidar scan: the hole box is on this desk, OR something just blocks the
-                # view (2026-12-10: zone 1, no box). Only the depth camera can tell: a surface 8 cm above the desk.
-                self.arm_wait()
-                time.sleep(0.5)
-                kind, knote = self.manip.surface_kind(x0=0.30, x1=0.62)
-                box = kind == 'box' and isinstance(z.get('alt'), dict)
-                steps.append('back wall not visible, ' + ('hole box seen by the depth camera' if box else
-                                                           f'no box seen ({knote})'))
+                # No back wall in the lidar scan: the hole box is on this desk OR something just blocks the view.
+                # A box is believed only if an earlier scan of this zone had Gemini see a hole (manip.zone_surface).
+                box = self.manip.zone_surface.get(zone) == 'box' and isinstance(z.get('alt'), dict)
+                steps.append('back wall not visible' + (', hole box known here' if box else ''))
         zd = z['alt'] if box else z
         if staged:
             # stop coarse_standoff short of the AMCL target along the approach line; without the back wall the

@@ -454,40 +454,13 @@ def test_hole_insertion_logic_cancels_the_arm_error():
     assert (ok and st.inside) or ((not ok) and not st.inside), msg
 
 
-def test_box_is_recognised_by_depth_not_by_the_lidar():
-    """2026-12-10: zone 1 had NO box, the lidar merely could not see the back wall, and the zone was treated as
-    the box layout. The proof of a box is the depth camera seeing a surface 8 cm above the desk."""
-    import numpy as np
-    from types import SimpleNamespace
-    from demo_mission import arm
+def test_lidar_layout_alone_never_raises_the_support_height():
+    """2026-12-10: "no back wall in the lidar scan" was taken for the hole box (there was none), then absolute depth
+    heights were (they read 5-8 cm high on the robot: a "box" on all three desks). Only a hole SEEN by Gemini in the
+    zone's scan (zone_surface = box) switches a zone to box-top height."""
     from demo_mission import skills_impl as si
-    q = arm.pulses_to_q([500, 765, 15, 220, 500])
-    C, Kinv = arm.fk(q, 'cam'), np.linalg.inv(arm.CAM_K)
-
-    def depth(surface_z):
-        vv, uu = np.mgrid[0:360, 0:640]
-        rays = (C[:3, :3] @ (Kinv @ np.stack([uu.ravel(), vv.ravel(), np.ones(uu.size)]))).T
-        o = C[:3, 3]
-        out = np.zeros(uu.size)
-        for plane, lo, hi in ((surface_z, 0.185, 0.385), (0.0, -9, 9)):          # desk / box top, then floor
-            t = (plane - o[2]) / np.where(rays[:, 2] < -1e-6, rays[:, 2], np.nan)
-            hit = o + rays * t[:, None]
-            m = np.isfinite(t) & (out == 0) & (hit[:, 0] >= lo) & (hit[:, 0] <= hi) & (np.abs(hit[:, 1]) < 0.155)
-            out[m] = (np.linalg.inv(C)[:3, :3] @ (hit[m] - o).T)[2]
-        return (out.reshape(360, 640) * 1000).astype(np.uint16)
-
     m = object.__new__(si.Manipulation)
     m.p, m.table_height, m.dry_run = dict(si.PARAMS), 0.165, False
-    m._depth_K, m.io = arm.CAM_K, SimpleNamespace(joints=lambda: q)
-    orig = si.Manipulation._depth
-    try:
-        for z, want in ((0.165, 'desk'), (0.245, 'box')):
-            si.Manipulation._depth = property(lambda self, img=depth(z): (img, si._now()))
-            kind, note = m.surface_kind()
-            assert kind == want, (z, kind, note)
-    finally:
-        si.Manipulation._depth = orig
-    # the lidar saying "box" changes nothing by itself
     m.floor_off, m.zone_layout, m.zone_surface = 0.007, {'zone_1': 'box'}, {}
     m._set_support('zone_1')
     assert not m.on_box_zone and abs(m.p['floor_z'] - 0.172) < 1e-9

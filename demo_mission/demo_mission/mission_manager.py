@@ -481,30 +481,45 @@ class MissionManager(Node):
             except (TimeoutError, MissionFailed) as e:
                 self.get_logger().warn(f'world model reset failed: {e} (continuing)')
         reached = []
-        for z in self.zones:
+
+        def visit(z):
             self.set_state(detail=f'exploring {z}')
             try:
                 self.run_skill('goto', z)
-            except MissionFailed as e:      # skip an unreachable zone, plan with the rest
+            except MissionFailed as e:      # unreachable for now: the second pass below tries again
                 self.get_logger().error(str(e))
-                self.say(f'I could not reach zone {z[-1]}, skipping it.')
-                continue
+                return False
             try:
                 msg = self.run_skill('scan_zone', 'explore')   # first look: at most one cube per desk
-                # the wide look names the zone's picture; if the VLM call failed (API 503 / timeout,
-                # hardware 12-08) the picture is missing and "next to the X" becomes impossible: look again
+                # the looks that can name the picture ('high' = whole sheet, 'wide') both failed (API 503 /
+                # timeout): the picture is missing and "next to the X" becomes impossible: look again
                 for _ in range(2):
                     bad = r': (vlm failed|vlm timeout|/vlm/detect not available)'
-                    # both looks that can name the picture ('high' = whole sheet, 'wide') failed
                     if not (re.search('wide' + bad, msg or '') and re.search('high' + bad, msg or '')):
                         break
                     self.get_logger().warn(f'{z}: picture look failed ({msg[:80]}...) -> scanning again')
                     self.say('Looking again.')
                     msg = self.run_skill('scan_zone', 'explore')
-                reached.append(z)
+                return True
             except MissionFailed as e:
                 self.get_logger().error(str(e))
                 self.say(f'Scanning zone {z[-1]} failed.')
+                return False
+
+        for z in self.zones:
+            if visit(z):
+                reached.append(z)
+        # a zone missed in the first pass (lidar stall, blocked path...) gets ONE more try before planning:
+        # planning with a third of the arena unknown just produces "there is no apple picture" (2026-12-10)
+        for z in [z for z in self.zones if z not in reached]:
+            if self.cancel_evt.is_set():
+                raise Cancelled()
+            self.say(f'Trying zone {z[-1]} again.')
+            time.sleep(3.0)
+            if visit(z):
+                reached.append(z)
+            else:
+                self.say(f'I could not reach zone {z[-1]}, skipping it.')
         if not reached and not self.dry_run:
             raise MissionFailed('could not explore any zone')
         time.sleep(self.world_settle_s)    # let the last detections reach /world_model/items

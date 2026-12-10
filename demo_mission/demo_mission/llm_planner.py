@@ -381,6 +381,45 @@ def _norm_cmd(command):
     return re.sub(r'\bon-top\b|\bontop\b', 'on top', t)
 
 
+_REF_PREP = r'(?:at|near|next to|beside|by|in front of|from|with|in|on|of)'
+
+
+def resolve_refs(command, world, empty=None):
+    """Cubes named by WHERE they are -> by colour: "the cube at the cat" / "the cat's cube" / "the cube in zone 2"
+    become "the green cube" when exactly one cube is in that zone (the arena starts with one cube per desk).
+    Hardware 2026-12-10: "stack cube at cat ontop of cube at apple then press red button" was understood by
+    neither the rules nor the LLMs; the only "valid" plan left was pressing the button."""
+    text = _norm_cmd(command)
+    if world is None:
+        return text
+
+    def colour_in(zone):
+        here = [c for c in COLORS if zone in world.cubes.get(c, [])]
+        return here[0] if len(here) == 1 else None
+
+    def zone_of(pic, zn):
+        if zn:
+            return f'zone_{zn}'
+        zs = sorted(world.pics.get(pic, []))
+        return zs[0] if len(zs) == 1 else None
+
+    pics = '|'.join(PICTURE_NAMES)
+
+    def sub(m):
+        zone = zone_of(m.groupdict().get('pic'), m.groupdict().get('zn'))
+        c = colour_in(zone or '')
+        if c is None and zone and empty is not None and not any(zone in world.cubes.get(k, []) for k in COLORS):
+            empty.append(f'cube at the {m.group("pic")}' if m.groupdict().get('pic') else f'cube in {zone.replace("_", " ")}')
+        return f'{c} cube' if c else m.group(0)
+
+    # "cube at (the) cat", "cube in zone 2" -- not after a colour word ("the red cube next to the cat" is a move)
+    text = re.sub(rf'(?<!red )(?<!green )(?<!blue )\b(?:cube|block|one)\s+{_REF_PREP}\s+(?:the\s+)?'
+                  rf'(?:(?P<pic>{pics})s?\b(?:\s+picture)?|zone[ _]?(?P<zn>[123])\b)', sub, text)
+    # "the cat's cube", "the cat cube", "zone 2's cube"
+    text = re.sub(rf'\b(?:(?P<pic>{pics})|zone[ _]?(?P<zn>[123]))(?:\'s|s)?\s+(?:cube|block)\b', sub, text)
+    return text
+
+
 def parse_stack_goals(command):
     """Stacks the command asks for, as lists of colours BOTTOM -> TOP; ['*'] = "stack all the cubes" (any order).
       "stack blue on red"                         -> [['red', 'blue']]
@@ -1035,6 +1074,16 @@ class Planner:
             self.log(f'[rules] infeasible: no {what}')
             return False, {'plan': [], 'say': f'I cannot do that: there is no {what} in the arena.',
                            'error': 'infeasible', 'backend': 'rules', 'latency_s': round(time.time() - t0, 2)}
+        # cubes named by place ("the cube at the cat") -> by colour, for the LLMs, the checks and the rules alike
+        empty = []
+        resolved = resolve_refs(command, world, empty)
+        if empty:                      # "the cube at the horse" but that desk has no cube
+            self.log(f'[rules] infeasible: no {empty[0]}')
+            return False, {'plan': [], 'say': f'I cannot do that: there is no {" and no ".join(empty)}.',
+                           'error': 'infeasible', 'backend': 'rules', 'latency_s': round(time.time() - t0, 2)}
+        if resolved != _norm_cmd(command):
+            self.log(f'[rules] command read as: {resolved}')
+            command = resolved
         errors, hints = [], []
         for rnd in range(self.rounds):
             for be in self.backends:
