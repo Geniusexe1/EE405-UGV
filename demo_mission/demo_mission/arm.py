@@ -32,11 +32,42 @@ L45 = 0.0544833339503674                  # joint4 -> joint5
 TCP_OFF = 0.113                           # joint5 -> fingertip (closed gripper)
 L4 = L45 + TCP_OFF                        # joint4 -> tcp
 SHOULDER = J1_XYZ + np.array([0, 0, L1])  # joint2 position (independent of q1)
-# camera optical frame in link4 (URDF; == lab T_joint4_cam_offset)
-T_J4_CAM = np.array([[0., 1., 0., -0.0507060266977644],
-                     [-1., 0., 0., 0.],
-                     [0., 0., 1., 0.065013484],
-                     [0., 0., 0., 1.]])
+# camera optical frame in link4 per the URDF (== lab T_joint4_cam_offset)
+T_J4_CAM_URDF = np.array([[0., 1., 0., -0.0507060266977644],
+                          [-1., 0., 0., 0.],
+                          [0., 0., 1., 0.065013484],
+                          [0., 0., 0., 1.]])
+T_J4_CAM = T_J4_CAM_URDF.copy()
+# The REAL camera does not look where the URDF says. Measured 2026-12-11 on the hole box (30 mm cube top and the
+# 33 mm opening as rulers, 5 look poses): with the URDF camera both look 40 % too big and sit 3-5 cm apart from
+# look to look. With the camera pitched 11.5 deg (about its image x axis) and 25 mm further along its view
+# axis, both have their real size in every look and agree to 2-5 mm (fit rms 12 -> 1.8 mm). A pure shift of the
+# camera (60 mm) fits the box equally well but makes the 12 desk calibration points say "the gripper lands
+# 5 cm short", which the tape checks of 12-04 rule out; with the pitch they say 2 cm (sd 4 mm). The same pitch
+# explains "heights seen from the rest pose read 5-8 cm too high" and the 7.7 deg an agent measured on 12-02.
+# The simulator renders from the URDF, so it passes zeros.
+CAM_FIX_REAL = (0.0, 0.0, 0.025, -11.5)   # shift x, y, z (m, optical frame: right, down, forward), pitch (deg)
+
+
+def set_cam_fix(fix):
+    """Correct the camera pose relative to the URDF mount: ``fix`` = (dx, dy, dz, pitch_deg) in the optical
+    frame. skill_server calls this at start-up (param cam_fix); config/arm_calib.yaml must have been measured
+    (or converted, scripts/recalib_camera.py) with the same value."""
+    global T_J4_CAM
+    dx, dy, dz, pitch = [float(v) for v in fix]
+    a = math.radians(pitch)
+    D = np.array([[1., 0., 0., dx],
+                  [0., math.cos(a), -math.sin(a), dy],
+                  [0., math.sin(a), math.cos(a), dz],
+                  [0., 0., 0., 1.]])
+    T_J4_CAM = T_J4_CAM_URDF @ D
+
+
+def cam_fix():
+    """The correction in use, as (dx, dy, dz, pitch_deg)."""
+    D = np.linalg.inv(T_J4_CAM_URDF) @ T_J4_CAM
+    return [float(D[0, 3]), float(D[1, 3]), float(D[2, 3]), math.degrees(math.atan2(D[2, 1], D[1, 1]))]
+
 
 TICK = math.radians(240.0) / 1000.0       # rad per pulse
 PULSE_MIN, PULSE_MAX = 60, 940            # stay away from the +-120 deg hard ends

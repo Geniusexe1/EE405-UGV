@@ -366,7 +366,7 @@ def test_hole_opening_found_on_the_box_top():
     m = object.__new__(si.Manipulation)
     m.p = dict(si.PARAMS)
     m.p['floor_z'] = 0.172
-    top = 0.165 + 0.08
+    top = 0.165 + 0.0635
     worst = worst_yaw = worst_rel = 0.0
     for hx, hy, hyaw in ((0.285, 0.0, 0.0), (0.27, 0.02, 4.0), (0.30, -0.025, -5.0), (0.29, 0.01, 2.0)):
         q = arm.closeup_pose(np.array([hx, hy, top]))
@@ -403,7 +403,7 @@ def _hole_mock(arm_err, gain=1.0, hole=(0.287, 0.012, 3.0)):
     m.floor_off, m.on_box_zone, m.zone_layout, m.zone_surface = 0.007, True, {'zone_3': 'box'}, {'zone_3': 'box'}
     m.p['floor_z'] = 0.172
     m.log = logging.getLogger('hole_mock')
-    top = 0.245
+    top = 0.165 + 0.0635
     st = SimpleNamespace(q=arm.pulses_to_q([500, 765, 15, 220, 500]), cube=None, held=True, grip=550, inside=False,
                          published=[], hole=(hole[0], hole[1], np.radians(hole[2])))
 
@@ -466,7 +466,7 @@ def test_lidar_layout_alone_never_raises_the_support_height():
     assert not m.on_box_zone and abs(m.p['floor_z'] - 0.172) < 1e-9
     m.zone_surface['zone_1'] = 'box'
     m._set_support('zone_1')
-    assert m.on_box_zone and abs(m.p['floor_z'] - 0.252) < 1e-9
+    assert m.on_box_zone and abs(m.p['floor_z'] - 0.2355) < 1e-9
 
 
 def test_lidar_housing_is_kept_off_the_desk_edge():

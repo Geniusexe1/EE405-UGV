@@ -201,6 +201,15 @@ class SkillServer(Node):
         from demo_mission import arm as _arm
         _arm.WRIST_SIGN = float(p('wrist_sign', 1.0).value)
         _arm.WRIST_OFFSET = math.radians(float(p('wrist_offset_deg', 0.0).value))
+        # real camera pose on the wrist link (see arm.CAM_FIX_REAL); the simulator passes zeros
+        cam_fix = [float(v) for v in p('cam_fix', list(_arm.CAM_FIX_REAL)).value]
+        _arm.set_cam_fix(cam_fix)
+        self.get_logger().info(f'camera vs URDF: shift {[round(v * 1000) for v in cam_fix[:3]]} mm, pitch {cam_fix[3]:+.1f} deg')
+        cal = getattr(self.manip, 'calib_cam_fix', None)
+        if self.manip.calib and cal is not None and max(abs(a - b) for a, b in zip(cal, cam_fix)) > 0.002:
+            self.get_logger().error(
+                f'config/arm_calib.yaml was measured with camera correction {cal} but the camera model now uses '
+                f'{cam_fix}: picks WILL be off. Convert it with scripts/recalib_camera.py or redo scripts/arm_calib.py')
         if _arm.WRIST_SIGN != 1.0 or _arm.WRIST_OFFSET:
             self.get_logger().info(f'wrist: sign {_arm.WRIST_SIGN:+.0f}, offset {math.degrees(_arm.WRIST_OFFSET):+.1f} deg')
 

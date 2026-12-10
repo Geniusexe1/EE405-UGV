@@ -1306,6 +1306,7 @@ class Manipulation:
                     c['dim'] = 3 if len(pts[0]) == 6 else 2
                     self.calib = c
                     self.log.info(f'arm calibration: {len(pts)} {c["dim"]}D points from {path} (reach_dr ignored)')
+                    self.calib_cam_fix = [float(v) for v in c.get('cam_fix', [0.0, 0.0, 0.0, 0.0])]
             except Exception as e:
                 self.log.error(f'arm calibration {path}: {e}')
 
@@ -1457,6 +1458,7 @@ class Manipulation:
                 return False, f'only {len(pts)} consistent points; need >= 4'
             with open(path, 'w') as f:
                 yaml.safe_dump({'table_height': self.table_height, 'stamp': time.strftime('%Y-%m-%d %H:%M'),
+                                'cam_fix': [round(v, 5) for v in arm.cam_fix()],
                                 'points': pts,
                                 'dropped': [self._calib_new[i] for i, _ in dropped],
                                 'note': 'cmd_x, cmd_y, cmd_z, real_x, real_y, real_z (base_footprint, m); '
