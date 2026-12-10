@@ -574,10 +574,8 @@ class SkillServer(Node):
                 n_front = int(((np.abs(cur[:, 1]) < 0.12) & (cur[:, 0] - self.hl > 0.18)
                                & (cur[:, 0] - self.hl < 0.50)).sum())
                 want = want_layout or ('normal' if n_front >= 8 else 'box')
-                pick = [t for t in good if t[0] == want] or good
-                layout, ref, pose, x, y, th, rmse, frac = max(pick, key=lambda t: t[7])
-                self.zone_layout[zone] = want
-                self.manip.zone_layout = dict(self.zone_layout)
+                # reference = best inlier share (as on 2026-12-08, which docked well); `want` is only logged
+                layout, ref, pose, x, y, th, rmse, frac = max(good, key=lambda t: t[7])
                 if len(refs) > 1:
                     self.get_logger().info(f'[fine] {zone}: using the "{want}" reference scan ({n_front} lidar points on '
                                            f'the back wall; 0 = box layout OR view blocked; '
@@ -810,9 +808,10 @@ class SkillServer(Node):
                     return False, f'arm not in a known pose and {msg}'
                 self.arm_state = 'default'
             self.arm_to(self.zone_pose, wait=True)
-            no_wall = self.zone_layout.get(zone) == 'box'
-            was_box = self.manip.zone_surface.get(zone) == 'box'
-            ok, msg = self.fine_dock(zone, lock_x=no_wall, want_layout=('box' if was_box else 'normal') if no_wall else None)
+            if self.detect_layout(zone) == 'box':      # back wall hidden: nothing to match against (see goto)
+                self.at_zone = zone
+                return True, f'already at {zone} (back wall hidden: no scan match)'
+            ok, msg = self.fine_dock(zone)
             if ok:
                 self.at_zone = zone
                 return True, f'already at {zone} ({msg})'
@@ -899,7 +898,13 @@ class SkillServer(Node):
         waited = self.arm_wait()
         if waited > 0.05:
             steps.append(f'waited {waited:.1f}s for arm')
-        ok, msg = self.fine_dock(zone, lock_x=no_wall, want_layout=('box' if box else 'normal') if no_wall else None)
+        if no_wall:
+            # Replay on the recorded scans (2026-12-10): with the back wall hidden the scan match recovers NOTHING
+            # (forward off by the full 8 cm offset, sideways 2-3 cm, yaw 4-5 deg) while reporting 93-100 % inliers,
+            # and with a desk edge in view it is 12-17 cm wrong forward. So no scan match then: AMCL dock, 4 cm short.
+            ok, msg = True, 'no scan match (back wall hidden): AMCL dock, re-record this zone for mm docking'
+        else:
+            ok, msg = self.fine_dock(zone)
         steps.append(msg)
         if not ok and self._match_failed(msg):
             self.get_logger().warn(f'[goto] {zone}: {msg} -> staying at the AMCL dock')
