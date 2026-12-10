@@ -387,3 +387,67 @@ def test_hole_opening_found_on_the_box_top():
         worst_rel = max(worst_rel, float(np.linalg.norm(rel)))
     assert worst < 0.0015 and worst_yaw < 3.0, (worst, worst_yaw)
     assert worst_rel < 0.004, worst_rel
+
+
+def _hole_mock(arm_err, gain=1.0, hole=(0.287, 0.012, 3.0)):
+    """Manipulation with fake motion + synthetic camera frames for _place_in_hole: the 'real' fingertip is at
+    gain * commanded + arm_err (m), the cube lands where the real fingertip is, the camera shows the truth."""
+    import logging
+    import numpy as np
+    from types import SimpleNamespace
+    from demo_mission import arm
+    from demo_mission import skills_impl as si
+    m = object.__new__(si.Manipulation)
+    m.p = dict(si.PARAMS)
+    m.table_height, m.dry_run, m.calib, m.holding = 0.165, False, None, 'red'
+    m.p['floor_z'] = 0.172
+    m.log = logging.getLogger('hole_mock')
+    top = 0.245
+    st = SimpleNamespace(q=arm.pulses_to_q([500, 765, 15, 220, 500]), cube=None, held=True, grip=550, inside=False,
+                         published=[], hole=(hole[0], hole[1], np.radians(hole[2])))
+
+    def real_tip(q):
+        T = arm.fk(q)
+        return np.array([T[0, 3] * gain + arm_err[0], T[1, 3] * gain + arm_err[1], T[2, 3]]), np.arctan2(T[1, 0], T[0, 0])
+
+    def gripper(pulse, d=0.8):
+        tip, yaw = real_tip(st.q)
+        closing = pulse >= arm.GRIPPER_CLOSE
+        if closing and not st.held and st.cube is not None and np.hypot(*(tip[:2] - st.cube[:2])) < 0.012:
+            st.held, st.cube = True, None                         # jaws take (and centre) the cube
+        elif not closing and st.held:
+            st.held = False
+            dx, dy = tip[0] - st.hole[0], tip[1] - st.hole[1]
+            c, s = np.cos(-st.hole[2]), np.sin(-st.hole[2])
+            hx, hy = c * dx - s * dy, s * dx + c * dy             # in the opening's own axes
+            if tip[2] < top + 0.012 and abs(hx) < 0.00175 and abs(hy) < 0.00225:
+                st.inside = True                                  # fits: it drops in
+            else:
+                st.cube = (tip[0], tip[1], yaw)                   # stays on the box top (or on the rim)
+        st.grip = pulse
+    m._gripper = gripper
+    m._move = lambda q, *a, **k: setattr(st, 'q', np.asarray(q, float))
+    m._sleep = lambda *a, **k: None
+    m.check_abort = lambda: None
+    m._gripper_held = lambda: (st.held, 510 if st.held else 540)
+    m.arm_default = lambda *a, **k: (True, 'ok')
+    m._items = lambda *a, **k: []
+    m._publish = lambda dets: st.published.extend(dets)
+    m.io = SimpleNamespace(joints=lambda: st.q)
+    m._rgb_frame = lambda: _render_box_top(st.q, st.hole[:2], st.hole[2], top, cube=st.cube)
+    return m, st
+
+
+def test_hole_insertion_logic_cancels_the_arm_error():
+    """Whole place_on-hole sequence against fake motion: with the arm 7 mm / 5 mm off (far more than the
+    1.75 / 2.25 mm slack) the cube must still end INSIDE, because the shift is measured in the image."""
+    import numpy as np
+    for err in ((0.007, -0.005), (-0.006, 0.004), (0.0, 0.0)):
+        m, st = _hole_mock(err)
+        ok, msg = m._place_in_hole('zone_3', np.eye(4))
+        assert ok and st.inside, (err, msg)
+        assert st.published and st.published[0]['in_hole'] is True
+    # a cube that ends on the rim must be reported, not called a success (arm gain 12 % off: beyond what one look fixes)
+    m, st = _hole_mock((0.004, 0.0), gain=1.12)
+    ok, msg = m._place_in_hole('zone_3', np.eye(4))
+    assert (ok and st.inside) or ((not ok) and not st.inside), msg

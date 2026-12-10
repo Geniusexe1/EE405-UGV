@@ -102,7 +102,7 @@ PARAMS = {
     'hole_from_front': 0.10,   # m, hole centre behind the desk's front edge (box 20 cm deep, hole in the middle)
     'hole_desk_front_x': 0.185,  # m, desk front edge from the robot centre when docked (body front 0.16 + gap)
     'hole_size': [0.0335, 0.0345],  # m, opening along x (toward the robot) and y
-    'hole_stage_offset': 0.055,  # m, the cube is first put down this far beside the hole (on the box top)
+    'hole_stage_offset': 0.045,  # m, the cube is first put down this far beside the hole (short move = small error)
     'hole_insert_depth': 0.014,  # m, cube bottom this far below the box top when released
     'hole_max_shift': 0.09,    # m, refuse a relative move longer than this (something was measured wrong)
     'release_pulse': 330,      # gripper pulse to release (not fully open: don't knock neighbours)
@@ -311,7 +311,7 @@ class Manipulation:
             self.log.warn(f'rgb decode: {e}')
             return None
 
-    def _cv_yaw(self, p_base, color, level, frame=None, q=None):
+    def _cv_yaw(self, p_base, color, level, frame=None, q=None, top_z=None):
         """Cube yaw (base frame, rad, in [-45, 45) deg) from the colour blob of its top face in the current
         close-up image, or (None, why). The blob's rotated rectangle corners are projected onto the cube's
         top plane, so the camera tilt is accounted for."""
@@ -321,7 +321,7 @@ class Manipulation:
         if frame is None or q is None or color not in COLORS:
             return None, 'no image'
         fz, cs = self.p['floor_z'], self.p['cube_size']
-        top = fz + level * cs
+        top = fz + level * cs if top_z is None else float(top_z)
         C = arm.fk(q, 'cam')
         pr = arm.project(q, [p_base[0], p_base[1], top])
         if pr is None:
@@ -579,6 +579,15 @@ class Manipulation:
             return False, (f'hole: second look failed (opening: {h2msg}; cube: {cmsg}); the {color} cube is on the box '
                            f'top beside the hole')
         h2c, h2yaw, _ = hole2
+        # the jaws squared the cube to the gripper's REAL angle; if the image says that differs clearly from the
+        # opening's angle, turn by the difference (small differences are below what the image can tell)
+        yaw_cmd = hyaw
+        cyaw, _ = self._cv_yaw(np.array([cc[0], cc[1], top + cs / 2]), color, 1, top_z=top + cs)
+        if cyaw is not None:
+            dyaw = (h2yaw - cyaw + math.pi / 4) % (math.pi / 2) - math.pi / 4
+            log.info(f'[hole] cube is turned {math.degrees(dyaw):+.1f} deg against the opening')
+            if math.radians(4.0) < abs(dyaw) < math.radians(25.0):
+                yaw_cmd = hyaw + dyaw
         shift = h2c - cc
         dist = float(np.linalg.norm(shift))
         log.info(f'[hole] cube at ({cc[0]:.3f}, {cc[1]:.3f}), opening at ({h2c[0]:.3f}, {h2c[1]:.3f}): '
@@ -603,9 +612,9 @@ class Manipulation:
         z_hover = z_grasp + 0.025
         z_in = base_z - self.p['hole_insert_depth'] + gh + off[2]
         q_lift, _ = ik(st, z_hover, hyaw, tilt)
-        q_over, _ = ik(tgt, z_hover, h2yaw, tilt)
-        q_in, _ = ik(tgt, z_in, h2yaw, tilt)
-        q_out, _ = ik(tgt, z_hover + 0.04, h2yaw, tilt)
+        q_over, _ = ik(tgt, z_hover, yaw_cmd, tilt)
+        q_in, _ = ik(tgt, z_in, yaw_cmd, tilt)
+        q_out, _ = ik(tgt, z_hover + 0.04, yaw_cmd, tilt)
         if any(v is None for v in (q_lift, q_over, q_in, q_out)):
             self.arm_default()
             return False, 'hole: the move over the opening is out of reach (still holding the cube)'
@@ -617,16 +626,19 @@ class Manipulation:
         self._sleep(0.4)
         self.holding = None
         self._move(q_out, 1.0, check_path=False)
-        # 5. did it go in? a cube stuck on the rim shows its colour beyond the opening's outline
+        # 5. did it go in? FAIL only on positive evidence that it did not (2026-12-08 lesson: "saw nothing" is not
+        # evidence): a cube stuck on the rim covers the dark opening with its colour. If the opening is still
+        # there as a dark square, the cube is inside, even if some of its colour shows down in the hole.
         verdict = 'not checked'
         if look(h2c):
             pc, why = self._cv_top_center(np.array([h2c[0], h2c[1], top]), color, 1, yaw=h2yaw, top_z=top + cs / 2)
-            if pc is None:
-                verdict = 'cube no longer visible at the box top: in the hole'
-            else:
-                verdict = f'{color} still visible at the opening ({why}, {np.linalg.norm(pc - h2c) * 1000:.0f} mm off)'
+            still, _ = self._find_hole(h2c, top, max_dist=0.03)
+            if pc is not None and still is None:
                 self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
-                return False, f'hole NOT verified: {verdict}'
+                return False, (f'hole NOT verified: the {color} cube sits on the opening ({why}, '
+                               f'{np.linalg.norm(pc - h2c) * 1000:.0f} mm from its centre) and the opening is covered')
+            verdict = ('opening still dark and open: cube is inside' if still is not None
+                       else 'cube no longer visible at the box top: in the hole')
         self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
         pm = self._apply(Tmb, [h2c[0], h2c[1], top])
         self._publish([{'label': f'cube_{placed}', 'zone': zone, 'x': round(float(pm[0]), 4), 'y': round(float(pm[1]), 4),
