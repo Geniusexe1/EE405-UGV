@@ -111,6 +111,8 @@ PARAMS = {
     'hole_slow': 3.0,            # x: the moves of the hole routine take this many times longer than normal
     'hole_insert_depth': 0.0145,  # m, cube bottom this far below the box top when released (user 12-11: back to
                                  # 14.5 after trying 5 and 0)
+    'hole_tamp': True,           # after the release, press the cube down with the closed gripper
+    'hole_tamp_depth': 0.010,    # m, how far below "fingertips touch the box top" the press goes
     'hole_lift': 0.003,          # m, every grasp / put-down ON the box top is done this much higher: the
                                  # fingertips brushed the box (user 12-11: the gripper must not touch it)
     'hole_max_shift': 0.09,    # m, refuse a relative move longer than this (something was measured wrong)
@@ -750,6 +752,18 @@ class Manipulation:
         self._sleep(0.4)
         self.holding = None
         mv(q_out, 1.0, check_path=False)
+        # 4b. TAMP. At this reach the tool leans 30-40 deg, so the cube goes in leaning: 02:09 it was centred to 1 mm
+        # and still wedged, one edge down in the opening and the other up on the rim (a cube leaning 30 deg is 41 mm
+        # long, the opening 36). Press straight down on it with the closed gripper: the high edge goes down, the
+        # cube turns level and drops. If it already fell in, the fingers meet nothing (it lies 3 cm lower).
+        if self.p['hole_tamp']:
+            q_t, _ = ik(tgt, base_z - float(self.p['hole_lift']) - float(self.p['hole_tamp_depth']), yaw_cmd, tilt)
+            if q_t is not None:
+                self._gripper(arm.GRIPPER_CLOSE, 0.6)
+                mv(q_t, 1.0, check_path=False)
+                self._sleep(0.3)
+                mv(q_out, 0.8, check_path=False)
+                self._gripper(self.p['release_pulse'], 0.5)
         # 5. did it go in? FAIL only on positive evidence that it did not (2026-12-08 lesson: "saw nothing" is not
         # evidence): a cube stuck on the rim covers the dark opening with its colour. If the opening is still
         # there as a dark square, the cube is inside, even if some of its colour shows down in the hole.
