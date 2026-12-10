@@ -490,7 +490,8 @@ class Manipulation:
         if plain.sum() < 50:
             return None, 'no box surface in view'
         ref = float(np.percentile(V[plain], 75))                 # brightness of the box top
-        mask = ((V < 0.5 * ref) & (S < 110)).astype(np.uint8) * 255
+        # near-black pixels have a meaningless (noisy, often high) saturation: the S test hid most of the opening
+        mask = ((V < 0.5 * ref) & ((S < 110) | (V < 60))).astype(np.uint8) * 255
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
         cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -742,6 +743,59 @@ class Manipulation:
         top = float(np.percentile(zb, 97))
         log.info(f'depth top: {top * 1000:.1f} mm (box px r{r0}-{r1} c{c0}-{c1}, {len(zb)} pts, median {np.median(zb) * 1000:.1f} mm)')
         return top
+
+    # targets (base x, y on the box top) of the raised looks used over the hole box
+    BOX_LOOK_TARGETS = {'far': (0.32, 0.0), 'near': (0.26, 0.0), 'near_left': (0.28, 0.10), 'near_right': (0.28, -0.10)}
+
+    def _look_q(self, name):
+        """Joint angles of look pose ``name``. Over the hole box the low looks (camera 33 cm, fingertips 22 cm above
+        the floor) would put the gripper INTO the 24.5 cm high box (hardware 2026-12-10: the gripper edge touched
+        the box), so there they are replaced by looks from 19 cm above the box top (fingertips 8 cm clear)."""
+        if getattr(self, 'on_box_zone', False) and name in self.BOX_LOOK_TARGETS:
+            cache = self.__dict__.setdefault('_box_looks', {})
+            if name not in cache:
+                top = self.table_height + float(self.p['hole_box_height'])
+                x, y = self.BOX_LOOK_TARGETS[name]
+                cache[name] = arm.closeup_pose(np.array([x, y, top]))
+            if cache[name] is not None:
+                return cache[name]
+            raise RuntimeError(f'no raised look pose "{name}" over the box')
+        return arm.pulses_to_q(LOOK_POSES[name])
+
+    def _box_in_view(self, frame=None):
+        """True when the image from the rest ('wide') pose shows the hole box: a near-black, compact, four-sided
+        blob (the opening, dark inside) lying in a bright plain surface (the box top), in the part of the image
+        where the desk is. No heights are used (the camera model is several cm off in this pose)."""
+        import cv2
+        frame = self._rgb_frame() if frame is None else frame
+        if frame is None:
+            return False, 'no image'
+        h, w = frame.shape[:2]
+        hsv = cv2.cvtColor(cv2.GaussianBlur(frame, (3, 3), 0), cv2.COLOR_BGR2HSV)
+        S, V = hsv[..., 1], hsv[..., 2]
+        mask = (V < 60).astype(np.uint8) * 255
+        mask[:int(0.25 * h)] = 0                                  # above the desk: wall, picture
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for c in sorted(cnts, key=cv2.contourArea, reverse=True)[:4]:
+            area = cv2.contourArea(c)
+            x, y, bw, bh = cv2.boundingRect(c)
+            if not (500 <= area <= 9000) or x <= 2 or y <= 2 or x + bw >= w - 2 or y + bh >= h - 2:
+                continue
+            if area / max(cv2.contourArea(cv2.convexHull(c)), 1.0) < 0.88 or not (1.0 <= bw / max(bh, 1) <= 3.5):
+                continue
+            inside = np.zeros((h, w), np.uint8)
+            cv2.drawContours(inside, [c], -1, 255, -1)
+            if np.median(V[inside > 0]) > 25:                      # the opening is BLACK (V ~ 1); a dark green cube face
+                continue                                          # in the shade reads 40-60 (two archived frames)
+            ring = np.zeros((h, w), np.uint8)
+            m = max(8, bh // 2)
+            cv2.rectangle(ring, (x - m, y - m), (x + bw + m, y + bh + m), 255, -1)
+            cv2.rectangle(ring, (x - 3, y - 3), (x + bw + 3, y + bh + 3), 0, -1)
+            rv, rs = V[ring > 0], S[ring > 0]
+            if len(rv) and np.median(rv) > 110 and np.median(rs) < 70 and np.mean(rv > 90) > 0.8:
+                return True, f'dark opening at pixel ({x + bw // 2}, {y + bh // 2}), {bw} x {bh} px, in a bright surface'
+        return False, 'no dark opening in a bright surface'
 
     def _set_support(self, zone):
         """Height of the surface the cubes stand on in this zone. A desk in the box layout carries the 8 cm
@@ -1044,7 +1098,7 @@ class Manipulation:
         if check_path:
             ok, why = arm.path_free(cur, q)
             if not ok:
-                via = arm.pulses_to_q(LOOK_POSES['far'])
+                via = self._look_q('far')
                 if arm.path_free(cur, via)[0] and arm.path_free(via, q)[0]:
                     legs = [via, q]
                 else:
@@ -1456,15 +1510,24 @@ class Manipulation:
         Tmb = self.T_map_base()
         if Tmb is None:
             return False, 'no TF map <- base_footprint (is navigation/AMCL running?)'
-        notes, dets, button_xy, hole_seen = [], [], [], False
+        notes, dets, button_xy, hole_seen, box_seen = [], [], [], False, False
         hints = self._stack_hints(np.linalg.inv(Tmb))
         for name in SCAN_SEQUENCE:
             self.check_abort()
             try:
-                self._move(arm.pulses_to_q(LOOK_POSES[name]), 1.2)
+                self._move(self._look_q(name), 1.2)
             except RuntimeError as e:
                 notes.append(f'{name}: skipped ({e})')
                 continue
+            if name == 'wide' and zone and not self.dry_run and self.table_height > 0.02:
+                # From the rest pose, BEFORE any low look: is the hole box on this desk? Then every later look of
+                # this scan is done from higher up (the low ones drive the gripper into the box).
+                self._sleep(self.p['settle'])
+                box_seen, bmsg = self._box_in_view()
+                if box_seen:
+                    notes.append(f'hole box seen from the rest pose ({bmsg}): scanning from higher up')
+                    self.zone_surface[zone] = 'box'
+                    self._set_support(zone)
             got = []
             if name in CUBE_LOOKS or name in VLM_LOOKS:
                 got = self.collect_cubes(hints=hints)
@@ -1479,7 +1542,7 @@ class Manipulation:
                     hole_seen = True
                 # YOLO calls the red BUTTON a Red_Cube (hardware 12-08: blue got stacked on the button).
                 # Same arm pose, same image: a red detection inside Gemini's button box is the button.
-                bt = self._button_hits(got, vd, arm.pulses_to_q(LOOK_POSES[name]))
+                bt = self._button_hits(got, vd, self._look_q(name))
                 if bt:
                     button_xy += bt
                     notes.append(f'{name}: {len(bt)} red detection(s) inside the button box: ignored')
@@ -1503,7 +1566,7 @@ class Manipulation:
         # means "view blocked": 12-10 run 1) and not the depth camera's absolute heights (they read 5-8 cm high on
         # the real robot: 12-10 run 2 "found" a box on all three desks, the button was then pressed 8 cm too high).
         if zone and not self.dry_run:
-            self.zone_surface[zone] = 'box' if hole_seen else 'desk'
+            self.zone_surface[zone] = 'box' if (hole_seen or box_seen) else 'desk'
             self._set_support(zone)
             if hole_seen:
                 notes.append('Gemini sees a hole: this desk carries the hole box, cubes here stand on the box top')
@@ -1630,7 +1693,7 @@ class Manipulation:
                 src += f', stack level {level}'
         if item is None:
             # not in the world model: look ourselves
-            self._move(arm.pulses_to_q(LOOK_POSES['near']), 1.2)
+            self._move(self._look_q('near'), 1.2)
             cl = self._cluster([d for d in self.collect_cubes() if d['color'] == color], 1)
             if not cl:
                 self.arm_default()
