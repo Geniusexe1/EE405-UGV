@@ -84,3 +84,26 @@ and used at once (replaces `reach_dr`). Commit the yaml.
 - The collision model knows only the floor and the robot body, not the table edge, the held cube or other items.
 - `holding` is kept in memory only, so it is lost if skill_server restarts.
 - The gripper "held" read has not been tried on the hardware yet.
+
+
+## Hole box: first runs (written 2026-12-10, nothing below has run on the robot)
+Setup: desk rotated, box (30 x 20 x 8 cm) flat on it, front face flush with the desk front, opening up.
+Start navigation, YOLO (`ros2 launch yolo_detector pose_estimation.launch.py`) and `mission.launch.py`.
+
+1. `ros2 service call /skill/goto interfaces/srv/SetString "{data: zone_N}"` at the box zone.
+   The log must say `[fine] zone_N: box desk layout (0 lidar points on the back wall ...)`.
+2. `ros2 service call /skill/scan_zone interfaces/srv/SetString "{data: ''}"`.
+   The answer must contain `desk is in the box layout: hole marked from the box geometry`.
+3. Put a cube on the normal part of a desk the robot can reach (or hand it one: `pick` needs to see it), then
+   `ros2 service call /skill/pick interfaces/srv/SetString "{data: red}"` and
+   `ros2 service call /skill/place_on interfaces/srv/SetString "{data: hole}"`.
+   Keep a hand near Ctrl+C / `ros2 service call /skill/stop std_srvs/srv/Trigger`. Watch for, in order:
+   - `[hole] opening 33 x 34 mm, ... cm from the expected spot` (if "hole not found": send the frame in
+     `~/vlm_debug` or tell Claude the box colour; the finder needs the inside clearly darker than the top);
+   - the cube put down on the box top beside the opening, gripped and released once;
+   - `[hole] cube at (...), opening at (...): move (dx, dy) mm` (should be about 55 mm sideways);
+   - the cube lowered into the opening and released.
+4. Tell Claude how it ended: in, stuck on the rim (which side, how far off), or dropped beside.
+   Knobs (PARAMS in `skills_impl.py`): `hole_stage_offset` 0.055, `hole_insert_depth` 0.014,
+   `hole_desk_front_x` 0.185 (desk front from the robot centre), `hole_from_front` 0.10, `hole_size`.
+   `hole_precise:=false` on the launch line goes back to the old simple drop.
