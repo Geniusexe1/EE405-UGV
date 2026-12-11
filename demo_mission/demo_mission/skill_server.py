@@ -306,7 +306,7 @@ class SkillServer(Node):
         self.arm_wait()                    # a goto arm swing may still be running
         if self.aborted():
             return False, 'stopped'
-        if self.arm_state in ('nav', 'view'):   # camera backward / on the picture: back to default first
+        if self.arm_state in ('nav', 'view', 'wall'):   # camera backward / on the picture: back to default first
             ok, msg = self.arm_to('default')
             if not ok:
                 return False, msg
@@ -809,6 +809,8 @@ class SkillServer(Node):
             servos = DEFAULT_ARM_POSE
         elif name == 'view':
             servos = {f'id{i + 1}': v for i, v in enumerate(self.view_pulses)}
+        elif name == 'wall':
+            servos = {f'id{i + 1}': v for i, v in enumerate(self.wall_pulses)}
         else:
             try:
                 poses_file = os.path.expanduser(self.get_parameter('arm_poses_file').value)
@@ -940,10 +942,10 @@ class SkillServer(Node):
         w0 = float(np.median(vals))
         if target is not None:                 # absolute: stop with the wall `target` m ahead of the robot centre
             need = w0 - target
-            if not -0.08 <= need <= 0.22:
+            if not -0.08 <= need <= 0.32:
                 return None, f'wall reads {w0 * 100:.1f} cm, target {target * 100:.1f} cm: {need * 100:+.0f} cm is not a docking move'
-        need = max(-0.08, min(0.22, need)) if target is not None else max(-0.03, min(0.08, need))
-        target, t_end, lost, w = w0 - need, time.monotonic() + 10.0, 0.0, w0
+        need = max(-0.08, min(0.32, need)) if target is not None else max(-0.03, min(0.08, need))
+        target, t_end, lost, w = w0 - need, time.monotonic() + 14.0, 0.0, w0
         sign = 1.0 if need > 0 else -1.0
         guard = False
         while time.monotonic() < t_end and not self.aborted():
@@ -1106,7 +1108,11 @@ class SkillServer(Node):
                     notes.append(f'squared {math.degrees(yaw):+.0f} deg on the wall')
             except RuntimeError as e:
                 notes.append(f'arm: {e}')
-            # 2. centre on the opening
+            # 2. forward on the wall depth, camera level all the way in
+            if not self.aborted():
+                moved, wm = self.wall_drive(target=self.wall_target()[0])
+                notes.append(wm if moved is not None else f'NOT driven on the wall ({wm})')
+            # 3. centre on the opening (one look from above), then put the wall distance right again
             if not self.aborted():
                 self.manip._hole_seen_at = None
                 x, y, _hyaw, hm = self.manip.hole_range(zone)
@@ -1114,14 +1120,13 @@ class SkillServer(Node):
                     px, py, pyaw = self.robot_pose()
                     ok, m = self.creep_to(px - math.sin(pyaw) * y, py + math.cos(pyaw) * y, pyaw)
                     notes.append(f'opening {x * 100:.1f} cm ahead, moved {y * 100:+.1f} cm sideways')
+                    moved, wm = self.wall_drive(target=self.wall_target()[0])
+                    if moved is not None and abs(moved) > 0.004:
+                        notes.append('after that: ' + wm)
                 elif x is not None:
                     notes.append(f'opening {x * 100:.1f} cm ahead, {y * 100:+.1f} cm to the left')
                 else:
                     notes.append(f'opening: {hm}')
-            # 3. forward on the wall depth
-            if not self.aborted():
-                moved, wm = self.wall_drive(target=self.wall_target()[0])
-                notes.append(wm if moved is not None else f'NOT driven on the wall ({wm})')
         finally:
             self.manip._hole_seen_at = None
         # 4. the desk edge itself
@@ -1309,12 +1314,17 @@ class SkillServer(Node):
                 f'[goto] staging {math.hypot(sx - z["x"], sy - z["y"]) * 100:.0f} cm from {zone}')
         # arm back to the zone pose WHILE approaching (camera obstacles pause by themselves once the
         # arm leaves 'nav'); started arm_switch_distance before the staging pose, so no stop for it
-        ok, msg = self.nav_to(sx, sy, syaw, near_cb=lambda: self.arm_to(self.zone_pose, wait=False),
+        # A zone KNOWN to carry the hole box (exploration picture / earlier scan): the camera goes LEVEL at the wall
+        # already on the way in, and from the staging pose the robot drives in on the wall depth alone (user
+        # 2026-12-12: "it knew the box was at zone 3: why is the camera not straight as it goes in?")
+        box_here = staged and self.hole_dock_on and not self.dry_run and zone != 'home' and self.box_known(zone)
+        aim = 'wall' if box_here else self.zone_pose
+        ok, msg = self.nav_to(sx, sy, syaw, near_cb=lambda: self.arm_to(aim, wait=False),
                               near_dist=self.arm_near_dist)
         if not ok:
             return False, f'nav to {"staging of " if staged else ""}{zone}: {msg}'
         steps.append(f'nav {time.time() - t0:.1f}s')
-        self.arm_to(self.zone_pose, wait=False)   # no-op if already triggered (short trips)
+        self.arm_to(aim, wait=False)   # no-op if already triggered (short trips)
 
         # 2. dock: final straight approach with a 1 cm lidar buffer
         # Which desk layout? In the box layout the scan match cannot fix the forward position (only the two
@@ -1343,8 +1353,8 @@ class SkillServer(Node):
             # A desk known to carry the hole box is rotated: its edge is NOT where the recorded pose expects it
             # (2026-12-12: the creep ran up to the desk before the guard stopped it). Stop well short; the wall
             # depth does the rest (box_approach).
-            box_here = self.hole_dock_on and not self.dry_run and zone != 'home' and self.box_known(zone)
-            back = min(self.box_standoff if box_here else self.coarse_standoff, al)
+            # ... so the creep only lines the robot up AT the staging pose (heading, sideways)
+            back = al if box_here else min(self.coarse_standoff, al)
             cx, cy = (zx - ax / al * back, zy - ay / al * back) if al > 1e-6 else (zx, zy)
             ok, msg = self.creep_to(cx, cy, float(zd['yaw']))
             steps.append(f'dock: {msg}')
@@ -1379,6 +1389,10 @@ class SkillServer(Node):
             note = self.box_approach(zone)
             if note:
                 steps.append(note)
+            if note or self.arm_state == 'wall':
+                if not self.manip.at_default():
+                    self.manip.arm_default()
+                self.arm_state = 'default' if self.manip.at_default() else 'manip'
         return True, f'reached {zone} in {time.time() - t0:.1f}s (' + '; '.join(steps) + ')'
 
 
