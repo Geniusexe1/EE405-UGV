@@ -917,7 +917,10 @@ class SkillServer(Node):
                                    f'over {np.ptp(py[m]) * 100 if m.any() else 0:.0f} cm: no line')
             return None
         b, a = np.polyfit(py[m], px[m], 1)
-        return float(a) - self.hl, float(math.atan(b)), int(m.sum())
+        # A robot turned LEFT by t sees the desk front as x = a + tan(t) * y (its left end further away), so the
+        # turn that makes it parallel is -atan(b). (Until 2026-12-12 03:07 this had the opposite sign: every
+        # turn made it worse, -4, -7, -14, -20 deg, and the robot drove in 27 deg askew.)
+        return float(a) - self.hl, float(-math.atan(b)), int(m.sum())
 
     def wall_read(self):
         """Wall distance with the camera level (median of 10 depth frames), arm moved there if needed."""
@@ -961,7 +964,7 @@ class SkillServer(Node):
         if not self.hole_dock_on or self.dry_run or not self.box_known(zone):
             return ''
         notes = []
-        d = None
+        d, prev, turned, undo = None, None, 0.0, False
         for _ in range(4):                               # parallel to the desk
             if self.aborted():
                 return 'stopped'
@@ -976,7 +979,13 @@ class SkillServer(Node):
             gap, yaw, n = d
             if abs(yaw) < math.radians(1.5):
                 break
+            if prev is not None and abs(yaw) > abs(prev) + math.radians(1.0):
+                # a turn must make it better. Worse = something is wrong: turn back what was turned and stop turning
+                self.get_logger().error(f'[box] turning made it WORSE ({math.degrees(prev):+.1f} -> {math.degrees(yaw):+.1f} deg): undoing')
+                yaw, undo = -turned, True
+            prev = yaw
             yaw = max(-0.35, min(0.35, yaw))
+            turned += yaw
             T = max(abs(yaw) / 0.3, 0.1)                 # one short turn on the spot, then the lidar looks again
             tw = Twist()
             tw.angular.z = float(yaw / T)
@@ -986,6 +995,10 @@ class SkillServer(Node):
                 time.sleep(0.05)
             self.stop()
             time.sleep(0.3)
+            if undo:
+                notes.append(f'turning made it worse: turned back {math.degrees(yaw):+.0f} deg, not made parallel')
+                d = self.desk_line()
+                break
             notes.append(f'turned {math.degrees(yaw):+.0f} deg to be parallel to the desk')
         # 2026-12-12 02:36: the lidar line was not found once and the robot simply stayed 18 cm out, although the
         # wall reading was recorded. The camera part does not depend on the lidar part.
