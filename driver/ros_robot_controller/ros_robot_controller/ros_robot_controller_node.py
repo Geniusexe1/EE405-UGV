@@ -184,7 +184,10 @@ class RosRobotController(Node):
                 if state is not None:
                     data.offset = state
             if i.get_voltage:
-                state = self.board.bus_servo_read_voltage(i.id)
+                # Team5: the SDK method is bus_servo_read_vin; the vendor name here does not exist and the
+                # AttributeError killed this whole node (motors, servos, IMU, battery) whenever a client asked
+                # for a servo voltage (2026-12-12: the PC panel's servo page did, 6 times).
+                state = self.board.bus_servo_read_vin(i.id)
                 if state is not None:
                     data.voltage = state
             if i.get_temperature:
@@ -204,7 +207,7 @@ class RosRobotController(Node):
                 if state is not None:
                     data.max_temperature_limit = state
             if i.get_torque_state:
-                state = self.board.bus_servo_read_torque(i.id)
+                state = self.board.bus_servo_read_torque_state(i.id)   # Team5: same kind of wrong name
                 if state is not None:
                     data.enable_torque = state
             states.append(data)

@@ -779,16 +779,20 @@ def graceful_exit(teleop=None, bags=None, grace=5.0):
 
 
 # ====================================================================== Task 5: zone pictures
-FRAME_RE = re.compile(r'(\d+)_(zone_\d|nozone)\.jpg', re.ASCII)
+FRAME_RE = re.compile(r'(\d+)_(zone_\d|nozone)(?:_([a-z]+))?\.jpg', re.ASCII)   # optional suffix: _glance = quick look
 
 
 def latest_per_zone(names):
-    """{zone: {'file', 't'}} with the newest `<unix>_<zone>.jpg` per zone; other names are ignored."""
+    """{zone: {'file', 't', 'kind'}} with the newest `<unix>_<zone>[_glance].jpg` per zone (quick-look and full-scan
+    pictures of one zone compete on time); kind is 'glance' or 'scan'. Other names are ignored."""
     out = {}
     for n in names:
         m = FRAME_RE.fullmatch(n) if isinstance(n, str) else None
-        if m and (m.group(2) not in out or int(m.group(1)) > out[m.group(2)]['t']):
-            out[m.group(2)] = {'file': n, 't': int(m.group(1))}
+        if not m:
+            continue
+        t, zone, kind = int(m.group(1)), m.group(2), ('glance' if m.group(3) == 'glance' else 'scan')
+        if zone not in out or (t, kind == 'glance') > (out[zone]['t'], out[zone]['kind'] == 'glance'):
+            out[zone] = {'file': n, 't': t, 'kind': kind}
     return out
 
 
@@ -824,7 +828,7 @@ def zone_img_response(file, root):
     elif isinstance(file, str) and FRAME_RE.fullmatch(file):
         path = os.path.join(root, 'frames', file)
     else:
-        return 400, {'error': 'file must be last, last_boxes or <unix time>_<zone>.jpg'}, 'application/json'
+        return 400, {'error': 'file must be last, last_boxes or <unix time>_<zone>[_glance].jpg'}, 'application/json'
     try:
         with open(path, 'rb') as f:
             return 200, f.read(), 'image/jpeg'

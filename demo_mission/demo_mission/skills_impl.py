@@ -1863,13 +1863,14 @@ class Manipulation:
                         self.zone_surface[zone or '_here'] = 'desk'
                         self._set_support(zone)
             got = []
-            if (name in CUBE_LOOKS or name in VLM_LOOKS) and not (quick and name == 'wide'):
+            if name in CUBE_LOOKS or name in VLM_LOOKS:
                 got = self.collect_cubes(hints=hints)
                 dets += got
             if name in PICTURE_LOOKS:
                 _, m = self._call_vlm(zone, 'pictures')
                 notes.append(f'{name}: {m}')
-            if name in VLM_LOOKS and not (quick and name == 'wide'):
+            if name in VLM_LOOKS:      # also at the rest pose in a quick scan: only from there is the button far enough
+                #                        for the depth camera, i.e. gets a POSITION (12-12: "no button in the world model")
                 vd, m = self._call_vlm(zone)
                 notes.append(f'{name}: {m}')
                 if isinstance(vd, list) and any(isinstance(d_, dict) and d_.get('label') == 'hole' for d_ in vd):
