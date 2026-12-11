@@ -236,6 +236,40 @@ def _yaw_of(q):
     return math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
 
 
+def opening_far(frame, min_area=60):
+    """The box opening seen from a few decimetres back, camera only slightly down: a small, FLAT, black blob
+    (20-90 px wide, a few px high) inside a bright plain surface. Pixel centre (u, v) or None.
+    (The rest-pose finder _box_in_view wants a blob of >= 500 px; from the staging pose it is ~250.)"""
+    import cv2
+    h, w = frame.shape[:2]
+    hsv = cv2.cvtColor(cv2.GaussianBlur(frame, (3, 3), 0), cv2.COLOR_BGR2HSV)
+    S, V = hsv[..., 1], hsv[..., 2]
+    mask = (V < 60).astype(np.uint8) * 255
+    mask[:int(0.25 * h)] = 0
+    cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    best = None
+    for c in cnts:
+        x, y, bw, bh = cv2.boundingRect(c)
+        area = bw * bh
+        if not (min_area <= area <= 4000 and 12 <= bw <= 110 and 3 <= bh <= 45 and 1.2 <= bw / bh <= 9.0):
+            continue
+        if x <= 2 or y <= 2 or x + bw >= w - 2 or y + bh >= h - 2:
+            continue
+        if np.median(V[y:y + bh, x:x + bw]) > 45 or np.median(S[y:y + bh, x:x + bw]) > 120:
+            continue      # not black, or coloured (a cube's shaded side)
+        m = max(6, bh)
+        ring = np.zeros((h, w), np.uint8)
+        cv2.rectangle(ring, (x - m, y - m), (x + bw + m, y + bh + m), 255, -1)
+        cv2.rectangle(ring, (x - 2, y - 2), (x + bw + 2, y + bh + 2), 0, -1)
+        rv, rs = V[ring > 0], S[ring > 0]
+        if len(rv) == 0 or np.median(rv) < 120 or np.median(rs) > 70 or np.mean(rv > 100) < 0.85:
+            continue
+        off = abs(x + bw / 2.0 - w / 2.0)
+        if best is None or off < best[0]:
+            best = (off, (x + bw / 2.0, y + bh / 2.0))
+    return None if best is None else best[1]
+
+
 class Manipulation:
     def __init__(self, node, dry_run=False, params=None, table_height=0.0):
         self.node = node

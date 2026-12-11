@@ -69,7 +69,7 @@ from std_srvs.srv import Trigger
 
 from demo_mission import arm
 from demo_mission.common import LATCHED, icp_2d, scan_to_points, voxel_downsample
-from demo_mission.skills_impl import DEFAULT_PULSES, Manipulation
+from demo_mission.skills_impl import DEFAULT_PULSES, Manipulation, opening_far
 
 ARM_POSES_FILE = os.path.expanduser('~/ros2_ws/src/demo_mission/config/arm_poses.yaml')
 # vendor startup pose 500/765/15/220/500; ONE definition shared with skills_impl
@@ -147,6 +147,7 @@ class SkillServer(Node):
         self.hole_dock_on = bool(p('hole_dock', True).value)
         self.box_gap = float(p('box_gap', 0.02).value)           # m, body front -> desk front (user: 1-2 cm)
         self.wall_pulses = [int(v) for v in p('wall_look_pulses', [500, 765, 15, 344, 500]).value]
+        self.wall_clearance = float(p('wall_clearance', 0.005).value)   # m further from the wall than recorded (user 12-12)
         # fine dock failed (no recorded layout matches; record both: zone_recorder 1/2/3 and 1r/2r/3r)
         # then: something straight ahead nearer than desk_split = a desk it can't see under -> dock_gap from it
         self.dock_gap = p('dock_gap', 0.02).value            # wanted robot front -> desk front
@@ -842,7 +843,7 @@ class SkillServer(Node):
         return True, ('approx. dock (AMCL only' + ('' if g is None else f'; lidar first hit {g * 100:.0f} cm ahead')
                       + '): record this desk layout with zone_recorder')
 
-    def wall_drive(self, need=None, target=None):
+    def wall_drive(self, need=None, target=None, slide=0.0):
         """Drive `need` m forward (negative: back), MEASURED on the depth camera's distance to the wall behind the
         desk while moving (30 Hz), not on odometry: the base moves in jumps at these speeds and the laser sees
         nothing useful at a box desk. Arm in the view pose (camera over the robot, wall in the upper image).
@@ -868,6 +869,11 @@ class SkillServer(Node):
         target, t_end, lost, w = w0 - need, time.monotonic() + 14.0, 0.0, w0
         sign = 1.0 if need > 0 else -1.0
         guard = False
+        # slide: metres to the LEFT to cover WHILE driving in (the base is omni), so the robot arrives in front
+        # of the opening; spread over the time the forward part takes, at most 6 cm/s
+        t_fwd = max(abs(need) / 0.04, 0.5)
+        vy = max(-0.06, min(0.06, slide / t_fwd)) if abs(slide) >= 0.01 else 0.0
+        t_slide = time.monotonic() + (abs(slide / vy) if vy else 0.0)
         while time.monotonic() < t_end and not self.aborted():
             wn, _n = self.manip.wall_range()
             if wn is None:
@@ -877,10 +883,14 @@ class SkillServer(Node):
             else:
                 lost, w = 0.0, wn
             rem = (w - target) * sign
-            if rem <= 0.005 or abs(w0 - w) > abs(need) + 0.01:      # 5 mm early: the base coasts
+            sliding = vy != 0.0 and time.monotonic() < t_slide
+            if (rem <= 0.005 or abs(w0 - w) > abs(need) + 0.01) and not sliding:   # 5 mm early: the base coasts
                 break
             tw = Twist()
-            tw.linear.x = sign * (0.04 if rem > 0.015 else 0.025)
+            if rem > 0.005:
+                tw.linear.x = sign * (0.04 if rem > 0.015 else 0.025)
+            if sliding:
+                tw.linear.y = vy
             self.cmd.publish(tw)
             time.sleep(0.05)
         self.stop()
@@ -1012,14 +1022,36 @@ class SkillServer(Node):
             gap, yaw, n = d
             need = gap - self.box_gap
             notes.append(f'lidar: desk {gap * 100:.1f} cm ahead, {math.degrees(yaw):+.1f} deg off parallel')
+        # where is the opening, left / right? One picture from here (camera 13 deg down), BEFORE driving in: the
+        # sideways part is then driven together with the forward part (user 2026-12-12)
+        slide = 0.0
+        try:
+            self.manip._move(arm.pulses_to_q(self.view_pulses), 1.0)
+            time.sleep(0.6)
+            frame = self.manip._rgb_frame()
+            px = opening_far(frame) if frame is not None else None
+            if px is not None:
+                top = self.manip.table_height + float(self.manip.p['hole_box_height'])
+                hit = arm.ray_floor_hit(arm.fk(self.manip.io.joints(), 'cam'),
+                                        np.linalg.inv(arm.CAM_K) @ np.array([px[0], px[1], 1.0]), top)
+                if hit is not None and abs(hit[1]) <= 0.08 and 0.25 < hit[0] < 0.75:
+                    slide = float(hit[1])
+                    notes.append(f'opening {slide * 100:+.1f} cm to the left: sliding while driving in')
+            if not slide:
+                notes.append('opening not seen from here: centring after the drive-in')
+        except RuntimeError as e:
+            notes.append(f'arm: {e}')
         if ref is not None:
-            # the spot was RECORDED (zone_recorder 1r/2r/3r): drive until the level camera reads the same wall distance
-            moved, wm = self.wall_drive(target=ref)
-            notes.append(f'to the recorded wall reading {ref * 100:.1f} cm: ' + (wm if moved is not None else f'NOT possible ({wm})'))
+            # the spot was RECORDED (zone_recorder 1r/2r/3r): drive until the level camera reads the same wall
+            # distance, plus wall_clearance
+            ref += self.wall_clearance
+            moved, wm = self.wall_drive(target=ref, slide=slide)
+            notes.append(f'to the recorded wall reading + {self.wall_clearance * 1000:.0f} mm = {ref * 100:.1f} cm: '
+                         + (wm if moved is not None else f'NOT possible ({wm})'))
             if moved is not None:
                 return '; '.join(notes + self.centre_on_opening(ref))
         if need > 0.005:
-            moved, wm = self.wall_drive(min(need, 0.30))
+            moved, wm = self.wall_drive(min(need, 0.30), slide=slide)
             if moved is None:                            # no wall in the depth image: plain odometry
                 px, py, pyaw = self.robot_pose()
                 ok, m = self.creep_to(px + math.cos(pyaw) * need, py + math.sin(pyaw) * need, pyaw)
@@ -1237,7 +1269,7 @@ class SkillServer(Node):
         # already on the way in, and from the staging pose the robot drives in on the wall depth alone (user
         # 2026-12-12: "it knew the box was at zone 3: why is the camera not straight as it goes in?")
         box_here = staged and self.hole_dock_on and not self.dry_run and zone != 'home' and self.box_known(zone)
-        aim = 'wall' if box_here else self.zone_pose
+        aim = 'view' if box_here else self.zone_pose     # 13 deg down: the box opening is in this picture from the staging pose
         ok, msg = self.nav_to(sx, sy, syaw, near_cb=lambda: self.arm_to(aim, wait=False),
                               near_dist=self.arm_near_dist)
         if not ok:
