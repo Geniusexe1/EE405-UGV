@@ -112,15 +112,9 @@ PARAMS = {
     'hole_size': [0.036, 0.038],  # m, opening along x (toward the robot) and y: cube 29 mm + 3.5 / 4.5 mm PER SIDE
                                   # (camera, with the cube top as ruler: 35-38 mm). Also the RULER for the droop check
     'hole_max_reach': 0.32,      # m, opening centre further than this from the robot centre: refuse, robot too far
-    'droop_check': True,         # measure the elbow droop from the opening's apparent size before every insertion
+    'droop_check': False,        # OFF (12-12: with the robot 11 deg askew it "corrected" joint 3 by +3.25 deg and every pick after it missed)
+    #                              (it measured the elbow droop from the opening's apparent size before every insertion
     'droop_max_step': 5.0,       # deg, largest change of the joint-3 offset one check may make
-    # gap look (user 2026-12-11): camera 60 deg down from above the robot's own front, so the robot's green front
-    # edge AND the box's front face are in one picture; skill_server.gap_dock closes the gap to box_gap with it
-    'gap_look_target': [0.20, 0.0, 0.20],   # m, base frame: where the camera axis points
-    'gap_look_dist': 0.20,                  # m, camera -> that point (arm stays over the robot: x < body front)
-    'desk_skirt_z': 0.08,                   # m, lower edge of the desk's white front panel (from the 12-12 frames)
-    'front_edge_x': 0.16,                   # m, the robot's green front edge from the robot centre
-    'front_edge_z': 0.10,                   # m, its height above the floor (NOT measured: 2 cm wrong = 2.5 mm gap error)
     'hole_stage_back': 0.030,    # m, ... and this much nearer to the robot than the opening
     'hole_stage_offset': 0.045,  # m, the cube is first put down this far beside the hole
     'hole_side_tol': 0.006,      # m, forward error cube vs opening that is corrected by RE-PLACING the cube before the
@@ -128,7 +122,7 @@ PARAMS = {
                                  # meant (a +2 mm correction gave -6.4), so smaller errors go into the final move instead
     'hole_bias': [-0.001, 0.0],  # m (forward, sideways) added to the final target
     'hole_direct': False,        # True (or place_on "hole direct"): no staging, straight from the hand into the opening
-    'hole_slow': 3.0,            # x: the moves of the hole routine take this many times longer than normal
+    'hole_slow': 1.5,            # x: the moves of the hole routine take this many times longer than normal
     'hole_grip_below_top': 0.008,  # m, in the hole routine the fingertips grip this far below the cube's TOP face
     'hole_insert_depth': 0.010,   # m, cube bottom this far below the box top when released (user 12-11: back to
                                  # 14.5 after trying 5 and 0)
@@ -239,89 +233,6 @@ def _wait_future(fut, timeout):
 
 def _yaw_of(q):
     return math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
-
-
-def gap_from_frame(frame, q, top_z, bottom_z, front_x, front_z):
-    """Robot-front -> box-front gap from a picture taken looking steeply down over the robot's own front edge.
-    Image rows, top to bottom: box top (bright) | box front face (bright, a shade different) | whatever is under
-    the box's front (dark gap, floor) | the robot's green front edge.
-    * green edge: its row is known from the arm model; the difference to where it is seen = the camera's pitch
-      error (elbow droop), and every row is corrected by it.
-    * box: its front face shows as two long level lines, the TOP edge (height top_z, bright box top above it)
-      and the BOTTOM edge (height bottom_z), exactly one face height apart for ONE distance. Such a pair ->
-      sure. No pair -> the nearest line is read as the top edge (the nearer reading, the safe one), not sure.
-    Returns (gap or None, sure, message, marked image)."""
-    import cv2
-    h, w = frame.shape[:2]
-    dbg = frame.copy()
-    hsv = cv2.cvtColor(cv2.GaussianBlur(frame, (5, 5), 0), cv2.COLOR_BGR2HSV)
-    H, S, V = hsv[..., 0].astype(int), hsv[..., 1].astype(int), hsv[..., 2].astype(int)
-    C = arm.fk(q, 'cam')
-    Kinv = np.linalg.inv(arm.CAM_K)
-    u0 = w / 2.0
-
-    def x_at(row, z):
-        hit = arm.ray_floor_hit(C, Kinv @ np.array([u0, row, 1.0]), z)
-        return None if hit is None else float(hit[0])
-
-    # --- the robot's own green front edge
-    shift, gmsg = 0.0, 'green edge not seen (camera model used as is)'
-    green = ((H > 35) & (H < 95) & (S > 70) & (V > 40)).mean(axis=1)
-    rows = np.where(green > 0.35)[0]
-    rows = rows[rows > 0.4 * h]
-    exp = arm.project(q, [front_x, 0.0, front_z])
-    if len(rows) >= 4 and exp is not None:
-        vg = float(rows.min())
-        if abs(vg - exp[1]) < 45:
-            shift = vg - exp[1]
-            gmsg = f'green edge at row {vg:.0f} (model {exp[1]:.0f}): rows corrected by {-shift:+.0f}'
-            cv2.line(dbg, (0, int(vg)), (w, int(vg)), (0, 255, 0), 1)
-        else:
-            gmsg = f'green at row {vg:.0f} is not where the front edge can be (model {exp[1]:.0f}): ignored'
-    # --- the box front: two long level lines one face height apart (top edge, bottom edge)
-    band = slice(int(0.1 * w), int(0.9 * w))
-    prof = np.median(V[:, band], axis=1).astype(np.float32)     # median across the width: the opening, a cube,
-    prof = cv2.GaussianBlur(prof.reshape(-1, 1), (1, 5), 0).ravel()   # a fingertip do not make a "line"
-    grad = np.abs(np.gradient(prof))
-    limit = int(rows.min()) - 3 if len(rows) >= 4 else h - 2
-    peaks = [r for r in range(3, limit) if grad[r] >= 2.5 and grad[r] == grad[max(0, r - 3):r + 4].max()]
-    best = None
-    for rt in peaks:
-        if prof[max(0, rt - 8):rt - 2].mean() < 100:          # above the top edge lies the bright box top
-            continue
-        x = x_at(rt - shift, top_z)
-        if x is None:
-            continue
-        pb = arm.project(q, [x, 0.0, bottom_z])
-        if pb is None:
-            continue
-        rb = pb[1] + shift
-        near = [r for r in peaks if abs(r - rb) <= 8 and r > rt + 10]
-        if not near and rb > limit - 4 and limit - rt > 25 and prof[rt + 3:limit - 1].min() > 100:
-            near = [limit]        # very close: the panel's lower edge is hidden behind the robot's own edge and
-            #                       the white panel fills the picture down to it
-        if near and (best is None or rt > best[0]):           # several fits: the NEAREST front (the safe one)
-            best = (rt, min(near, key=lambda r: abs(r - rb)), x)
-    if best is not None:
-        rt, rb, x = best
-        cv2.line(dbg, (0, rt), (w, rt), (255, 0, 0), 1)
-        cv2.line(dbg, (0, rb), (w, rb), (0, 0, 255), 1)
-        gap, sure = x - front_x, True
-        how = f'desk edge {x * 100:.1f} cm ahead (top edge row {rt}, panel bottom row {rb})'
-    else:
-        cand = [r for r in peaks if prof[max(0, r - 8):r - 2].mean() >= 100]
-        if not cand:
-            return None, False, f'no box edge in the gap look; {gmsg}', dbg
-        rt = max(cand)
-        x = x_at(rt - shift, top_z)
-        if x is None:
-            return None, False, f'edge row {rt} gives no position; {gmsg}', dbg
-        cv2.line(dbg, (0, rt), (w, rt), (0, 255, 255), 1)
-        gap, sure = x - front_x, False
-        how = f'desk edge about {x * 100:.1f} cm ahead (ONE line only, row {rt}, read as the top edge: not sure)'
-    if not (-0.02 < gap < 0.20):
-        return None, False, f'gap reads {gap * 100:.1f} cm: not believable ({how}); {gmsg}', dbg
-    return float(gap), sure, f'gap {gap * 100:.1f} cm: {how}; {gmsg}', dbg
 
 
 class Manipulation:
@@ -652,50 +563,6 @@ class Manipulation:
             return np.array([pb[0], pb[1]]), 'world model'
         return np.array([self.p['hole_desk_front_x'] + self.p['hole_from_front'], 0.0]), 'box geometry'
 
-    def hole_range(self, zone=None):
-        """Where the box opening is RIGHT NOW in the robot frame, for docking at a box desk (the lidar cannot
-        see how far the robot is from a rotated desk; the opening is a fixed, sharp mark on the box):
-        (x forward, y left, yaw of the opening's edges, message) or (None, None, None, why).
-        Rest-pose picture -> rough position -> one look from above centred on it -> the opening on the box-top
-        plane. Leaves the arm in that look pose (the caller moves the base and asks again)."""
-        top = self.table_height + float(self.p['hole_box_height'])
-        try:
-            rough = getattr(self, '_hole_seen_at', None)
-            if rough is None:
-                if not self.at_default():
-                    self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
-                    self._sleep(self.p['settle'])
-                seen, msg = self._box_in_view()
-                if not seen:
-                    return None, None, None, f'no hole box in view ({msg})'
-                q = self.io.joints()
-                hit = arm.ray_floor_hit(arm.fk(q, 'cam'), np.linalg.inv(arm.CAM_K) @ np.array([*self._box_px, 1.0]), top)
-                if hit is None or not (0.15 < hit[0] < 0.60):
-                    return None, None, None, 'opening seen but its position makes no sense'
-                rough = np.array(hit[:2])
-            self.zone_surface[zone or '_here'] = 'box'
-            self._set_support(zone)
-            best = None
-            for _ in range(2):                              # second pass re-centres the look on what the first found
-                q = arm.closeup_pose(np.array([rough[0], rough[1], top]))
-                if q is None:
-                    break
-                self._move(q, 1.2)
-                self._sleep(self.p['settle'])
-                h, hmsg = self._find_hole(rough, top, max_dist=0.12)
-                if h is None:
-                    break
-                best, rough = (h, hmsg), np.asarray(h[0], float)
-            if best is None:
-                self._hole_seen_at = None
-                return None, None, None, 'opening not found in the look from above'
-            (hc, hyaw, _), hmsg = best
-            self._hole_seen_at = np.asarray(hc, float)
-            return float(hc[0]), float(hc[1]), float(hyaw), hmsg
-        except RuntimeError as e:
-            self._hole_seen_at = None
-            return None, None, None, f'arm: {e}'
-
     def wall_range(self, max_age=0.4):
         """Distance (m, robot frame x) to the WALL behind the desk, from the depth image of the pose the arm is
         in now: median over the points straight ahead that lie above the box top and below the wall's top edge.
@@ -726,41 +593,6 @@ class Manipulation:
         x, y = x[keep], y[keep]
         self._wall_yaw = float(math.atan(np.polyfit(y, x, 1)[0])) if len(x) >= 30 and np.ptp(y) > 0.12 else None
         return float(np.median(x)), int(len(x))
-
-    def box_gap(self):
-        """Gap between the robot's front and the hole box's front face, from ONE look down at both:
-        (gap m, sure, message) or (None, False, why). sure = both the box's top edge and its bottom edge were
-        found where one box front predicts them; only then may the base be driven FORWARD on this number."""
-        try:
-            q = self.__dict__.get('_gap_q')
-            if q is None:
-                q = self._gap_q = arm.ik_camera_look(np.asarray(self.p['gap_look_target'], float),
-                                                     cam_dist=float(self.p['gap_look_dist']))
-            if q is None:
-                return None, False, 'no arm pose for the gap look'
-            if np.abs(arm.q_to_pulses(self.io.joints()) - arm.q_to_pulses(q)).max() > 8:
-                self._move(q, 1.2)
-            self._sleep(self.p['settle'])
-            frame = self._rgb_frame()
-            if frame is None:
-                return None, False, 'no image'
-            # the DESK's front edge is what the robot meets first: the box stands a few cm back on the desk
-            # (real frames 2026-12-12; the first version looked for the box front and read the desk as the box)
-            gap, sure, msg, dbg = gap_from_frame(frame, self.io.joints(), self.table_height, float(self.p['desk_skirt_z']),
-                                                 float(self.p['front_edge_x']), float(self.p['front_edge_z']))
-            try:
-                import cv2
-                d = os.path.expanduser('~/vlm_debug/gap')
-                os.makedirs(d, exist_ok=True)
-                cv2.imwrite(os.path.join(d, f'{int(_now() * 10)}.jpg'), frame)
-                cv2.imwrite(os.path.join(d, 'last_marked.jpg'), dbg)
-                for f in sorted(x for x in os.listdir(d) if x[0].isdigit())[:-60]:
-                    os.remove(os.path.join(d, f))
-            except Exception:  # noqa: BLE001
-                pass
-            return gap, sure, msg
-        except RuntimeError as e:
-            return None, False, f'arm: {e}'
 
     def _unwedge(self, zone, Tmb, color):
         """SEAT a cube that sits wedged on the opening (one edge down in it, the other up on the rim): grip it where

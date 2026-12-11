@@ -12,6 +12,10 @@ right away. It also saves ~1 s of lidar scans (in the robot frame) to config/zon
 skill_server uses that reference scan to dock to the exact physical spot (scan matching),
 independent of AMCL error. Keep the robot still while recording.
 
+For 1r/2r/3r PARK THE ROBOT EXACTLY WHERE IT SHOULD STAND at the rotated desk (parallel, 1-2 cm from the desk
+edge) and have the mission layer running: the level camera's wall distance from that spot is saved too
+(zones[zone]['alt']['wall']) and goto drives in until it reads the same.
+
 Two desk layouts per zone: 1/2/3 = the normal desk, 1r/2r/3r = the desk ROTATED for the hole box
 (saved as zones[zone]['alt'] + zone_scans/<zone>_alt.npy). Record both for every zone that can get the
 box: goto then docks to whichever layout the lidar sees.
@@ -114,6 +118,36 @@ class ZoneRecorder(Node):
         save_zones(self.path, self.zones)
         print(f'saved {name}{" (box layout)" if alt else ""}: {pose}  (hold still...)')
         self.record_scan(name + ('_alt' if alt else ''))
+        if alt:
+            self.record_wall(name)
+
+    def record_wall(self, name):
+        """Rotated desk: also store what the CAMERA reads, level at the wall, from this exact spot. goto then
+        drives in until the camera reads the same distance (the lidar is blind that close to the desk).
+        Needs skill_server (the mission launch) running: it moves the arm and reads the depth image."""
+        import json
+        from interfaces.srv import SetString
+        cli = self.create_client(SetString, '/skill/scan_zone')
+        if not cli.wait_for_service(timeout_sec=3.0):
+            print('!! wall reading NOT saved: /skill/scan_zone is not there. Start the mission layer '
+                  '(ros2 launch demo_mission mission.launch.py) and press the key again.')
+            return
+        print('   arm goes level to read the wall distance (hold still ~5 s)...')
+        fut = cli.call_async(SetString.Request(data='wall_record'))
+        t_end = time.monotonic() + 25.0
+        while not fut.done() and time.monotonic() < t_end:
+            time.sleep(0.1)
+        r = fut.result() if fut.done() else None
+        if r is None or not r.success:
+            print(f'!! wall reading NOT saved: {r.message if r else "no answer"}')
+            return
+        d = json.loads(r.message)
+        self.zones[name]['alt']['wall'] = float(d['wall'])
+        save_zones(self.path, self.zones)
+        gap = d.get('desk_gap')
+        print(f'   wall reading: {d["wall"] * 100:.1f} cm (robot centre -> wall, camera level)'
+              + (f'; lidar sees the desk {gap * 100:.1f} cm ahead of the robot front' if gap is not None else '')
+              + ' -> saved; goto will stop at this reading')
 
 
 def main():

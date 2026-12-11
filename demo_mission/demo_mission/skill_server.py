@@ -41,6 +41,7 @@ starts inside its own buffer.
 Try it:
     ros2 service call /skill/goto interfaces/srv/SetString "{data: zone_1}"
 """
+import json
 import math
 import os
 import threading
@@ -140,30 +141,12 @@ class SkillServer(Node):
         # AMCL can be a few cm off and the lidar is blind < 7.5 cm in front: the coarse dock stops
         # this far short of the AMCL target and the scan-matched fine dock does the rest.
         self.coarse_standoff = p('coarse_standoff', 0.04).value
-        # camera dock on the box opening (box desks): opening centre this far ahead of the robot centre = body front
-        # about 2 cm from the box (opening centre is 9.7 cm behind the box front, body front 16 cm ahead of centre)
+        # Desk with the hole box (user 2026-12-12, kept SIMPLE): LIDAR -> parallel to the desk front + gap to it;
+        # CAMERA level at the wall (servo 4 at 344, camera 41 cm high) -> how far the robot really moved on the
+        # last centimetres, where the desk is inside the lidar's blind range. Stop box_gap before the desk.
         self.hole_dock_on = bool(p('hole_dock', True).value)
-        self.hole_dock_x = float(p('hole_dock_x', 0.28).value)
-        self.hole_dock_tol = float(p('hole_dock_tol', 0.012).value)   # not below dock_tol (1 cm): creep_to does not move for less
-        self.hole_dock_rounds = int(p('hole_dock_rounds', 5).value)
-        # after it: look down at the robot's own front edge and the box front, close the gap to box_gap
-        self.gap_dock_on = bool(p('gap_dock', False).value)   # OFF: on real frames it read 7.0, 8.5, 3.4, 4.5, 1.9 cm in a row (12-12)
-        self.box_gap = float(p('box_gap', 0.015).value)          # m, wanted gap body front -> box front (user: 1-2 cm)
-        self.box_gap_tol = float(p('box_gap_tol', 0.004).value)
-        # rotated desk (user 2026-12-12): its front edge is the desk's long side + 2 cm from the wall behind it;
-        # the robot drives on the depth camera's wall distance until its front is box_gap before that edge
-        self.box_wall_to_edge = float(p('box_wall_to_edge', 0.33).value)   # m = 0.31 (desk) + 0.02 (not used: see below)
-        # WHERE TO STOP at a rotated desk = the wall reading RECORDED with the robot parked at the wanted gap
-        # (`scan_zone wall_record`, saved in box_wall_file; the same for every zone: user 2026-12-12). Until one is
-        # recorded: box_wall_ref, from the 12-12 run (wall read 45.7 cm with the robot ~2.4 cm from the desk edge;
-        # the "33 cm + robot front" rule asked for 50.5 and backed the robot 4.6 cm AWAY from the desk).
-        self.box_wall_file = os.path.expanduser(p('box_wall_file', '~/ros2_ws/src/demo_mission/config/box_wall.yaml').value)
-        self.box_wall_ref = float(p('box_wall_ref', 0.45).value)
-        self.box_standoff = float(p('box_standoff', 0.10).value)   # m short of the recorded pose at a box desk
-        # camera LEVEL at the wall (servo 4 at 344: 0.2 deg down by the arm model, camera 41 cm high; the 39 cm
-        # wall with the picture fills the lower half of the image) for the wall distance (user 2026-12-12)
+        self.box_gap = float(p('box_gap', 0.02).value)           # m, body front -> desk front (user: 1-2 cm)
         self.wall_pulses = [int(v) for v in p('wall_look_pulses', [500, 765, 15, 344, 500]).value]
-        self.gap_max_travel = float(p('gap_max_travel', 0.08).value)   # m forward in total, whatever the camera says
         # fine dock failed (no recorded layout matches; record both: zone_recorder 1/2/3 and 1r/2r/3r)
         # then: something straight ahead nearer than desk_split = a desk it can't see under -> dock_gap from it
         self.dock_gap = p('dock_gap', 0.02).value            # wanted robot front -> desk front
@@ -250,7 +233,7 @@ class SkillServer(Node):
 
         skills = {
             'goto': self.goto,
-            'scan_zone': lambda a: self._gap_only() if a.strip() == 'gap' else self.wall_cmd(a.strip() == 'wall_record') if a.strip() in ('wall', 'wall_record') else (self.glance(a) if a.split()[:1] and a.split()[0] in ('glance', 'glance_wait')
+            'scan_zone': lambda a: self.wall_record() if a.strip() == 'wall_record' else (self.glance(a) if a.split()[:1] and a.split()[0] in ('glance', 'glance_wait')
                                     else self._manip(self.manip.scan_zone, a)),
             'pick': lambda a: self._manip(self.manip.pick, a),
             'place_on': lambda a: self._manip(self.manip.place_on, a),
@@ -410,14 +393,6 @@ class SkillServer(Node):
             if self.map_clearance(x, y, yaw) >= self.stage_clearance:
                 return x, y, yaw, float(d)
         return sx, sy, syaw, math.hypot(sx - x0, sy - y0)
-
-    def _gap_only(self):
-        """scan_zone "gap": the gap look WITHOUT driving (check its number against a ruler). Frames: ~/vlm_debug/gap."""
-        def f(_a, zone=None):
-            gap, sure, msg = self.manip.box_gap()
-            self.manip.arm_default()
-            return gap is not None, ('sure: ' if sure else 'NOT sure: ') + msg
-        return self._manip(f, '')
 
     def glance(self, arg):
         """scan_zone "glance <zone>": one picture from where the robot stands, read by Gemini in the BACKGROUND
@@ -867,59 +842,6 @@ class SkillServer(Node):
         return True, ('approx. dock (AMCL only' + ('' if g is None else f'; lidar first hit {g * 100:.0f} cm ahead')
                       + '): record this desk layout with zone_recorder')
 
-    def hole_dock(self, zone):
-        """Box desk: the lidar sees no back wall there, so it cannot tell how far the robot is from the desk and
-        the robot used to stop several cm short (the arm then cannot reach the opening). The CAMERA can: the
-        box opening is a sharp mark at a known place on the box. Look at it, drive until it is hole_dock_x ahead
-        and centred, look again; a few rounds, because the base moves in jumps at these speeds.
-        (done, message); done False = no box seen or it did not get there, the robot stays where it is."""
-        self.manip._hole_seen_at = None
-        log, last = [], None
-        try:
-            for it in range(int(self.hole_dock_rounds)):
-                if self.aborted():
-                    return False, 'stopped'
-                x, y, hyaw, msg = self.manip.hole_range(zone)
-                if x is None:
-                    return (False, msg) if last is None else (False, f'lost the opening after {it} move(s): {msg}')
-                ex, ey = x - self.hole_dock_x, y
-                turn = hyaw if math.radians(3.0) < abs(hyaw) < math.radians(15.0) else 0.0
-                last = (x, y, hyaw)
-                log.append(f'opening {x * 100:.1f} cm ahead, {y * 100:+.1f} cm to the left, turned {math.degrees(hyaw):+.0f} deg')
-                if abs(ex) < self.hole_dock_tol and abs(ey) < 0.012 and not turn:
-                    return True, f'camera dock on the box opening: {log[-1]} after {it} move(s)'
-                fwd = max(-0.03, min(0.07, ex))               # one move: at most 7 cm forward, 3 cm back
-                lat = max(-0.04, min(0.04, ey)) if abs(ey) >= 0.012 else 0.0
-                px, py, pyaw = self.robot_pose()
-                c, s_ = math.cos(pyaw), math.sin(pyaw)
-                ok, m = True, ''
-                if lat or turn:                                # sideways + squaring: short creep, no forward part
-                    ok, m = self.creep_to(px - s_ * lat, py + c * lat, wrap(pyaw + turn))
-                if ok and abs(ex) >= self.hole_dock_tol:
-                    # FORWARD on the depth to the wall behind the desk (2026-12-11: creep_to stops within 1 cm of
-                    # its goal, so 2-3 cm corrections came out as 0-1 cm and the opening stayed at 30 cm)
-                    moved, wm = self.wall_drive(fwd)
-                    if moved is None:
-                        px, py, pyaw = self.robot_pose()
-                        ok, m2 = self.creep_to(px + math.cos(pyaw) * fwd, py + math.sin(pyaw) * fwd, pyaw)
-                        m += f' forward by odometry ({wm}): {m2}'
-                    else:
-                        m += ' ' + wm
-                        fwd = moved
-                else:
-                    fwd = 0.0
-                self.manip._hole_seen_at = np.array([x - fwd, y - lat])    # where the opening should be now
-                self.get_logger().info(f'[goto] camera dock {it + 1}: {log[-1]} -> move {fwd * 100:+.1f} cm forward, '
-                                       f'{lat * 100:+.1f} cm left, turn {math.degrees(turn):+.0f} deg: {m}')
-                if not ok:
-                    return False, f'camera dock stopped: {m} ({log[-1]})'
-            x, y, hyaw = last
-            return (abs(x - self.hole_dock_x) < 0.02), (f'camera dock: {int(self.hole_dock_rounds)} moves used, '
-                                                        f'opening now about {x * 100:.1f} cm ahead')
-        finally:
-            self.manip._hole_seen_at = None
-            self.manip.arm_default()
-
     def wall_drive(self, need=None, target=None):
         """Drive `need` m forward (negative: back), MEASURED on the depth camera's distance to the wall behind the
         desk while moving (30 Hz), not on odometry: the base moves in jumps at these speeds and the laser sees
@@ -940,11 +862,9 @@ class SkillServer(Node):
         if len(vals) < 3:
             return None, 'wall not measurable by depth'
         w0 = float(np.median(vals))
-        if target is not None:                 # absolute: stop with the wall `target` m ahead of the robot centre
+        if target is not None:                 # stop when the wall reads `target` (the recorded reading)
             need = w0 - target
-            if not -0.08 <= need <= 0.32:
-                return None, f'wall reads {w0 * 100:.1f} cm, target {target * 100:.1f} cm: {need * 100:+.0f} cm is not a docking move'
-        need = max(-0.08, min(0.32, need)) if target is not None else max(-0.03, min(0.08, need))
+        need = max(-0.05, min(0.30, need))
         target, t_end, lost, w = w0 - need, time.monotonic() + 14.0, 0.0, w0
         sign = 1.0 if need > 0 else -1.0
         guard = False
@@ -959,9 +879,6 @@ class SkillServer(Node):
             rem = (w - target) * sign
             if rem <= 0.005 or abs(w0 - w) > abs(need) + 0.01:      # 5 mm early: the base coasts
                 break
-            if sign > 0 and self.lidar_gap() - self.lidar_margin <= 0.0:
-                guard = True                                        # desk edge at lidar height: no further
-                break
             tw = Twist()
             tw.linear.x = sign * (0.04 if rem > 0.015 else 0.025)
             self.cmd.publish(tw)
@@ -973,186 +890,112 @@ class SkillServer(Node):
         return w0 - w1, (f'wall {w0 * 100:.1f} -> {w1 * 100:.1f} cm (wanted {need * 100:+.1f} cm, moved {(w0 - w1) * 100:+.1f})'
                          + (' STOPPED by the lidar guard: desk edge at lidar height' if guard else ''))
 
-    def gap_dock(self):
-        """Close the gap between the robot's front and the DESK's front edge to box_gap (1.5 cm), by camera: one
-        look down at the robot's green front edge and the desk front (Manipulation.box_gap), one short pulse,
-        look again. FORWARD only on a 'sure' reading (both edges of the desk front found), at most 1 cm per
-        pulse and gap_max_travel in total; a gap under 0.8 cm is opened again. The lidar cannot guard this
-        move (the box is above its plane, and the robot is inside its minimum range). (done, message)"""
-        went, gain, last, msg = 0.0, 1.0, None, ''
-        try:
-            for it in range(12):
-                if self.aborted():
-                    return False, 'stopped'
-                gap, sure, msg = self.manip.box_gap()
-                self.get_logger().info(f'[goto] gap look {it + 1}: {msg}')
-                if gap is None:
-                    return False, f'gap look: {msg}'
-                err = gap - self.box_gap
-                if abs(err) <= self.box_gap_tol:
-                    return True, f'gap to the box {gap * 100:.1f} cm after {it} pulse(s)'
-                if err > 0 and not sure:
-                    return False, f'gap look not sure, not driving closer ({msg})'
-                if err > 0 and went >= self.gap_max_travel:
-                    return False, f'gap dock: {went * 100:.0f} cm driven and the gap still reads {gap * 100:.1f} cm: stopped'
-                # the base moves in jumps at these speeds: a pulse that did nothing is repeated a little faster
-                gain = min(2.0, gain * 1.4) if (last is not None and abs(gap - last) < 0.002) else 1.0
-                last = gap
-                step = max(-0.01, min(0.01, err))
-                v = self.fine_speed * gain
-                T = max(abs(step) / v, 0.05)
-                tw = Twist()
-                tw.linear.x = float(step / T)
-                t_end = time.monotonic() + T
-                while time.monotonic() < t_end and not self.aborted():
-                    self.cmd.publish(tw)
-                    time.sleep(0.05)
-                self.stop()
-                went += max(0.0, step)
-                time.sleep(0.3)
-            return False, f'gap dock: not settled after 12 pulses ({msg})'
-        finally:
-            self.manip.arm_default()
-
-    def wall_target(self):
-        """(wall reading to stop at, where it comes from)."""
-        try:
-            with open(self.box_wall_file) as f:
-                v = float((yaml.safe_load(f) or {})['wall_ref'])
-            if 0.25 < v < 0.9:
-                return v, 'recorded'
-        except Exception:  # noqa: BLE001
-            pass
-        return self.box_wall_ref, 'default (not recorded yet)'
-
-    def wall_cmd(self, record):
-        """scan_zone "wall": read the wall distance with the level camera. scan_zone "wall_record": park the robot
-        at the box desk exactly as close as it should stand (1-2 cm from the desk edge, square), call this once:
-        the reading becomes the stop distance for every rotated desk."""
-        def f(_a, zone=None):
-            try:
-                self.manip._move(arm.pulses_to_q(self.wall_pulses), 1.2)
-            except RuntimeError as e:
-                return False, f'arm: {e}'
-            time.sleep(0.7)
-            vals = []
-            for _ in range(10):
-                w, _n = self.manip.wall_range()
-                if w is not None:
-                    vals.append(w)
-                time.sleep(0.07)
-            self.manip.arm_default()
-            if len(vals) < 5:
-                return False, 'wall not measurable by depth from here'
-            w = float(np.median(vals))
-            yaw = getattr(self.manip, '_wall_yaw', None)
-            msg = (f'wall {w * 100:.1f} cm ahead of the robot centre = {(w - self.hl) * 100:.1f} cm ahead of its front'
-                   + (f', robot {math.degrees(yaw):+.1f} deg off square' if yaw is not None else ''))
-            if record:
-                with open(self.box_wall_file, 'w') as fh:
-                    yaml.safe_dump({'wall_ref': round(w, 4), 'recorded': time.strftime('%Y-%m-%d %H:%M'),
-                                    'note': 'wall_range reading (robot centre -> wall, level camera) with the robot '
-                                            'parked at the wanted gap before a rotated desk'}, fh)
-                msg += f'; SAVED as the stop distance in {self.box_wall_file}'
-            else:
-                t, src = self.wall_target()
-                msg += f'; stop distance in use: {t * 100:.1f} cm ({src})'
-            return True, msg
-        return self._manip(f, '')
-
     def box_known(self, zone):
         world = getattr(self.manip, 'world', None)
         items = world.get('items', []) if isinstance(world, dict) else []
         return (self.manip.zone_surface.get(zone) == 'box'
                 or any(it.get('label') == 'hole' and it.get('zone') == zone for it in items))
 
-    def box_approach(self, zone):
-        """Hole box on this desk (its opening is in view from the rest pose, or a scan found it)? Then line up on
-        what the camera can measure there (user 2026-12-12):
-        1. square up on the WALL behind the desk (depth image, left vs right);
-        2. centre sideways on the box opening (one look from above; skipped when it is not found);
-        3. drive until the wall is box_wall_to_edge + box_gap ahead of the robot's front, measured by depth
-           while moving;
-        4. gap look at the desk edge under the robot's nose: trims to box_gap when it is sure, else reports.
-        Returns a note for the goto message, '' when there is no box here."""
-        if not self.hole_dock_on or self.dry_run:
-            return ''
-        # 2026-12-12: this never ran at the box desk. It only looked for the opening when the arm read EXACTLY
-        # the rest pose (it does not, within 3 pulses, right after the swing) and did not use what the
-        # exploration picture had already said. Now: a hole known in this zone (scan or picture), or the
-        # opening seen from the rest pose after moving the arm there.
-        known = self.box_known(zone)
-        seen = False
-        if not known:
-            try:
-                self.manip._move(arm.pulses_to_q(DEFAULT_PULSES), 1.0)
-                time.sleep(0.6)
-                seen, _m = self.manip._box_in_view()
-            except RuntimeError:
-                pass
-        if not (seen or known):
-            return ''
-        self.get_logger().info(f'[goto] {zone}: hole box here ({"known" if known else "opening in view"}): lining up on the wall')
-        self.manip.zone_surface[zone] = 'box'
-        notes = []
-        try:
-            # 1. square on the wall
-            try:
-                self.manip._move(arm.pulses_to_q(self.wall_pulses), 1.2)
-                time.sleep(0.6)
-                w, _n = self.manip.wall_range()
-                yaw = getattr(self.manip, '_wall_yaw', None) if w is not None else None
-                if yaw is not None and math.radians(3.0) < abs(yaw) < math.radians(15.0):
-                    px, py, pyaw = self.robot_pose()
-                    ok, m = self.creep_to(px, py, wrap(pyaw + yaw))
-                    notes.append(f'squared {math.degrees(yaw):+.0f} deg on the wall')
-            except RuntimeError as e:
-                notes.append(f'arm: {e}')
-            # 2. forward on the wall depth, camera level all the way in
-            if not self.aborted():
-                moved, wm = self.wall_drive(target=self.wall_target()[0])
-                notes.append(wm if moved is not None else f'NOT driven on the wall ({wm})')
-            # 3. centre on the opening (one look from above), then put the wall distance right again
-            if not self.aborted():
-                self.manip._hole_seen_at = None
-                x, y, _hyaw, hm = self.manip.hole_range(zone)
-                if x is not None and 0.012 <= abs(y) <= 0.06:
-                    px, py, pyaw = self.robot_pose()
-                    ok, m = self.creep_to(px - math.sin(pyaw) * y, py + math.cos(pyaw) * y, pyaw)
-                    notes.append(f'opening {x * 100:.1f} cm ahead, moved {y * 100:+.1f} cm sideways')
-                    moved, wm = self.wall_drive(target=self.wall_target()[0])
-                    if moved is not None and abs(moved) > 0.004:
-                        notes.append('after that: ' + wm)
-                elif x is not None:
-                    notes.append(f'opening {x * 100:.1f} cm ahead, {y * 100:+.1f} cm to the left')
-                else:
-                    notes.append(f'opening: {hm}')
-        finally:
-            self.manip._hole_seen_at = None
-        # 4. the desk edge itself
-        if self.gap_dock_on and not self.aborted():
-            ok, gm = self.gap_dock()
-            notes.append(gm)
-        else:
-            self.manip.arm_default()
-        return '; '.join(notes)
+    def desk_line(self):
+        """The desk front as the LIDAR sees it straight ahead: (gap robot front -> desk in m, how far the robot
+        is turned against it in rad (+ = turn left to be parallel), n points) or None.
+        The nearest thing within 12 cm either side of straight ahead, and the points up to 20 cm either side
+        that lie on that same front (within 3 cm in depth): a straight-line fit."""
+        pts = self.fresh_points()
+        if pts is None or len(pts) == 0:
+            return None
+        px, py = pts[:, 0], pts[:, 1]
+        m = (px > self.hl) & (px < 0.70) & (np.abs(py) < 0.12)
+        if int(m.sum()) < 4:
+            return None
+        near = float(np.percentile(px[m], 15))
+        m = (np.abs(py) < 0.20) & (px > near - 0.03) & (px < near + 0.03)
+        if int(m.sum()) < 6 or np.ptp(py[m]) < 0.08:
+            return None
+        b, a = np.polyfit(py[m], px[m], 1)
+        return float(a) - self.hl, float(math.atan(b)), int(m.sum())
 
-    def box_approach_old(self, zone):
-        """Hole box on this desk (its opening is in view from the rest pose)? Then get close enough for the arm:
-        camera dock on the opening (rough, centres and squares the robot), then the gap look. Returns a note
-        for the goto message, '' when there is no box."""
-        if not self.hole_dock_on or self.dry_run:
+    def wall_read(self):
+        """Wall distance with the camera level (median of 10 depth frames), arm moved there if needed."""
+        try:
+            self.manip._move(arm.pulses_to_q(self.wall_pulses), 1.2)
+        except RuntimeError:
+            return None
+        time.sleep(0.6)
+        vals = [v for v in (self.manip.wall_range()[0] for _ in range(10)) if v is not None]
+        return float(np.median(vals)) if len(vals) >= 5 else None
+
+    def wall_record(self):
+        """scan_zone "wall_record" (called by zone_recorder on 1r/2r/3r, robot parked where it should stand at
+        the rotated desk): message = JSON {"wall": level-camera wall reading in m, "desk_gap": lidar or null}."""
+        def f(_a, zone=None):
+            w = self.wall_read()
+            d = self.desk_line()
+            self.manip.arm_default()
+            if w is None:
+                return False, 'wall not measurable by the depth camera from here'
+            return True, json.dumps({'wall': round(w, 4), 'desk_gap': None if d is None else round(d[0], 3)})
+        return self._manip(f, '')
+
+    def recorded_wall(self, zone):
+        """Wall reading recorded for this zone's rotated desk (zone_recorder 1r/2r/3r), else any zone's (the
+        rotated desks all stand the same way: user), else None."""
+        zones = self.load_zones()
+        vals = [((zones.get(z) or {}).get('alt') or {}).get('wall') for z in [zone] + sorted(zones)]
+        vals = [float(v) for v in vals if isinstance(v, (int, float)) and 0.25 < float(v) < 1.0]
+        return vals[0] if vals else None
+
+    def box_approach(self, zone):
+        """Pull up to the desk with the hole box. Two sensors, nothing else (user 2026-12-12):
+        LIDAR: sees the desk front from the staging pose -> turn until the robot is PARALLEL to it, and read
+        the gap to it. CAMERA, level at the wall: while the robot drives the last centimetres (the desk is then
+        inside the lidar's 15 cm blind range) the wall depth says how far it has really moved.
+        Stops box_gap before the desk. Returns a note for the goto message ('' = no box here)."""
+        if not self.hole_dock_on or self.dry_run or not self.box_known(zone):
             return ''
-        done, hm = self.hole_dock(zone)
-        if not done and 'no hole box in view' in hm:
-            return ''
-        note = hm
-        if self.gap_dock_on and not self.aborted():
-            ok, gm = self.gap_dock()
-            note += '; ' + gm
-            if not ok:
-                self.get_logger().warn(f'[goto] {zone}: {gm}')
-        return note
+        notes = []
+        d = None
+        for _ in range(4):                               # parallel to the desk
+            if self.aborted():
+                return 'stopped'
+            d = self.desk_line()
+            if d is None:
+                break
+            gap, yaw, n = d
+            if abs(yaw) < math.radians(1.5):
+                break
+            yaw = max(-0.35, min(0.35, yaw))
+            T = max(abs(yaw) / 0.3, 0.1)                 # one short turn on the spot, then the lidar looks again
+            tw = Twist()
+            tw.angular.z = float(yaw / T)
+            t_end = time.monotonic() + T
+            while time.monotonic() < t_end and not self.aborted():
+                self.cmd.publish(tw)
+                time.sleep(0.05)
+            self.stop()
+            time.sleep(0.3)
+            notes.append(f'turned {math.degrees(yaw):+.0f} deg to be parallel to the desk')
+        if d is None:
+            return 'box desk: the lidar does not see the desk front: staying here'
+        gap, yaw, n = d
+        need = gap - self.box_gap
+        notes.append(f'lidar: desk {gap * 100:.1f} cm ahead, {math.degrees(yaw):+.1f} deg off parallel')
+        ref = self.recorded_wall(zone)
+        if ref is not None:
+            # the spot was RECORDED (zone_recorder 1r/2r/3r): drive until the level camera reads the same wall distance
+            moved, wm = self.wall_drive(target=ref)
+            notes.append(f'to the recorded wall reading {ref * 100:.1f} cm: ' + (wm if moved is not None else f'NOT possible ({wm})'))
+            if moved is not None:
+                return '; '.join(notes)
+        if need > 0.005:
+            moved, wm = self.wall_drive(min(need, 0.30))
+            if moved is None:                            # no wall in the depth image: plain odometry
+                px, py, pyaw = self.robot_pose()
+                ok, m = self.creep_to(px + math.cos(pyaw) * need, py + math.sin(pyaw) * need, pyaw)
+                notes.append(f'{need * 100:.1f} cm forward by odometry ({wm}): {m}')
+            else:
+                notes.append(wm)
+        return '; '.join(notes)
 
     def detect_layout(self, zone):
         """'box' if the lidar no longer sees the back wall straight ahead (desk rotated, hole box on it), else
