@@ -740,6 +740,14 @@ class Manipulation:
         if hole is None:
             self.arm_default()
             return False, f'hole not found on the box top ({hmsg}; looked near ({prior[0]:.2f}, {prior[1]:.2f}) from {src})'
+        if np.linalg.norm(np.asarray(hole[0], float) - np.asarray(prior, float)) > 0.015 and look(hole[0]):
+            # The opening was off to one side of this look. Its size is only read right from a look CENTRED on it
+            # (12-12 03:5x: an off-centre look read 45 mm for 38 and the droop check added +3.5 deg; the next,
+            # centred look read 33 mm and took the 3.5 deg off again: +-1.5 cm of arm position from one insertion
+            # to the next). So: look again, centred, and measure there.
+            h2, m2 = self._find_hole(hole[0], top, max_dist=0.05)
+            if h2 is not None:
+                hole, hmsg = h2, m2 + ' (centred look)'
         hc, hyaw, hsize = hole
         log.info(f'[hole] {hmsg}; centre ({hc[0]:.3f}, {hc[1]:.3f}), turned {math.degrees(hyaw):.0f} deg')
         # DROOP CHECK. The elbow (joint 3) hangs lower as the battery drains; the camera is then closer to the box

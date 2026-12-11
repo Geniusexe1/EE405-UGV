@@ -78,7 +78,11 @@ class WorldIndex:
             label, zone = str(it.get('label', '')).lower(), it.get('zone')
             if label.startswith('cube_') and label[5:] in self.cubes:
                 p = _xy(it)
-                if it.get('in_hole') or (p and any(hz == zone and h and math.hypot(p[0] - h[0], p[1] - h[1]) < HOLE_XY
+                # A cube the cube detector SEES on the box top is not in the hole, however near the opening it
+                # stands (12-12: the routine stages the cube 4.5 cm beside the opening; after a failed insertion the
+                # scan found it there and every planner answered "there is no blue cube")
+                seen_now = str(it.get('source', '')) == 'yolo' and not it.get('in_hole')
+                if it.get('in_hole') or (p and not seen_now and any(hz == zone and h and math.hypot(p[0] - h[0], p[1] - h[1]) < HOLE_XY
                                                    for hz, h in holes_xyz)):
                     self.in_hole.append(label[5:])
                     continue
