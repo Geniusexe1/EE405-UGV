@@ -87,6 +87,8 @@ CUBE_LOOKS = ['far', 'near', 'near_left', 'near_right']
 # (button / hole; also what tells a red cube from the button). 'near' alone covers the whole desk (|y| <= 0.27 m);
 # 'far' is the second viewpoint the stack-level check needs.
 QUICK_SEQUENCE = ['wide', 'far', 'near']
+# 'detail' = after a missed grab (user 2026-12-12): the three looks straight down again, still no wall picture
+DETAIL_SEQUENCE = ['wide', 'far', 'near', 'near_left', 'near_right']
 
 PARAMS = {
     'floor_z': 0.007,          # m, floor in base_footprint where the fingertips touch (lab, 2026-11-27)
@@ -116,6 +118,7 @@ PARAMS = {
     # edge AND the box's front face are in one picture; skill_server.gap_dock closes the gap to box_gap with it
     'gap_look_target': [0.20, 0.0, 0.20],   # m, base frame: where the camera axis points
     'gap_look_dist': 0.20,                  # m, camera -> that point (arm stays over the robot: x < body front)
+    'desk_skirt_z': 0.08,                   # m, lower edge of the desk's white front panel (from the 12-12 frames)
     'front_edge_x': 0.16,                   # m, the robot's green front edge from the robot centre
     'front_edge_z': 0.10,                   # m, its height above the floor (NOT measured: 2 cm wrong = 2.5 mm gap error)
     'hole_stage_back': 0.030,    # m, ... and this much nearer to the robot than the opening
@@ -293,7 +296,10 @@ def gap_from_frame(frame, q, top_z, bottom_z, front_x, front_z):
         if pb is None:
             continue
         rb = pb[1] + shift
-        near = [r for r in peaks if abs(r - rb) <= 6 and r > rt + 10]
+        near = [r for r in peaks if abs(r - rb) <= 8 and r > rt + 10]
+        if not near and rb > limit - 4 and limit - rt > 8 and prof[rt + 3:limit - 1].mean() > 100:
+            near = [limit]        # very close: the panel's lower edge is hidden behind the robot's own edge and
+            #                       the white panel fills the picture down to it
         if near and (best is None or rt > best[0]):           # several fits: the NEAREST front (the safe one)
             best = (rt, min(near, key=lambda r: abs(r - rb)), x)
     if best is not None:
@@ -301,7 +307,7 @@ def gap_from_frame(frame, q, top_z, bottom_z, front_x, front_z):
         cv2.line(dbg, (0, rt), (w, rt), (255, 0, 0), 1)
         cv2.line(dbg, (0, rb), (w, rb), (0, 0, 255), 1)
         gap, sure = x - front_x, True
-        how = f'box front {x * 100:.1f} cm ahead (top edge row {rt}, bottom edge row {rb})'
+        how = f'desk edge {x * 100:.1f} cm ahead (top edge row {rt}, panel bottom row {rb})'
     else:
         cand = [r for r in peaks if prof[max(0, r - 8):r - 2].mean() >= 100]
         if not cand:
@@ -312,7 +318,7 @@ def gap_from_frame(frame, q, top_z, bottom_z, front_x, front_z):
             return None, False, f'edge row {rt} gives no position; {gmsg}', dbg
         cv2.line(dbg, (0, rt), (w, rt), (0, 255, 255), 1)
         gap, sure = x - front_x, False
-        how = f'box front about {x * 100:.1f} cm ahead (ONE line only, row {rt}, read as the top edge: not sure)'
+        how = f'desk edge about {x * 100:.1f} cm ahead (ONE line only, row {rt}, read as the top edge: not sure)'
     if not (-0.02 < gap < 0.20):
         return None, False, f'gap reads {gap * 100:.1f} cm: not believable ({how}); {gmsg}', dbg
     return float(gap), sure, f'gap {gap * 100:.1f} cm: {how}; {gmsg}', dbg
@@ -701,7 +707,7 @@ class Manipulation:
             return None, 'no fresh depth image'
         img = d[0]
         h, w = img.shape[:2]
-        vs, us = np.mgrid[0:h:4, int(0.3 * w):int(0.7 * w):6]
+        vs, us = np.mgrid[0:h:4, int(0.2 * w):int(0.8 * w):6]
         z = img[vs, us].astype(float) / 1000.0
         ok = (z > 0.35) & (z < 1.6)
         if ok.sum() < 30:
@@ -712,11 +718,13 @@ class Manipulation:
                        np.ones(int(ok.sum()))])
         pb = arm.fk(self.io.joints(), 'cam') @ pc
         top = self.table_height + float(self.p['hole_box_height'])
-        m = (pb[2] > top + 0.04) & (pb[2] < top + 0.15) & (np.abs(pb[1]) < 0.12)
+        m = (pb[2] > top + 0.04) & (pb[2] < top + 0.15) & (np.abs(pb[1]) < 0.15)
         if m.sum() < 30:
             return None, f'wall not in view ({int(m.sum())} points)'
-        x = pb[0][m]
-        x = x[np.abs(x - np.median(x)) < 0.05]
+        x, y = pb[0][m], pb[1][m]
+        keep = np.abs(x - np.median(x)) < 0.05
+        x, y = x[keep], y[keep]
+        self._wall_yaw = float(math.atan(np.polyfit(y, x, 1)[0])) if len(x) >= 30 and np.ptp(y) > 0.12 else None
         return float(np.median(x)), int(len(x))
 
     def box_gap(self):
@@ -736,8 +744,9 @@ class Manipulation:
             frame = self._rgb_frame()
             if frame is None:
                 return None, False, 'no image'
-            top = self.table_height + float(self.p['hole_box_height'])
-            gap, sure, msg, dbg = gap_from_frame(frame, self.io.joints(), top, self.table_height,
+            # the DESK's front edge is what the robot meets first: the box stands a few cm back on the desk
+            # (real frames 2026-12-12; the first version looked for the box front and read the desk as the box)
+            gap, sure, msg, dbg = gap_from_frame(frame, self.io.joints(), self.table_height, float(self.p['desk_skirt_z']),
                                                  float(self.p['front_edge_x']), float(self.p['front_edge_z']))
             try:
                 import cv2
@@ -1962,8 +1971,9 @@ class Manipulation:
         # 'explore' = the mission's first look at a zone: the arena starts with AT MOST ONE cube per desk
         # (user rule, 12-08), so only the best-supported cube is kept (phantoms next to a real cube go).
         words = (arg or '').split()
-        explore, quick = 'explore' in words, 'quick' in words
-        arg = ' '.join(w_ for w_ in words if w_ not in ('explore', 'quick'))
+        explore, detail = 'explore' in words, 'detail' in words
+        quick = 'quick' in words or detail          # both: Gemini once (at 'near'), no wall-picture look
+        arg = ' '.join(w_ for w_ in words if w_ not in ('explore', 'quick', 'detail'))
         zone = self._zone(zone or (arg or None))
         self._set_support(zone)
         if self.detector_down():
@@ -1974,7 +1984,7 @@ class Manipulation:
             return False, 'no TF map <- base_footprint (is navigation/AMCL running?)'
         notes, dets, button_xy, hole_seen, box_seen = [], [], [], False, False
         hints = self._stack_hints(np.linalg.inv(Tmb))
-        for name in (QUICK_SEQUENCE if quick else SCAN_SEQUENCE):
+        for name in (DETAIL_SEQUENCE if detail else QUICK_SEQUENCE if quick else SCAN_SEQUENCE):
             self.check_abort()
             try:
                 self._move(self._look_q(name), 1.2)

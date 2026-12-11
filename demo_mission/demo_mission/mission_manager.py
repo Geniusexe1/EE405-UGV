@@ -397,7 +397,7 @@ class MissionManager(Node):
             self.call_skill('scan_zone', 'quick')
             ok, msg = self.call_skill('pick', self.held)
             if not ok:
-                self.call_skill('scan_zone', 'quick')
+                self.call_skill('scan_zone', 'detail')
                 ok, msg = self.call_skill('pick', self.held)
             if not ok:
                 raise MissionFailed(f'place_on({arg}): could not pick the {self.held} cube up again: {msg}')
@@ -412,7 +412,7 @@ class MissionManager(Node):
             self.get_logger().warn(f'{skill}({arg}) failed: {msg} -> retry {i + 1}/{self.max_retries}')
             if skill == 'pick':
                 self.say(f'Missed the {arg} cube, looking again.')
-                self.call_skill('scan_zone', 'quick')      # refresh the cube pose, then retry
+                self.call_skill('scan_zone', 'detail')     # missed: the three-way look at the table, then retry
             elif skill == 'goto':
                 self.robot_zone = None
             ok, msg = self.call_skill(skill, arg)

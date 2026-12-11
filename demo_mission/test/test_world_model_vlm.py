@@ -591,14 +591,14 @@ def test_glance_then_close_scan():
     assert next(i for i in w.snapshot()['items'] if i['label'] == 'cube_red')['zone'] == 'zone_1'
 
 
-def test_gap_look_reads_the_gap_to_the_box():
-    """Rendered gap looks (box top, front face, opening, robot's green edge; elbow 2 deg off the model):
-    the reading is 'sure' and within 3 mm for gaps of 0.5-6 cm."""
+def test_gap_look_reads_the_gap_to_the_desk_edge():
+    """Rendered gap looks (desk top + white front panel, box set back on it, robot's green edge; elbow 2 deg off
+    the model): the reading is 'sure' and within 4 mm for gaps of 0.5-6 cm."""
     import math
     import cv2
     from demo_mission import arm
     from demo_mission.skills_impl import gap_from_frame
-    top, bot = 0.165 + 0.0635, 0.165
+    top, desk, skirt = 0.165 + 0.0635, 0.165, 0.08
     q0 = arm.ik_camera_look(np.array([0.20, 0, 0.20]), cam_dist=0.20)
 
     def render(q, gap):
@@ -607,17 +607,19 @@ def test_gap_look_reads_the_gap_to_the_box():
         def poly(pts, col):
             px = [arm.project(q, p) for p in pts]
             cv2.fillPoly(img, [np.array([[p[0], p[1]] for p in px], np.int32)], col)
-        xb = 0.16 + gap
-        poly([[xb, -.15, top], [xb, .15, top], [xb + .2, .15, top], [xb + .2, -.15, top]], (215, 222, 226))
-        poly([[xb + .082, -.018, top], [xb + .082, .018, top], [xb + .118, .018, top], [xb + .118, -.018, top]], (5, 5, 5))
-        poly([[xb, -.15, bot], [xb, .15, bot], [xb, .15, top], [xb, -.15, top]], (200, 205, 208))
+        xd = 0.16 + gap
+        poly([[xd, -.2, desk], [xd, .2, desk], [xd + .3, .2, desk], [xd + .3, -.2, desk]], (235, 235, 235))
+        poly([[xd, -.2, skirt], [xd, .2, skirt], [xd, .2, desk], [xd, -.2, desk]], (205, 205, 205))
+        xb = xd + 0.04
+        poly([[xb, -.15, top], [xb, .15, top], [xb + .2, .15, top], [xb + .2, -.15, top]], (200, 215, 225))
+        poly([[xb, -.15, desk], [xb, .15, desk], [xb, .15, top], [xb, -.15, top]], (185, 200, 212))
         poly([[.16, -.125, .10], [.16, .125, .10], [.05, .125, .10], [.05, -.125, .10]], (60, 170, 40))
         return cv2.GaussianBlur(img, (3, 3), 0)
     for droop in (0.0, 2.0, -2.0):
         q = q0.copy()
         q[2] += math.radians(droop)
         for gap in (0.005, 0.015, 0.03, 0.06):
-            g, sure, msg, _ = gap_from_frame(render(q, gap), q0, top, bot, 0.16, 0.10)
+            g, sure, msg, _ = gap_from_frame(render(q, gap), q0, desk, skirt, 0.16, 0.10)
             assert g is not None and sure and abs(g - gap) < 0.004, (droop, gap, msg)
-    g, sure, msg, _ = gap_from_frame(np.full((360, 640, 3), 60, np.uint8), q0, top, bot, 0.16, 0.10)
+    g, sure, msg, _ = gap_from_frame(np.full((360, 640, 3), 60, np.uint8), q0, desk, skirt, 0.16, 0.10)
     assert g is None and not sure
