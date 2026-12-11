@@ -122,11 +122,11 @@ PARAMS = {
                                  # sideways move. Recording 12-11 02:17: a re-place lands +-5 mm from where it was
                                  # meant (a +2 mm correction gave -6.4), so smaller errors go into the final move instead
     'hole_side_gain': 0.96,      # x the measured sideways shift cube -> opening (0.96 = 2 mm less on 50 mm)
-    'hole_bias': [-0.001, 0.0],  # m (forward, sideways) added to the final target
+    'hole_bias': [-0.0015, 0.0],  # m (forward, sideways) added to the final target
     'hole_direct': False,        # True (or place_on "hole direct"): no staging, straight from the hand into the opening
     'hole_slow': 1.5,            # x: the moves of the hole routine take this many times longer than normal
-    'hole_grip_below_top': 0.008,  # m, in the hole routine the fingertips grip this far below the cube's TOP face
-    'hole_insert_depth': 0.015,   # m, cube bottom this far below the box top when released (user 12-11: back to
+    'hole_grip_below_top': 0.005,  # m, in the hole routine the fingertips grip this far below the cube's TOP face
+    'hole_insert_depth': 0.023,   # m, cube bottom this far below the box top when released (user 12-11: back to
                                  # 14.5 after trying 5 and 0)
     'hole_unwedge_tries': 2,     # a cube that wedges on the opening gets the seat move (grip, lift straight up, drop)
     'hole_seat_tries': 4,        # grips per seat move (jaws across, turned 90 deg, ...)
