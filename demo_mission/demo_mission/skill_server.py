@@ -466,9 +466,21 @@ class SkillServer(Node):
         ps.pose.orientation.w = math.cos(yaw / 2.0)
         goal.pose = ps
         fired = []
-        send = self.nav.send_goal_async(goal)
-        if not wait_future(send, 10.0) or not send.result().accepted:
-            return False, 'goal rejected'
+        # Nav2 REJECTS goals while it is still starting up (lifecycle not active yet). 2026-12-12: a mission sent
+        # 13 s after the launch had all three quick-look gotos rejected within a second, so every zone got the
+        # slow full visit. Keep asking for up to 25 s.
+        t_rej = time.time() + 25.0
+        while True:
+            send = self.nav.send_goal_async(goal)
+            if wait_future(send, 10.0) and send.result().accepted:
+                break
+            if self.aborted():
+                return False, 'stopped'
+            if time.time() > t_rej:
+                return False, 'goal rejected (is Nav2 active? give a pose estimate / wait for it to start)'
+            self.get_logger().warn('[goto] Nav2 rejected the goal (still starting?): asking again in 2 s')
+            self.skill_abort.wait(2.0)
+            goal.pose.header.stamp = self.get_clock().now().to_msg()
         if self.aborted():             # stop arrived while the goal was being sent
             send.result().cancel_goal_async()
             return False, 'stopped'
