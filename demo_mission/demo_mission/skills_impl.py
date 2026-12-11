@@ -111,10 +111,11 @@ PARAMS = {
     'hole_side_tol': 0.006,      # m, forward error cube vs opening that is corrected by RE-PLACING the cube before the
                                  # sideways move. Recording 12-11 02:17: a re-place lands +-5 mm from where it was
                                  # meant (a +2 mm correction gave -6.4), so smaller errors go into the final move instead
-    'hole_bias': [-0.002, 0.0],  # m (forward, sideways) added to the final target
+    'hole_bias': [-0.001, 0.0],  # m (forward, sideways) added to the final target
     'hole_direct': False,        # True (or place_on "hole direct"): no staging, straight from the hand into the opening
     'hole_slow': 3.0,            # x: the moves of the hole routine take this many times longer than normal
-    'hole_insert_depth': 0.0,     # m, cube bottom this far below the box top when released (user 12-11: back to
+    'hole_grip_below_top': 0.008,  # m, in the hole routine the fingertips grip this far below the cube's TOP face
+    'hole_insert_depth': 0.010,   # m, cube bottom this far below the box top when released (user 12-11: back to
                                  # 14.5 after trying 5 and 0)
     'hole_unwedge_tries': 1,     # a cube that wedges on the opening gets the seat move (grip, lift straight up, drop)
     'hole_seat_tries': 4,        # grips per seat move (jaws across, turned 90 deg, ...)
@@ -782,8 +783,10 @@ class Manipulation:
         # (mostly the base joint turning). In front of the opening the cube would hide it from the camera.
         side = -1.0 if hc[1] > 0 else 1.0
         st = np.array([hc[0], hc[1] + side * self.p['hole_stage_offset']])
-        z_rel = base_z + self.p['place_clearance'] + gh + off[2]
-        z_grasp = base_z + gh + off[2]
+        # Grip the cube near its TOP (user 12-11: gripped at the bottom the fingers are down at the rim when the
+        # cube goes in). Fingertips hole_grip_below_top under the cube's top face while it stands on the box.
+        z_grasp = top + self.floor_off + cs - float(self.p['hole_grip_below_top'])
+        z_rel = z_grasp + self.p['place_clearance']
         q_rel, tilt = ik(st, z_rel, hyaw)
 
         def poses(p_xy):
@@ -872,7 +875,7 @@ class Manipulation:
         # clipped the cube: aim 2 mm nearer to the robot)
         tgt = st + shift + np.asarray(self.p['hole_bias'], float)
         z_hover = z_grasp + 0.025
-        z_in = base_z - float(self.p['hole_lift']) - self.p['hole_insert_depth'] + gh + off[2]
+        z_in = z_grasp - float(self.p['hole_insert_depth'])       # the cube's bottom this far below the box top
         q_lift, _ = ik(st, z_hover, hyaw, tilt)
         q_over, _ = ik(tgt, z_hover, yaw_cmd, tilt)
         q_in, _ = ik(tgt, z_in, yaw_cmd, tilt)
