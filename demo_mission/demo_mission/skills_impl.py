@@ -555,6 +555,50 @@ class Manipulation:
             return np.array([pb[0], pb[1]]), 'world model'
         return np.array([self.p['hole_desk_front_x'] + self.p['hole_from_front'], 0.0]), 'box geometry'
 
+    def hole_range(self, zone=None):
+        """Where the box opening is RIGHT NOW in the robot frame, for docking at a box desk (the lidar cannot
+        see how far the robot is from a rotated desk; the opening is a fixed, sharp mark on the box):
+        (x forward, y left, yaw of the opening's edges, message) or (None, None, None, why).
+        Rest-pose picture -> rough position -> one look from above centred on it -> the opening on the box-top
+        plane. Leaves the arm in that look pose (the caller moves the base and asks again)."""
+        top = self.table_height + float(self.p['hole_box_height'])
+        try:
+            rough = getattr(self, '_hole_seen_at', None)
+            if rough is None:
+                if not self.at_default():
+                    self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
+                    self._sleep(self.p['settle'])
+                seen, msg = self._box_in_view()
+                if not seen:
+                    return None, None, None, f'no hole box in view ({msg})'
+                q = self.io.joints()
+                hit = arm.ray_floor_hit(arm.fk(q, 'cam'), np.linalg.inv(arm.CAM_K) @ np.array([*self._box_px, 1.0]), top)
+                if hit is None or not (0.15 < hit[0] < 0.60):
+                    return None, None, None, 'opening seen but its position makes no sense'
+                rough = np.array(hit[:2])
+            self.zone_surface[zone or '_here'] = 'box'
+            self._set_support(zone)
+            best = None
+            for _ in range(2):                              # second pass re-centres the look on what the first found
+                q = arm.closeup_pose(np.array([rough[0], rough[1], top]))
+                if q is None:
+                    break
+                self._move(q, 1.2)
+                self._sleep(self.p['settle'])
+                h, hmsg = self._find_hole(rough, top, max_dist=0.12)
+                if h is None:
+                    break
+                best, rough = (h, hmsg), np.asarray(h[0], float)
+            if best is None:
+                self._hole_seen_at = None
+                return None, None, None, 'opening not found in the look from above'
+            (hc, hyaw, _), hmsg = best
+            self._hole_seen_at = np.asarray(hc, float)
+            return float(hc[0]), float(hc[1]), float(hyaw), hmsg
+        except RuntimeError as e:
+            self._hole_seen_at = None
+            return None, None, None, f'arm: {e}'
+
     def _unwedge(self, zone, Tmb, color):
         """SEAT a cube that sits wedged on the opening (one edge down in it, the other up on the rim): grip it where
         it sticks out, lift it STRAIGHT UP a little so it comes free and hangs level, let go: it drops in.
@@ -1051,6 +1095,7 @@ class Manipulation:
             cv2.rectangle(ring, (x - 3, y - 3), (x + bw + 3, y + bh + 3), 0, -1)
             rv, rs = V[ring > 0], S[ring > 0]
             if len(rv) and np.median(rv) > 110 and np.median(rs) < 70 and np.mean(rv > 90) > 0.8:
+                self._box_px = (x + bw / 2.0, y + bh / 2.0)
                 return True, f'dark opening at pixel ({x + bw // 2}, {y + bh // 2}), {bw} x {bh} px, in a bright surface'
         return False, 'no dark opening in a bright surface'
 

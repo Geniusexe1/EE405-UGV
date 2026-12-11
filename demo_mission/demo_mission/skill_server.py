@@ -139,6 +139,12 @@ class SkillServer(Node):
         # AMCL can be a few cm off and the lidar is blind < 7.5 cm in front: the coarse dock stops
         # this far short of the AMCL target and the scan-matched fine dock does the rest.
         self.coarse_standoff = p('coarse_standoff', 0.04).value
+        # camera dock on the box opening (box desks): opening centre this far ahead of the robot centre = body front
+        # about 2 cm from the box (opening centre is 9.7 cm behind the box front, body front 16 cm ahead of centre)
+        self.hole_dock_on = bool(p('hole_dock', True).value)
+        self.hole_dock_x = float(p('hole_dock_x', 0.28).value)
+        self.hole_dock_tol = float(p('hole_dock_tol', 0.012).value)   # not below dock_tol (1 cm): creep_to does not move for less
+        self.hole_dock_rounds = int(p('hole_dock_rounds', 5).value)
         # fine dock failed (no recorded layout matches; record both: zone_recorder 1/2/3 and 1r/2r/3r)
         # then: something straight ahead nearer than desk_split = a desk it can't see under -> dock_gap from it
         self.dock_gap = p('dock_gap', 0.02).value            # wanted robot front -> desk front
@@ -748,6 +754,44 @@ class SkillServer(Node):
         return True, ('approx. dock (AMCL only' + ('' if g is None else f'; lidar first hit {g * 100:.0f} cm ahead')
                       + '): record this desk layout with zone_recorder')
 
+    def hole_dock(self, zone):
+        """Box desk: the lidar sees no back wall there, so it cannot tell how far the robot is from the desk and
+        the robot used to stop several cm short (the arm then cannot reach the opening). The CAMERA can: the
+        box opening is a sharp mark at a known place on the box. Look at it, drive until it is hole_dock_x ahead
+        and centred, look again; a few rounds, because the base moves in jumps at these speeds.
+        (done, message); done False = no box seen or it did not get there, the robot stays where it is."""
+        self.manip._hole_seen_at = None
+        log, last = [], None
+        try:
+            for it in range(int(self.hole_dock_rounds)):
+                if self.aborted():
+                    return False, 'stopped'
+                x, y, hyaw, msg = self.manip.hole_range(zone)
+                if x is None:
+                    return (False, msg) if last is None else (False, f'lost the opening after {it} move(s): {msg}')
+                ex, ey = x - self.hole_dock_x, y
+                turn = hyaw if math.radians(3.0) < abs(hyaw) < math.radians(15.0) else 0.0
+                last = (x, y, hyaw)
+                log.append(f'opening {x * 100:.1f} cm ahead, {y * 100:+.1f} cm to the left, turned {math.degrees(hyaw):+.0f} deg')
+                if abs(ex) < self.hole_dock_tol and abs(ey) < 0.012 and not turn:
+                    return True, f'camera dock on the box opening: {log[-1]} after {it} move(s)'
+                fwd = max(-0.03, min(0.07, ex))               # one move: at most 7 cm forward, 3 cm back
+                lat = max(-0.04, min(0.04, ey)) if abs(ey) >= 0.012 else 0.0
+                px, py, pyaw = self.robot_pose()
+                c, s_ = math.cos(pyaw), math.sin(pyaw)
+                ok, m = self.creep_to(px + c * fwd - s_ * lat, py + s_ * fwd + c * lat, wrap(pyaw + turn))
+                self.manip._hole_seen_at = np.array([x - fwd, y - lat])    # where the opening should be now
+                self.get_logger().info(f'[goto] camera dock {it + 1}: {log[-1]} -> move {fwd * 100:+.1f} cm forward, '
+                                       f'{lat * 100:+.1f} cm left, turn {math.degrees(turn):+.0f} deg: {m}')
+                if not ok:
+                    return False, f'camera dock stopped: {m} ({log[-1]})'
+            x, y, hyaw = last
+            return (abs(x - self.hole_dock_x) < 0.02), (f'camera dock: {int(self.hole_dock_rounds)} moves used, '
+                                                        f'opening now about {x * 100:.1f} cm ahead')
+        finally:
+            self.manip._hole_seen_at = None
+            self.manip.arm_default()
+
     def detect_layout(self, zone):
         """'box' if the lidar no longer sees the back wall straight ahead (desk rotated, hole box on it), else
         'normal'. None if the zone has no box reference. Works from the staging pose and from the dock."""
@@ -913,7 +957,13 @@ class SkillServer(Node):
             # Replay on the recorded scans (2026-12-10): with the back wall hidden the scan match recovers NOTHING
             # (forward off by the full 8 cm offset, sideways 2-3 cm, yaw 4-5 deg) while reporting 93-100 % inliers,
             # and with a desk edge in view it is 12-17 cm wrong forward. So no scan match then: AMCL dock, 4 cm short.
-            ok, msg = True, 'no scan match (back wall hidden): AMCL dock, re-record this zone for mm docking'
+            ok, msg = True, 'no scan match (back wall hidden): AMCL dock'
+            # ... but if the hole box is what hides the wall, its opening tells how far to go (user 2026-12-11)
+            if self.hole_dock_on and not self.dry_run:
+                done, hm = self.hole_dock(zone)
+                steps.append(hm)
+                if not done:
+                    self.get_logger().warn(f'[goto] {zone}: {hm} -> staying at the AMCL dock')
         else:
             ok, msg = self.fine_dock(zone)
         steps.append(msg)
