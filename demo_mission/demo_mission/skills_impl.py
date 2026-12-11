@@ -104,9 +104,10 @@ PARAMS = {
     'hole_desk_front_x': 0.185,  # m, desk front edge from the robot centre when docked (body front 0.16 + gap)
     'hole_size': [0.036, 0.038],  # m, opening along x (toward the robot) and y: cube 29 mm + 3.5 / 4.5 mm PER SIDE
                                   # (camera, with the cube top as ruler: 35-38 mm). Also the RULER for the droop check
-    'hole_max_reach': 0.315,     # m, opening centre further than this from the robot centre: refuse, robot too far
+    'hole_max_reach': 0.36,      # m, opening centre further than this from the robot centre: refuse, robot too far
     'droop_check': True,         # measure the elbow droop from the opening's apparent size before every insertion
     'droop_max_step': 5.0,       # deg, largest change of the joint-3 offset one check may make
+    'hole_stage_back': 0.030,    # m, ... and this much nearer to the robot than the opening
     'hole_stage_offset': 0.045,  # m, the cube is first put down this far beside the hole
     'hole_side_tol': 0.006,      # m, forward error cube vs opening that is corrected by RE-PLACING the cube before the
                                  # sideways move. Recording 12-11 02:17: a re-place lands +-5 mm from where it was
@@ -782,7 +783,9 @@ class Manipulation:
         # the error can be measured and corrected in small steps; only then make the one straight sideways move
         # (mostly the base joint turning). In front of the opening the cube would hide it from the camera.
         side = -1.0 if hc[1] > 0 else 1.0
-        st = np.array([hc[0], hc[1] + side * self.p['hole_stage_offset']])
+        # ... and hole_stage_back NEARER to the robot than the opening (user 12-11: it was lining the cube up on the
+        # far side; recordings: the first look reads the opening ~3 cm too far, so the cube landed 33-35 mm beyond it)
+        st = np.array([hc[0] - float(self.p['hole_stage_back']), hc[1] + side * self.p['hole_stage_offset']])
         # Grip the cube near its TOP (user 12-11: gripped at the bottom the fingers are down at the rim when the
         # cube goes in). Fingertips hole_grip_below_top under the cube's top face while it stands on the box.
         z_grasp = top + self.floor_off + cs - float(self.p['hole_grip_below_top'])
