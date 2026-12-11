@@ -126,9 +126,9 @@ PARAMS = {
     'hole_direct': False,        # True (or place_on "hole direct"): no staging, straight from the hand into the opening
     'hole_slow': 1.5,            # x: the moves of the hole routine take this many times longer than normal
     'hole_grip_below_top': 0.008,  # m, in the hole routine the fingertips grip this far below the cube's TOP face
-    'hole_insert_depth': 0.010,   # m, cube bottom this far below the box top when released (user 12-11: back to
+    'hole_insert_depth': 0.015,   # m, cube bottom this far below the box top when released (user 12-11: back to
                                  # 14.5 after trying 5 and 0)
-    'hole_unwedge_tries': 1,     # a cube that wedges on the opening gets the seat move (grip, lift straight up, drop)
+    'hole_unwedge_tries': 2,     # a cube that wedges on the opening gets the seat move (grip, lift straight up, drop)
     'hole_seat_tries': 4,        # grips per seat move (jaws across, turned 90 deg, ...)
     'hole_seat_lift': 0.012,     # m, how far the gripped cube is lifted straight up before it is let go
     'hole_tamp': False,          # after the release, press the cube down with the closed gripper
@@ -596,13 +596,16 @@ class Manipulation:
         self._wall_yaw = float(math.atan(np.polyfit(y, x, 1)[0])) if len(x) >= 30 and np.ptp(y) > 0.12 else None
         return float(np.median(x)), int(len(x))
 
-    def _unwedge(self, zone, Tmb, color):
+    def _unwedge(self, zone, Tmb, color, pull=False):
         """SEAT a cube that sits wedged on the opening (one edge down in it, the other up on the rim): grip it where
         it sticks out, lift it STRAIGHT UP a little so it comes free and hangs level, let go: it drops in.
         Jaws across the opening first; if they close on nothing (the cube shows them its sloping faces), turned
         90 deg (hardware 2026-12-11: that grip-and-lift freed the cube; the user: "that move is genius").
         Every move near the cube is vertical with ONE tool lean: the first version leaned further for the lift,
-        which swept the fingers sideways and pushed the box.  (ok = the opening is dark again, message)"""
+        which swept the fingers sideways and pushed the box.  (ok = the opening is dark again, message)
+        pull=True (user 2026-12-12): do NOT drop it back. Grip it by its sides at the box surface, lift it clear
+        and keep it in the hand (ok = holding it): the caller then runs the whole insertion again (cube put down
+        beside the opening, lined up, moved in)."""
         log = self.log
         top = self.table_height + float(self.p['hole_box_height'])
         base_z = top + self.floor_off + float(self.p['hole_lift'])
@@ -659,6 +662,10 @@ class Manipulation:
             self._sleep(0.3)
             held, g = self._gripper_held()
             log.info(f'[hole] seat: jaws turned {math.degrees(turn):+.0f} deg: gripper {g} -> {"holding" if held else "nothing"}')
+            if held and pull:
+                self._move(q_h, 0.8 * slow, check_path=False)      # straight up, clear of the opening, cube in hand
+                self.holding = color
+                return True, f'{color} cube pulled out of the opening (jaws {math.degrees(turn):+.0f} deg)'
             if held:
                 self._move(q_l, 0.8 * slow, check_path=False)      # straight up, a little
                 self._sleep(0.2)
@@ -965,15 +972,12 @@ class Manipulation:
                 if getattr(self, '_unwedge_left', 0) > 0 and color:
                     self._unwedge_left -= 1
                     log.warn(f'[hole] the {color} cube is wedged on the opening ({why}): pulling it out, trying again')
-                    ok_u, m_u = self._unwedge(zone, Tmb, color)
+                    ok_u, m_u = self._unwedge(zone, Tmb, color, pull=True)
                     log.info(f'[hole] {m_u}')
                     if ok_u:
-                        self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
-                        pm = self._apply(Tmb, [h2c[0], h2c[1], top])
-                        self._publish([{'label': f'cube_{placed}', 'zone': zone, 'x': round(float(pm[0]), 4),
-                                        'y': round(float(pm[1]), 4), 'z': round(float(pm[2]), 4), 'conf': 0.6,
-                                        'source': 'place', 'in_hole': True}])
-                        return True, f'placed {placed} in the hole (it wedged first; {m_u})'
+                        # in the hand again: the WHOLE insertion once more (put down beside the opening, line up, move in)
+                        ok2, m2 = self._place_in_hole(zone, Tmb)
+                        return ok2, f'{m2} (it wedged first: {m_u})'
                     return False, f'hole NOT verified: {m_u}'
                 self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
                 return False, (f'hole NOT verified: the {color} cube sits on the opening ({why}, '
