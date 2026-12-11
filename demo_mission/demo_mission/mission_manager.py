@@ -394,10 +394,10 @@ class MissionManager(Node):
             n += 1
             self.get_logger().warn(f'place_on({arg}) failed: {msg} -> re-stack {n}/{self.place_retries}')
             self.say(f'The {self.held} cube did not stay on top. Trying again.')
-            self.call_skill('scan_zone', '')
+            self.call_skill('scan_zone', 'quick')
             ok, msg = self.call_skill('pick', self.held)
             if not ok:
-                self.call_skill('scan_zone', '')
+                self.call_skill('scan_zone', 'quick')
                 ok, msg = self.call_skill('pick', self.held)
             if not ok:
                 raise MissionFailed(f'place_on({arg}): could not pick the {self.held} cube up again: {msg}')
@@ -412,7 +412,7 @@ class MissionManager(Node):
             self.get_logger().warn(f'{skill}({arg}) failed: {msg} -> retry {i + 1}/{self.max_retries}')
             if skill == 'pick':
                 self.say(f'Missed the {arg} cube, looking again.')
-                self.call_skill('scan_zone', '')      # refresh the cube pose, then retry
+                self.call_skill('scan_zone', 'quick')      # refresh the cube pose, then retry
             elif skill == 'goto':
                 self.robot_zone = None
             ok, msg = self.call_skill(skill, arg)
@@ -454,7 +454,7 @@ class MissionManager(Node):
                         if ok:
                             self.held = None
                     if self.robot_zone and self.robot_zone.startswith('zone_'):
-                        self.call_skill('scan_zone', '')
+                        self.call_skill('scan_zone', 'quick')
                     time.sleep(self.world_settle_s)
                     plan, say = self.make_plan(cmd)
             self.go_home()
@@ -540,8 +540,9 @@ class MissionManager(Node):
 
     def explore_quick(self):
         """One picture per zone from the view pose, read in the background while the robot drives to the next.
-        Returns the zones that still need the full visit (picture not taken / not read / no zone picture found /
-        a cube colour is missing and no cube was seen there)."""
+        Returns the zones that still need the full visit (picture not taken / not read / no zone picture found).
+        (A "cube colour missing -> look closer" rule sent the robot back to two zones on 2026-12-11: the arena
+        held one cube. A desk without a cube is normal.)"""
         snapped = []
         for z in self.zones:
             if self.cancel_evt.is_set():
@@ -564,10 +565,6 @@ class MissionManager(Node):
                 res = {}
         need = [z for z in self.zones
                 if z not in snapped or not (res.get(z) or {}).get('ok') or not (res.get(z) or {}).get('picture')]
-        seen = {lb for r in res.values() if isinstance(r, dict) for lb in r.get('labels', []) if lb.startswith('cube_')}
-        if len(seen) < 3:     # the arena has a red, a green and a blue cube: look closer where none was seen
-            need += [z for z in self.zones if z not in need
-                     and not any(lb.startswith('cube_') for lb in (res.get(z) or {}).get('labels', []))]
         self.get_logger().info(f'quick exploration: {json.dumps(res)[:600]} -> full visit needed: {need or "none"}')
         if need:
             self.say('Taking a closer look at zone ' + ' and '.join(z[-1] for z in need) + '.')
@@ -586,7 +583,7 @@ class MissionManager(Node):
         self.say('Looking closer.')
         self.set_state(current='scan_zone()', detail=f'first close look at {zone}')
         # 'explore' = at most one cube on this desk (true until we put one there ourselves)
-        self.run_skill('scan_zone', '' if zone in self.placed_zones else 'explore')
+        self.run_skill('scan_zone', 'quick' if zone in self.placed_zones else 'explore quick')
         self.scanned.add(zone)
         time.sleep(self.world_settle_s)
         for it in list((self.world or {}).get('items', [])):
@@ -647,6 +644,8 @@ class MissionManager(Node):
                               'press_button': 'Pressing the button.',
                               'scan_zone': 'Looking around.'}[skill])
                 try:
+                    if skill == 'scan_zone' and not arg:
+                        arg = 'quick'          # two looks at the table, no wall picture (user 2026-12-11)
                     self.run_skill(skill, arg)
                     if skill == 'goto':
                         self.ensure_scanned(arg, plan[i:])

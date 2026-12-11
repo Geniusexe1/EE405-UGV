@@ -145,6 +145,11 @@ class SkillServer(Node):
         self.hole_dock_x = float(p('hole_dock_x', 0.28).value)
         self.hole_dock_tol = float(p('hole_dock_tol', 0.012).value)   # not below dock_tol (1 cm): creep_to does not move for less
         self.hole_dock_rounds = int(p('hole_dock_rounds', 5).value)
+        # after it: look down at the robot's own front edge and the box front, close the gap to box_gap
+        self.gap_dock_on = bool(p('gap_dock', True).value)
+        self.box_gap = float(p('box_gap', 0.015).value)          # m, wanted gap body front -> box front (user: 1-2 cm)
+        self.box_gap_tol = float(p('box_gap_tol', 0.004).value)
+        self.gap_max_travel = float(p('gap_max_travel', 0.08).value)   # m forward in total, whatever the camera says
         # fine dock failed (no recorded layout matches; record both: zone_recorder 1/2/3 and 1r/2r/3r)
         # then: something straight ahead nearer than desk_split = a desk it can't see under -> dock_gap from it
         self.dock_gap = p('dock_gap', 0.02).value            # wanted robot front -> desk front
@@ -229,7 +234,7 @@ class SkillServer(Node):
 
         skills = {
             'goto': self.goto,
-            'scan_zone': lambda a: (self.glance(a) if a.split()[:1] and a.split()[0] in ('glance', 'glance_wait')
+            'scan_zone': lambda a: self._gap_only() if a.strip() == 'gap' else (self.glance(a) if a.split()[:1] and a.split()[0] in ('glance', 'glance_wait')
                                     else self._manip(self.manip.scan_zone, a)),
             'pick': lambda a: self._manip(self.manip.pick, a),
             'place_on': lambda a: self._manip(self.manip.place_on, a),
@@ -365,6 +370,14 @@ class SkillServer(Node):
             if self.map_clearance(x, y, yaw) >= self.stage_clearance:
                 return x, y, yaw, float(d)
         return sx, sy, syaw, math.hypot(sx - x0, sy - y0)
+
+    def _gap_only(self):
+        """scan_zone "gap": the gap look WITHOUT driving (check its number against a ruler). Frames: ~/vlm_debug/gap."""
+        def f(_a, zone=None):
+            gap, sure, msg = self.manip.box_gap()
+            self.manip.arm_default()
+            return gap is not None, ('sure: ' if sure else 'NOT sure: ') + msg
+        return self._manip(f, '')
 
     def glance(self, arg):
         """scan_zone "glance <zone>": one picture from where the robot stands, read by Gemini in the BACKGROUND
@@ -835,6 +848,64 @@ class SkillServer(Node):
             self.manip._hole_seen_at = None
             self.manip.arm_default()
 
+    def gap_dock(self):
+        """Close the gap between the robot's front and the hole box to box_gap (1.5 cm), by camera: one look
+        down at the robot's green front edge and the box front face (Manipulation.box_gap), one short pulse,
+        look again. FORWARD only on a 'sure' reading (both edges of the box front found), at most 1 cm per
+        pulse and gap_max_travel in total; a gap under 0.8 cm is opened again. The lidar cannot guard this
+        move (the box is above its plane, and the robot is inside its minimum range). (done, message)"""
+        went, gain, last, msg = 0.0, 1.0, None, ''
+        try:
+            for it in range(12):
+                if self.aborted():
+                    return False, 'stopped'
+                gap, sure, msg = self.manip.box_gap()
+                self.get_logger().info(f'[goto] gap look {it + 1}: {msg}')
+                if gap is None:
+                    return False, f'gap look: {msg}'
+                err = gap - self.box_gap
+                if abs(err) <= self.box_gap_tol:
+                    return True, f'gap to the box {gap * 100:.1f} cm after {it} pulse(s)'
+                if err > 0 and not sure:
+                    return False, f'gap look not sure, not driving closer ({msg})'
+                if err > 0 and went >= self.gap_max_travel:
+                    return False, f'gap dock: {went * 100:.0f} cm driven and the gap still reads {gap * 100:.1f} cm: stopped'
+                # the base moves in jumps at these speeds: a pulse that did nothing is repeated a little faster
+                gain = min(2.0, gain * 1.4) if (last is not None and abs(gap - last) < 0.002) else 1.0
+                last = gap
+                step = max(-0.01, min(0.01, err))
+                v = self.fine_speed * gain
+                T = max(abs(step) / v, 0.05)
+                tw = Twist()
+                tw.linear.x = float(step / T)
+                t_end = time.monotonic() + T
+                while time.monotonic() < t_end and not self.aborted():
+                    self.cmd.publish(tw)
+                    time.sleep(0.05)
+                self.stop()
+                went += max(0.0, step)
+                time.sleep(0.3)
+            return False, f'gap dock: not settled after 12 pulses ({msg})'
+        finally:
+            self.manip.arm_default()
+
+    def box_approach(self, zone):
+        """Hole box on this desk (its opening is in view from the rest pose)? Then get close enough for the arm:
+        camera dock on the opening (rough, centres and squares the robot), then the gap look. Returns a note
+        for the goto message, '' when there is no box."""
+        if not self.hole_dock_on or self.dry_run:
+            return ''
+        done, hm = self.hole_dock(zone)
+        if not done and 'no hole box in view' in hm:
+            return ''
+        note = hm
+        if self.gap_dock_on and not self.aborted():
+            ok, gm = self.gap_dock()
+            note += '; ' + gm
+            if not ok:
+                self.get_logger().warn(f'[goto] {zone}: {gm}')
+        return note
+
     def detect_layout(self, zone):
         """'box' if the lidar no longer sees the back wall straight ahead (desk rotated, hole box on it), else
         'normal'. None if the zone has no box reference. Works from the staging pose and from the dock."""
@@ -909,7 +980,9 @@ class SkillServer(Node):
                     return False, f'arm not in a known pose and {msg}'
                 self.arm_state = 'default'
             self.arm_to(self.zone_pose, wait=True)
-            if self.detect_layout(zone) == 'box':      # back wall hidden: nothing to match against (see goto)
+            if self.detect_layout(zone) == 'box' or self.manip.zone_surface.get(zone) == 'box':
+                # back wall hidden: nothing to match against; box desk: the robot stands where the camera put it,
+                # closer than the recorded pose (a scan match would pull it back out of the arm's reach)
                 self.at_zone = zone
                 return True, f'already at {zone} (back wall hidden: no scan match)'
             ok, msg = self.fine_dock(zone)
@@ -1013,12 +1086,6 @@ class SkillServer(Node):
             # (forward off by the full 8 cm offset, sideways 2-3 cm, yaw 4-5 deg) while reporting 93-100 % inliers,
             # and with a desk edge in view it is 12-17 cm wrong forward. So no scan match then: AMCL dock, 4 cm short.
             ok, msg = True, 'no scan match (back wall hidden): AMCL dock'
-            # ... but if the hole box is what hides the wall, its opening tells how far to go (user 2026-12-11)
-            if self.hole_dock_on and not self.dry_run:
-                done, hm = self.hole_dock(zone)
-                steps.append(hm)
-                if not done:
-                    self.get_logger().warn(f'[goto] {zone}: {hm} -> staying at the AMCL dock')
         else:
             ok, msg = self.fine_dock(zone)
         steps.append(msg)
@@ -1029,6 +1096,12 @@ class SkillServer(Node):
         if not ok:
             return False, f'{zone}: ' + '; '.join(steps)
         self.at_zone = zone
+        # the hole box on this desk (wall hidden or not: 2026-12-11 the robot docked "normally" at the box desk
+        # and the opening was 4 cm out of reach): its opening and its front edge say how close to go
+        if zone != 'home':
+            note = self.box_approach(zone)
+            if note:
+                steps.append(note)
         return True, f'reached {zone} in {time.time() - t0:.1f}s (' + '; '.join(steps) + ')'
 
 

@@ -1,0 +1,741 @@
+"""Helpers for panel_bridge.py: process control (stop, force stop), stats sampler, teleop watchdog, arm helpers,
+rosbag recording, zone pictures.
+
+Kept separate (and free of rclpy) so it can be tested with plain pytest on the robot.
+Only psutil (and PyYAML for the arm poses) is used; no heavy imports.
+"""
+import json
+import math
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import threading
+import time
+
+import psutil
+
+# cmdline substrings that identify the processes of each part of the stack (also when started by hand in a terminal)
+PART_PATTERNS = {
+    'nav': ['navigation.launch.py', 'nav2', 'amcl', 'controller_server', 'ros_robot_controller', 'lidar', 'depth_cam'],
+    'yolo': ['pose_estimation.launch.py', 'yolo_pose_node'],
+    'mission': ['mission.launch.py', 'mission_manager', 'skill_server', 'world_model_node', 'vlm_detector',
+                'llm_planner', 'tts_node', 'asr_node', 'whisper'],
+}
+
+TERM_AFTER = 5.0       # SIGINT, then SIGTERM after 5 s ...
+KILL_AFTER = 10.0      # ... and SIGKILL after 10 s
+FORCE_GRACE = 3.0      # force stop: SIGINT, wait 3 s, SIGKILL the survivors
+
+# Programs that merely MENTION a node name (editors, grep, ssh sessions, test runners ...): never signalled
+NEVER_KILL = frozenset({
+    'grep', 'egrep', 'fgrep', 'rg', 'ag', 'vim', 'vi', 'nvim', 'nano', 'emacs', 'code', 'ssh', 'sshd', 'scp', 'sftp',
+    'sftp-server', 'tail', 'head', 'less', 'more', 'cat', 'sed', 'awk', 'git', 'pytest', 'py.test', 'pgrep', 'pkill',
+    'ps', 'watch', 'tmux', 'screen', 'find', 'xargs', 'plink', 'pscp'})
+ARGV_WINDOW = 6        # the executable / script / launch file is among the first few arguments, never deep in a line
+
+
+def _matches(cmdline, pats):
+    """True if a process IS one of the parts, not merely mentions it.
+
+    A pattern must be contained in the basename of argv[0] or of one of the next arguments (script path, node
+    executable, `ros2 launch <pkg> <file>`). Options (-x) and arguments with spaces (`bash -c '...'` scripts) never count,
+    and programs in NEVER_KILL (grep, vim, ssh ...) never match whatever they are given.
+    """
+    argv = list(cmdline or [])[:ARGV_WINDOW]
+    if any(os.path.basename(a) in NEVER_KILL for a in argv[:3]):
+        return False
+    for a in argv:
+        if a.startswith('-') or any(c.isspace() for c in a):
+            continue
+        base = os.path.basename(a)
+        if any(x in base for x in pats):
+            return True
+    return False
+
+
+class InFlight:
+    """Per-part 'a stop/restart is already under way' guard, checked and set atomically."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._busy = {}
+
+    def claim(self, parts, state):
+        """Mark all `parts` busy with `state`. Returns None when claimed, else 'already <state> <part>' (nothing claimed)."""
+        with self._lock:
+            for k in parts:
+                if k in self._busy:
+                    return f'already {self._busy[k]} {k}'
+            for k in parts:
+                self._busy[k] = state
+        return None
+
+    def release(self, parts):
+        with self._lock:
+            for k in parts:
+                self._busy.pop(k, None)
+
+
+def _alive(pid):
+    try:
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+
+
+def _group_pids(pgid):
+    """Live (non-zombie) processes in process group `pgid`."""
+    out = []
+    for p in psutil.process_iter(['pid']):
+        try:
+            if os.getpgid(p.pid) == pgid and p.status() != psutil.STATUS_ZOMBIE:
+                out.append(p.pid)
+        except (psutil.Error, OSError):
+            pass
+    return out
+
+
+def _signal_group(pgid, sig):
+    try:
+        os.killpg(pgid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def stop_group(pgid, log, on_done=None):
+    """Stop a whole process group in the background: SIGINT, SIGTERM after 5 s, SIGKILL after 10 s.
+
+    Returns at once; `log(str)` is called as each step is taken, `on_done()` (optional) once it is over.
+    Only the given process group is signalled; pgid <= 1 or this process's own group is refused.
+    """
+    if pgid <= 1 or pgid == os.getpgrp():
+        log(f'refusing to stop process group {pgid} (init or our own group)')
+        if on_done:
+            on_done()
+        return
+
+    def run():
+        try:
+            t0 = time.time()
+            _signal_group(pgid, signal.SIGINT)                 # like Ctrl+C in its terminal
+            log(f'group {pgid}: SIGINT')
+            for after, sig, name in ((TERM_AFTER, signal.SIGTERM, 'SIGTERM'), (KILL_AFTER, signal.SIGKILL, 'SIGKILL')):
+                while time.time() - t0 < after:
+                    if not _group_pids(pgid):
+                        log(f'group {pgid}: stopped after {time.time() - t0:.1f} s')
+                        return
+                    time.sleep(0.1)
+                if not _group_pids(pgid):
+                    break
+                _signal_group(pgid, sig)
+                log(f'group {pgid}: still running after {after:.0f} s, sent {name}')
+            end = time.time() + 2.0
+            while _group_pids(pgid) and time.time() < end:
+                time.sleep(0.1)
+            log(f'group {pgid}: ' + ('stopped' if not _group_pids(pgid) else 'STILL RUNNING after SIGKILL'))
+        finally:
+            if on_done:
+                on_done()
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def _protected():
+    """Pids that must never be signalled: us, our ancestors (the shell / ssh session we were started from)."""
+    out = {os.getpid()}
+    try:
+        out |= {a.pid for a in psutil.Process().parents()}
+    except psutil.Error:
+        pass
+    return out
+
+
+def find_part_pids(part, exclude=frozenset()):
+    """PIDs of the processes that ARE `part` (see _matches). Never us, our ancestors, our session, `exclude`, zombies."""
+    pats = PART_PATTERNS.get(part) or []
+    if not pats:
+        return []
+    skip = set(exclude) | _protected()
+    try:
+        my_sid = os.getsid(0)
+    except OSError:
+        my_sid = None
+    out = []
+    for p in psutil.process_iter(['pid', 'cmdline', 'status']):
+        try:
+            if p.info['pid'] in skip or p.info['status'] == psutil.STATUS_ZOMBIE:
+                continue
+            if my_sid is not None and os.getsid(p.info['pid']) == my_sid:
+                continue
+            if _matches(p.info['cmdline'], pats):
+                out.append(p.info['pid'])
+        except (psutil.Error, OSError):
+            pass
+    return sorted(out)
+
+
+def force_stop(part, log=None):
+    """Kill every matching process of `part`, also ones started by hand: SIGINT, 3 s, SIGKILL survivors.
+
+    Returns the pids that are really gone afterwards; processes that could not be killed are logged, not returned.
+    """
+    pids = find_part_pids(part)
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGINT)
+        except (ProcessLookupError, PermissionError):
+            pass
+    end = time.time() + FORCE_GRACE
+    while time.time() < end and any(_alive(p) for p in pids):
+        time.sleep(0.05)
+    for pid in pids:
+        if _alive(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+    end = time.time() + 1.0                                    # SIGKILL cannot be ignored: give the kernel a moment
+    while time.time() < end and any(_alive(p) for p in pids):
+        time.sleep(0.02)
+    survivors = [p for p in pids if _alive(p)]
+    if survivors and log:
+        log(f'force stop {part}: could not kill {survivors}')
+    return [p for p in pids if p not in survivors]
+
+
+# ====================================================================== Task 2: stats sampler
+MODULES = ('nav', 'yolo', 'vision', 'planner', 'ollama', 'mission', 'speech', 'bridge', 'other_ros')
+# first match wins; nav / yolo reuse the part patterns (copied at import, so tests may patch PART_PATTERNS freely)
+_MODULE_PATTERNS = (
+    ('bridge', ['panel_bridge']),
+    ('vision', ['vlm_detector']),
+    ('planner', ['llm_planner']),
+    ('ollama', ['ollama']),
+    ('speech', ['tts_node', 'asr_node', 'whisper']),
+    ('mission', ['mission.launch.py', 'mission_manager', 'skill_server', 'world_model']),
+    ('yolo', list(PART_PATTERNS['yolo'])),
+    ('nav', list(PART_PATTERNS['nav'])),
+)
+YOUNG_S = 30.0         # a process younger than this is classified again each sample (`zsh -ic exec ...` changes its cmdline)
+GPU_LOAD = '/sys/devices/platform/gpu.0/load'
+THERMAL_GLOB = '/sys/devices/virtual/thermal/thermal_zone*'
+_TEMP_ZONES = {'cpu-thermal': 'cpu', 'gpu-thermal': 'gpu', 'soc0-thermal': 'soc'}
+MB = 1024 * 1024
+
+
+def classify(cmdline):
+    """Which module of the stack a command line belongs to (one of MODULES), or None (bash, editors, desktop ...)."""
+    argv = list(cmdline or [])
+    if not argv:
+        return None
+    for name, pats in _MODULE_PATTERNS:
+        if _matches(argv, pats):
+            return name
+    if os.path.basename(argv[0]) in NEVER_KILL:
+        return None
+    if any(a.startswith('/opt/ros/') or '/ros2_ws/install/' in a or a == '--ros-args' for a in argv):
+        return 'other_ros'
+    return None
+
+
+def _read(path):
+    with open(path) as f:
+        return f.read().strip()
+
+
+class StatsSampler:
+    """Background thread: per-module CPU / RAM, GPU, temperatures, disk. Cheap: Process objects are cached by pid.
+
+    `battery_fn()` (optional) returns the battery voltage; readings that are not available are None.
+    """
+
+    def __init__(self, period=2.0, battery_fn=None):
+        self.period = period
+        self.battery_fn = battery_fn
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = None
+        self._procs = {}                 # pid -> (psutil.Process, module or None)
+        self._latest = {}
+        self._zones = None               # [(key, temp file)] found on first use
+        self._last_temp = {}
+
+    # ---- thread ----
+    def start(self):
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, daemon=True, name='stats')
+            self._thread.start()
+        return self
+
+    def stop(self):
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=3)
+
+    def _run(self):
+        while True:
+            try:
+                self.sample()
+            except Exception:  # noqa: BLE001  (never let the sampler die)
+                pass
+            if self._stop.wait(self.period):
+                return
+
+    def latest(self):
+        with self._lock:
+            return json.loads(json.dumps(self._latest))
+
+    # ---- sampling ----
+    def _classified(self, pid, now):
+        ent = self._procs.get(pid)
+        if ent is not None:
+            p, mod, born = ent
+            if mod is None and now - born > YOUNG_S:
+                return p, None
+            if mod is not None:
+                return p, mod
+        try:
+            if ent is None:
+                p = psutil.Process(pid)
+                born = p.create_time()
+            mod = classify(p.cmdline())
+            if mod:
+                p.cpu_percent(None)                      # baseline for the next sample
+        except psutil.Error:
+            self._procs.pop(pid, None)
+            return None, None
+        self._procs[pid] = (p, mod, born)
+        return p, mod
+
+    def sample(self):
+        now = time.time()
+        pids = psutil.pids()
+        live = set(pids)
+        for pid in [k for k in self._procs if k not in live]:
+            del self._procs[pid]
+        mods = {m: {'cpu': 0.0, 'ram_mb': 0.0, 'procs': 0} for m in MODULES}
+        for pid in pids:
+            p, mod = self._classified(pid, now)
+            if not mod:
+                continue
+            try:
+                with p.oneshot():                            # one read of /proc/<pid>/stat for all of the below
+                    if not p.is_running():                   # pid reused by another process: classify it again
+                        del self._procs[pid]
+                        continue
+                    cpu, rss = p.cpu_percent(None), p.memory_info().rss
+            except psutil.Error:
+                continue
+            m = mods[mod]
+            m['cpu'] += cpu
+            m['ram_mb'] += rss / MB
+            m['procs'] += 1
+        for m in mods.values():
+            m['cpu'], m['ram_mb'] = round(m['cpu'], 1), round(m['ram_mb'], 1)
+        vm = psutil.virtual_memory()
+        try:
+            battery = self.battery_fn() if self.battery_fn else None
+        except Exception:  # noqa: BLE001
+            battery = None
+        data = {'t': round(now, 2), 'modules': mods, 'cpu_total': round(psutil.cpu_percent(None), 1),
+                'ram_used_mb': round((vm.total - vm.available) / MB, 1), 'ram_total_mb': round(vm.total / MB, 1),
+                'gpu': self._gpu(), 'temps': self._temps(), 'disk_free_mb': int(shutil.disk_usage('/').free / MB),
+                'battery_v': None if battery is None else round(float(battery), 2)}
+        with self._lock:
+            self._latest = data
+        return data
+
+    def _gpu(self):
+        try:
+            return round(float(_read(GPU_LOAD)) / 10.0, 1)
+        except (OSError, ValueError):
+            return None
+
+    def _temps(self):
+        if self._zones is None:
+            import glob
+            self._zones = []
+            for z in sorted(glob.glob(THERMAL_GLOB)):
+                try:
+                    key = _TEMP_ZONES.get(_read(os.path.join(z, 'type')))
+                except OSError:
+                    continue
+                if key:
+                    self._zones.append((key, os.path.join(z, 'temp')))
+        out = {'cpu': None, 'gpu': None, 'soc': None}
+        for key, path in self._zones:
+            try:
+                out[key] = round(float(_read(path)) / 1000.0, 1)
+                self._last_temp[key] = out[key]
+            except (OSError, ValueError):                 # some zones answer EAGAIN now and then: keep the last value
+                out[key] = self._last_temp.get(key)
+        return out
+
+
+# ====================================================================== Task 3: teleop watchdog + arm helpers
+LIMITS = {'vx': 0.30, 'vy': 0.30, 'wz': 1.0}
+TELEOP_TIMEOUT = 0.4
+ACTIVE_STATES = frozenset({'EXPLORING', 'PLANNING', 'EXECUTING'})
+
+
+def mission_active(state):
+    """True while a mission is running (teleop and arm moves are refused then). `state` = the bridge's mission dict."""
+    return str((state or {}).get('state', '')).upper() in ACTIVE_STATES
+
+
+def _num(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError(f'not a number: {v!r}')
+    if not math.isfinite(v):
+        raise ValueError(f'not a finite number: {v!r}')
+    return float(v)
+
+
+def _clamp(v, lim):
+    return max(-lim, min(lim, v))
+
+
+class TeleopGate:
+    """Clamps drive commands and zeroes the wheels when the commands stop coming (a closed browser tab must not drive on).
+
+    `publish(vx, vy, wz)` sends the Twist (injected: no ROS here); `now()` is the clock. Call `tick()` from a fast timer.
+    The gate only ever publishes after it was given a command, so it never fights navigation on the same topic.
+    """
+
+    def __init__(self, publish, now=time.monotonic, timeout=TELEOP_TIMEOUT):
+        self._publish, self._now, self.timeout = publish, now, timeout
+        self._lock = threading.Lock()
+        self._active, self._last = False, 0.0
+        self._wake, self._thread = threading.Event(), None
+
+    def command(self, vx, vy, wz):
+        v = (_clamp(_num(vx), LIMITS['vx']), _clamp(_num(vy), LIMITS['vy']), _clamp(_num(wz), LIMITS['wz']))
+        with self._lock:
+            self._publish(*v)
+            self._active = any(v)
+            self._last = self._now()
+            if self._active:
+                self._wake.set()
+        return v
+
+    def start_watchdog(self, interval=0.05):
+        """Run tick() every `interval` s in a thread that sleeps (no CPU at all) while nothing is being driven.
+
+        A permanent 20 Hz ROS timer cost 4 % of a core in the bridge, more than its whole idle budget.
+        """
+        def run():
+            while True:
+                self._wake.wait()
+                time.sleep(interval)
+                self.tick()
+                with self._lock:
+                    if not self._active:
+                        self._wake.clear()
+        if self._thread is None:
+            self._thread = threading.Thread(target=run, daemon=True, name='teleop-watchdog')
+            self._thread.start()
+        return self
+
+    def tick(self):
+        """Watchdog: after `timeout` s of silence publish zero 3 times and go idle. True if it did."""
+        with self._lock:
+            if not self._active or self._now() - self._last <= self.timeout:
+                return False
+            for _ in range(3):
+                self._publish(0.0, 0.0, 0.0)
+            self._active = False
+            return True
+
+    def halt(self):
+        """The caller already zeroed the wheels (STOP): just forget the pending watchdog."""
+        with self._lock:
+            self._active = False
+
+
+ARM_IDS = (1, 2, 3, 4, 5)
+JOG_IDS = (1, 2, 3, 4, 5, 10)
+JOG_MIN, JOG_MAX = 50, 950
+DEFAULT_POSE = {'id1': 500, 'id2': 765, 'id3': 15, 'id4': 220, 'id5': 500}      # vendor "init" action, as arm_pose.py
+
+
+def load_poses(path):
+    """{pose name: {'id1': pulse, ...}} from arm_poses.yaml (+ 'default' as arm_pose.py has it). Missing file -> only default."""
+    poses = {}
+    try:
+        import yaml
+        with open(path) as f:
+            raw = yaml.safe_load(f) or {}
+        for name, v in raw.items():
+            servos = (v or {}).get('servos') if isinstance(v, dict) else None
+            if isinstance(servos, dict) and servos:
+                poses[str(name)] = {str(k): x for k, x in servos.items()}
+    except Exception:  # noqa: BLE001  (missing / broken file: only the default pose is offered)
+        pass
+    poses.setdefault('default', dict(DEFAULT_POSE))
+    return poses
+
+
+def pose_names(poses):
+    """Names the panel may offer: poses that are complete and inside 0..1000 for servos 1-5."""
+    out = []
+    for n in sorted(poses):
+        try:
+            pose_targets(poses, n)
+            out.append(n)
+        except (KeyError, ValueError):
+            pass
+    return out
+
+
+def pose_targets(poses, name):
+    """[(servo id, pulse)] for servos 1-5 only (the gripper, 10, is never moved by a pose). KeyError / ValueError if bad."""
+    servos = poses[name]
+    pairs = []
+    for i in ARM_IDS:
+        v = servos[f'id{i}']
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1000:
+            raise ValueError(f'pose {name!r}: servo {i} = {v!r} is outside 0..1000')
+        pairs.append((i, float(v)))
+    return pairs
+
+
+def jog_target(current, delta):
+    return int(max(JOG_MIN, min(JOG_MAX, round(_num(current) + _num(delta)))))
+
+
+def move_seconds(v, default=2.0, lo=0.3, hi=10.0):
+    if v is None:
+        return default
+    return max(lo, min(hi, _num(v)))
+
+
+# ====================================================================== Task 4: rosbag recording
+class BagError(Exception):
+    """A refused recording request; `code` is the HTTP status."""
+
+    def __init__(self, code, msg):
+        super().__init__(msg)
+        self.code = code
+
+
+class BagGuard:
+    def __init__(self, max_mb=500, min_free_mb=400):
+        self.max_mb, self.min_free_mb = max_mb, min_free_mb
+
+    def check(self, size_mb, free_mb):
+        """None while all is well, else the (plain English) reason the recording must stop."""
+        if free_mb < self.min_free_mb:
+            return f'robot disk almost full ({free_mb:.0f} MB free)'
+        if size_mb >= self.max_mb:
+            return f'bag reached {self.max_mb} MB'
+        return None
+
+
+def valid_bag_name(name):
+    return isinstance(name, str) and re.fullmatch(r'[\w-]+', name, re.ASCII) is not None
+
+
+def valid_topic(t):
+    return isinstance(t, str) and re.fullmatch(r'(/[A-Za-z0-9_]+)+', t) is not None
+
+
+def bag_command(path, topics):
+    """argv for the recorder: zsh -ic like the parts (ROS environment), exec so the pid is the recorder's."""
+    return ['zsh', '-ic', 'exec ros2 bag record -o ' + ' '.join(shlex.quote(x) for x in [path, *topics])]
+
+
+def _dir_mb(path):
+    total = 0
+    for root, _, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return total / MB
+
+
+def _free_mb_default():
+    return shutil.disk_usage('/').free / MB
+
+
+class BagRecorder:
+    """One `ros2 bag record` at a time, in its own process group; stops itself when BagGuard says so."""
+
+    def __init__(self, bags_dir, guard=None, free_mb=_free_mb_default, cmd_builder=bag_command, poll=1.0, log=None,
+                 log_path=None):
+        self.dir, self.guard, self.free_mb, self.cmd_builder = bags_dir, guard or BagGuard(), free_mb, cmd_builder
+        self.poll, self.log, self.log_path = poll, log or (lambda s: None), log_path
+        self._lock = threading.Lock()
+        self._proc, self._name, self._topics = None, None, []
+        self._t0, self._t1, self._size, self._reason, self._recording = 0.0, 0.0, 0, None, False
+        self._gen = 0
+
+    def busy(self):
+        """A recorder process is still alive (also while it finalizes after a stop)."""
+        p = self._proc
+        return p is not None and p.poll() is None
+
+    def start(self, topics, name=''):
+        if not isinstance(topics, list) or not topics or len(topics) > 60 or not all(valid_topic(t) for t in topics):
+            raise BagError(400, 'give "topics": a list of topic names like "/rosout"')
+        if name in (None, ''):
+            name = ''
+        elif not valid_bag_name(name):
+            raise BagError(400, 'name may only contain letters, digits, _ and -')
+        with self._lock:
+            if self.busy():
+                raise BagError(409, 'already recording' if self._recording else 'the previous recording is still finishing')
+            free = self.free_mb()
+            if free < self.guard.min_free_mb:
+                raise BagError(409, self.guard.check(0, free))
+            full = time.strftime('%Y%m%d_%H%M%S') + (f'_{name}' if name else '')
+            os.makedirs(self.dir, exist_ok=True)
+            path = os.path.join(self.dir, full)
+            out = open(self.log_path, 'a') if self.log_path else subprocess.DEVNULL
+            try:
+                self._proc = subprocess.Popen(self.cmd_builder(path, topics), stdout=out, stderr=subprocess.STDOUT,
+                                              stdin=subprocess.DEVNULL, start_new_session=True)
+            finally:
+                if self.log_path:
+                    out.close()
+            self._name, self._topics, self._path = full, list(topics), path
+            self._t0, self._t1, self._size, self._reason, self._recording = time.time(), 0.0, 0, None, True
+            self._gen += 1
+            threading.Thread(target=self._watch, args=(self._gen, self._proc), daemon=True, name='bagwatch').start()
+        self.log(f'recording {full}: {" ".join(topics)}')
+        return full
+
+    def _end(self, reason):
+        """Mark the recording over (once)."""
+        if self._recording:
+            self._recording, self._reason, self._t1 = False, reason, time.time()
+
+    def stop(self, reason='stopped'):
+        with self._lock:
+            if not self._recording:
+                raise BagError(409, 'not recording')
+            self._end(reason)
+            proc = self._proc
+        self.log(f'recording {self._name} stopping: {reason}')
+        stop_group(proc.pid, lambda t: self.log(f'bag: {t}'))      # SIGINT lets rosbag2 close the bag cleanly
+
+    def _watch(self, gen, proc):
+        while True:
+            time.sleep(self.poll)
+            with self._lock:
+                if gen != self._gen:
+                    return
+                if self._recording:
+                    self._size = _dir_mb(self._path)
+                rc = proc.poll()
+                if rc is not None:
+                    if self._recording:
+                        self._end(f'recorder exited (code {rc})')
+                    self._size = _dir_mb(self._path)
+                    return
+                reason = self.guard.check(self._size, self.free_mb()) if self._recording else None
+            if reason:
+                try:
+                    self.stop(reason)
+                except BagError:
+                    pass
+
+    def status(self):
+        with self._lock:
+            if self._name is None:
+                return {'recording': False, 'name': None, 'seconds': 0, 'size_mb': 0, 'topics': [], 'stopped_reason': None}
+            end = time.time() if self._recording else self._t1
+            return {'recording': self._recording, 'name': self._name, 'seconds': round(end - self._t0, 1),
+                    'size_mb': round(self._size, 1), 'topics': list(self._topics), 'stopped_reason': self._reason}
+
+    def list_bags(self):
+        out = []
+        try:
+            names = os.listdir(self.dir)
+        except OSError:
+            return out
+        for n in names:
+            p = os.path.join(self.dir, n)
+            if valid_bag_name(n) and os.path.isdir(p) and not os.path.islink(p):
+                out.append({'name': n, 'size_mb': round(_dir_mb(p), 1), 't': int(os.path.getmtime(p))})
+        return sorted(out, key=lambda b: -b['t'])
+
+    def delete(self, name):
+        if not valid_bag_name(name):
+            raise BagError(400, 'bad bag name')
+        p = os.path.join(self.dir, name)
+        if self.busy() and name == self._name:
+            raise BagError(409, 'that bag is being recorded: stop first')
+        if os.path.islink(p) or not os.path.isdir(p):
+            raise BagError(404, f'no bag {name}')
+        shutil.rmtree(p)
+
+    def shutdown(self):
+        """Stop whatever runs (tests, bridge exit)."""
+        with self._lock:
+            self._gen += 1
+            proc = self._proc
+        if proc is not None and proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            proc.wait()
+
+
+# ====================================================================== Task 5: zone pictures
+FRAME_RE = re.compile(r'(\d+)_(zone_\d|nozone)\.jpg', re.ASCII)
+
+
+def latest_per_zone(names):
+    """{zone: {'file', 't'}} with the newest `<unix>_<zone>.jpg` per zone; other names are ignored."""
+    out = {}
+    for n in names:
+        m = FRAME_RE.fullmatch(n) if isinstance(n, str) else None
+        if m and (m.group(2) not in out or int(m.group(1)) > out[m.group(2)]['t']):
+            out[m.group(2)] = {'file': n, 't': int(m.group(1))}
+    return out
+
+
+def zones_summary(root):
+    """Body of GET /zones: newest picture per zone + the last vision answer (boxes are 0-1000: ymin, xmin, ymax, xmax)."""
+    try:
+        zones = latest_per_zone(os.listdir(os.path.join(root, 'frames')))
+    except OSError:
+        zones = {}
+    last = None
+    try:
+        path = os.path.join(root, 'last_response.json')
+        with open(path) as f:
+            resp = json.load(f)
+        dets = [d for d in resp.get('detections') or [] if isinstance(d, dict)]
+        zone = next((d['zone'] for d in dets if d.get('zone')), None)
+        if zone is None and zones:
+            zone = max(zones, key=lambda z: zones[z]['t'])
+        last = {'zone': zone, 't': int(os.path.getmtime(path)), 'model': resp.get('model'),
+                'latency_s': resp.get('latency_s'),
+                'detections': [{'label': d.get('label'), 'conf': d.get('conf'), 'box_2d': d.get('box_2d')} for d in dets]}
+    except (OSError, ValueError, AttributeError, TypeError):
+        last = None
+    return {'zones': zones, 'last': last}
+
+
+def zone_img_response(file, root):
+    """(status, body, content type) for GET /zone_img?file=...  Only `last`, `last_boxes` and frame names are allowed."""
+    if file == 'last':
+        path = os.path.join(root, 'last.jpg')
+    elif file == 'last_boxes':
+        path = os.path.join(root, 'last_boxes.jpg')
+    elif isinstance(file, str) and FRAME_RE.fullmatch(file):
+        path = os.path.join(root, 'frames', file)
+    else:
+        return 400, {'error': 'file must be last, last_boxes or <unix time>_<zone>.jpg'}, 'application/json'
+    try:
+        with open(path, 'rb') as f:
+            return 200, f.read(), 'image/jpeg'
+    except OSError:
+        return 404, {'error': 'no such picture'}, 'application/json'
