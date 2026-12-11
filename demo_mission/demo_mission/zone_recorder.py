@@ -114,14 +114,14 @@ class ZoneRecorder(Node):
                 return
             self.zones[name]['alt'] = pose
         else:
-            self.zones[name] = dict(pose, **({'alt': self.zones[name]['alt']} if 'alt' in self.zones.get(name, {}) else {}))
+            self.zones[name] = dict(pose, **{k: v for k, v in self.zones.get(name, {}).items() if k in ('alt', 'wall')})
         save_zones(self.path, self.zones)
         print(f'saved {name}{" (box layout)" if alt else ""}: {pose}  (hold still...)')
         self.record_scan(name + ('_alt' if alt else ''))
         if alt:
             self.record_wall(name)
 
-    def record_wall(self, name):
+    def record_wall(self, name=None):
         """Rotated desk: also store what the CAMERA reads, level at the wall, from this exact spot. goto then
         drives in until the camera reads the same distance (the lidar is blind that close to the desk).
         Needs skill_server (the mission launch) running: it moves the arm and reads the depth image."""
@@ -142,7 +142,12 @@ class ZoneRecorder(Node):
             print(f'!! wall reading NOT saved: {r.message if r else "no answer"}')
             return
         d = json.loads(r.message)
-        self.zones[name]['alt']['wall'] = float(d['wall'])
+        if name is None:      # key w: the reading alone, for every zone (no map position needed: robot just put there)
+            for z in self.zones:
+                if z.startswith('zone_'):
+                    self.zones[z]['wall'] = float(d['wall'])
+        else:
+            self.zones[name]['alt']['wall'] = float(d['wall'])
         save_zones(self.path, self.zones)
         gap = d.get('desk_gap')
         print(f'   wall reading: {d["wall"] * 100:.1f} cm (robot centre -> wall, camera level)'
@@ -154,7 +159,8 @@ def main():
     rclpy.init()
     node = ZoneRecorder()
     threading.Thread(target=rclpy.spin, args=(node,), daemon=True).start()
-    print('Keys: 1/2/3 = zone_1..3, 1r/2r/3r = same zone with the desk rotated for the box, h = home, p = print, q = quit')
+    print('Keys: 1/2/3 = zone_1..3, 1r/2r/3r = same zone with the desk rotated for the box, w = ONLY the camera\'s wall reading '
+          'at a rotated desk (robot may simply be put there), h = home, p = print, q = quit')
     try:
         while rclpy.ok():
             k = input('> ').strip().lower()
@@ -162,6 +168,8 @@ def main():
                 node.record(KEYS[k])
             elif len(k) == 2 and k[1] == 'r' and k[0] in '123':
                 node.record(KEYS[k[0]], alt=True)
+            elif k == 'w':
+                node.record_wall()
             elif k == 'p':
                 print(yaml.safe_dump(node.zones, sort_keys=True) or '(none)')
             elif k == 'q':

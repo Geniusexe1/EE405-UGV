@@ -941,7 +941,10 @@ class SkillServer(Node):
         """Wall reading recorded for this zone's rotated desk (zone_recorder 1r/2r/3r), else any zone's (the
         rotated desks all stand the same way: user), else None."""
         zones = self.load_zones()
-        vals = [((zones.get(z) or {}).get('alt') or {}).get('wall') for z in [zone] + sorted(zones)]
+        vals = []
+        for z in [zone] + sorted(zones):
+            zz = zones.get(z) or {}
+            vals += [zz.get('wall'), (zz.get('alt') or {}).get('wall')]      # key w (newest intent) / keys 1r 2r 3r
         vals = [float(v) for v in vals if isinstance(v, (int, float)) and 0.25 < float(v) < 1.0]
         return vals[0] if vals else None
 
@@ -1199,7 +1202,8 @@ class SkillServer(Node):
             # ... so the creep only lines the robot up AT the staging pose (heading, sideways)
             back = al if box_here else min(self.coarse_standoff, al)
             cx, cy = (zx - ax / al * back, zy - ay / al * back) if al > 1e-6 else (zx, zy)
-            ok, msg = self.creep_to(cx, cy, float(zd['yaw']))
+            # box desk: heading of the staging pose (the lidar makes it parallel next), never a recorded 'alt' heading
+            ok, msg = self.creep_to(cx, cy, syaw if box_here else float(zd['yaw']))
             steps.append(f'dock: {msg}')
             if not ok:
                 return False, f'{zone}: ' + '; '.join(steps)
