@@ -567,21 +567,23 @@ class MissionManager(Node):
                 res = {}
         # The rear camera sits low (30 cm) and sees a box top almost edge-on: if no picture shows the hole, the
         # zones seen from behind are looked at again from the front (the arena always has one hole).
-        if rear and not any('hole' in (r or {}).get('labels', []) for r in res.values() if isinstance(r, dict)):
+        # ... only when the command is about the hole (12-12: the re-look cost 30 s in a run), nearest zone
+        # first (the robot stands at the last one), and it stops at the first zone that shows the hole.
+        has_hole = lambda: any('hole' in (r or {}).get('labels', []) for r in res.values() if isinstance(r, dict))  # noqa: E731
+        if rear and not has_hole() and 'hole' in str(self.status.get('command', '')).lower():
             self.get_logger().warn(f'no hole in any picture: looking at {rear} again with the front camera')
-            again = []
-            for z in rear:
+            for z in reversed(rear):
                 ok, msg = self.call_skill('goto', f'{z} view front')
                 if ok:
                     ok, msg = self.call_skill('scan_zone', f'glance {z}')
                 if ok:
-                    again.append(z)
-            if again:
-                ok, msg = self.call_skill('scan_zone', 'glance_wait')
-                try:
-                    res.update(json.loads(msg) if ok else {})
-                except ValueError:
-                    pass
+                    ok, msg = self.call_skill('scan_zone', 'glance_wait')
+                    try:
+                        res.update(json.loads(msg) if ok else {})
+                    except ValueError:
+                        pass
+                if has_hole():
+                    break
         need = [z for z in self.zones
                 if z not in snapped or not (res.get(z) or {}).get('ok') or not (res.get(z) or {}).get('picture')]
         self.get_logger().info(f'quick exploration: {json.dumps(res)[:600]} -> full visit needed: {need or "none"}')

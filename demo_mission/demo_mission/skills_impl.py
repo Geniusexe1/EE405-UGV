@@ -297,7 +297,7 @@ def gap_from_frame(frame, q, top_z, bottom_z, front_x, front_z):
             continue
         rb = pb[1] + shift
         near = [r for r in peaks if abs(r - rb) <= 8 and r > rt + 10]
-        if not near and rb > limit - 4 and limit - rt > 8 and prof[rt + 3:limit - 1].mean() > 100:
+        if not near and rb > limit - 4 and limit - rt > 25 and prof[rt + 3:limit - 1].min() > 100:
             near = [limit]        # very close: the panel's lower edge is hidden behind the robot's own edge and
             #                       the white panel fills the picture down to it
         if near and (best is None or rt > best[0]):           # several fits: the NEAREST front (the safe one)
