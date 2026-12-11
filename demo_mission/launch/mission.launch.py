@@ -17,6 +17,8 @@ Args:
                         503s / timeouts; run start_ollama.sh --warm first), Gemini Flash second, then the command rules
   dry_run (false)       mission_manager prints skill calls instead of calling them
   skip_explore (false)  plan from the current world model (no goto/scan of the zones)
+  quick_explore (true)  exploration = one picture per zone from ~30 cm back, read while driving on; a zone gets
+                        its close scan when the plan first works there (false = dock + full scan at every zone)
   return_home (true)    goto home (the start pose) at the end of every mission, also a failed one
   table_height (0.165)  zone table height in m (measured 2026-12-04); 0 = items on the floor
   hole_precise (true)   place_on hole: camera-relative insertion into the box opening (false = old simple drop)
@@ -43,6 +45,7 @@ def generate_launch_description():
         DeclareLaunchArgument('ollama_prompt_style', default_value='compact'),  # compact = for the fine-tuned model; full = stock models
         DeclareLaunchArgument('dry_run', default_value='false'),
         DeclareLaunchArgument('skip_explore', default_value='false'),
+        DeclareLaunchArgument('quick_explore', default_value='true'),
         DeclareLaunchArgument('return_home', default_value='true'),
         DeclareLaunchArgument('table_height', default_value='0.165'),
         DeclareLaunchArgument('hole_precise', default_value='true'),
@@ -89,6 +92,7 @@ def generate_launch_description():
             'dry_run': ParameterValue(LC('dry_run'), value_type=bool),
             'skip_explore': ParameterValue(LC('skip_explore'), value_type=bool),
             'return_home': ParameterValue(LC('return_home'), value_type=bool),
+            'quick_explore': ParameterValue(LC('quick_explore'), value_type=bool),
             'speak_progress': True,
             'max_retries': 1,
             'plan_timeout': 240.0,

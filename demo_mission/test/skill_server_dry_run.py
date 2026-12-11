@@ -137,6 +137,10 @@ class Sim(Node):
         return res
 
     def vlm_cb(self, req, res):
+        self.__dict__.setdefault('vlm_reqs', []).append(req.data)
+        if 'glance' in req.data:
+            res.success, res.message = True, '{}' if 'glance_wait' in req.data else 'picture taken'
+            return res
         bm = b2m(BUTTON)
         res.success = True
         res.message = dumps([{'label': 'button', 'zone': req.data, 'x': bm[0], 'y': bm[1], 'z': 0.025 + TH,
@@ -213,6 +217,16 @@ def main():
         return r
 
     time.sleep(1.5)
+    # ---- quick exploration: view pose (no docking), one picture read in the background ----
+    r = run('goto', 'zone_t view')
+    check('view pose: camera aimed, not docked', srv.arm_state == 'view' and srv.docked_at is None and srv.at_zone is None,
+          f'{srv.arm_state} {srv.docked_at} {srv.at_zone}')
+    run('scan_zone', 'glance zone_t', max_s=4.0)
+    check('glance asked the VLM for a background picture', 'zone_t glance' in getattr(sim, 'vlm_reqs', []),
+          str(getattr(sim, 'vlm_reqs', [])))
+    check('glance leaves the arm aimed', srv.arm_state == 'view', srv.arm_state)
+    run('scan_zone', 'glance_wait')
+
     # ---- goto + arm state ----
     run('goto', 'zone_t')
     check('arm default after goto', srv.arm_state == 'default', srv.arm_state)

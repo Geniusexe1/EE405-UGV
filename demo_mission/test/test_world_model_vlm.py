@@ -549,3 +549,43 @@ def test_stack_level_is_inferred_from_several_views():
     dets = dets_of('red', (0.29, 0.03), 1) + dets_of('green', (0.29, 0.075), 1)
     m._infer_levels(dets, [])
     assert all(d['level'] == 1 for d in dets)
+
+
+# ---------------- quick exploration: one picture per zone, labels without positions ----------------
+def test_glance_parse_and_items():
+    from demo_mission.vlm_detector import glance_items, parse_detections
+    txt = ('[{"label":"picture","name":"horse","box_2d":[100,300,400,700],"confidence":0.95},'
+           '{"label":"cube","name":"red","box_2d":[600,400,680,460],"confidence":0.9},'
+           '{"label":"cube","name":"blue","box_2d":[600,500,680,560],"confidence":0.6},'
+           '{"label":"cube","name":"yellow","box_2d":[600,500,680,560],"confidence":0.9},'
+           '{"label":"hole","name":"","box_2d":[500,300,700,700],"confidence":0.8}]')
+    assert not any(d['label'] == 'cube' for d in parse_detections(txt))          # normal looks: cubes stay YOLO's job
+    out, notes = glance_items(parse_detections(txt, cubes=True), 'zone_2')
+    assert sorted(d['label'] for d in out) == ['cube_red', 'hole', 'pic_horse']  # one cube per desk, no yellow
+    assert all(d['x'] is None and d['zone'] == 'zone_2' and d['source'] == 'glance' for d in out)
+    assert next(d for d in out if d['label'] == 'cube_red')['on_box'] is True    # the box covers its desk
+    assert notes
+
+
+def test_glance_then_close_scan():
+    from demo_mission.world_model_node import WorldState
+    w = WorldState()
+    for d in ({'label': 'cube_red', 'zone': 'zone_1', 'x': None, 'y': None, 'z': None, 'conf': 0.9, 'source': 'glance'},
+              {'label': 'pic_cat', 'zone': 'zone_1', 'x': None, 'y': None, 'z': None, 'conf': 0.9, 'source': 'glance'},
+              {'label': 'button', 'zone': 'zone_1', 'x': None, 'y': None, 'z': None, 'conf': 0.9, 'source': 'glance'},
+              # a less sure picture of another zone claims red too: the surer one stays
+              {'label': 'cube_red', 'zone': 'zone_3', 'x': None, 'y': None, 'z': None, 'conf': 0.6, 'source': 'glance'}):
+        w.merge(d)
+    snap = w.snapshot()
+    red = next(i for i in snap['items'] if i['label'] == 'cube_red')
+    assert red['zone'] == 'zone_1' and red['x'] is None and snap['zones']['zone_1']['picture'] == 'cat'
+    # the close scan gives the position; no duplicates appear
+    w.merge({'label': 'cube_red', 'zone': 'zone_1', 'x': 1.0, 'y': 2.0, 'z': 0.18, 'conf': 0.9, 'source': 'yolo', 'hits': 20})
+    w.merge({'label': 'button', 'zone': 'zone_1', 'x': 1.1, 'y': 2.0, 'z': 0.2, 'conf': 0.9, 'source': 'vlm'})
+    items = w.snapshot()['items']
+    assert len(items) == 3
+    red = next(i for i in items if i['label'] == 'cube_red')
+    assert (red['x'], red['y'], red.get('hits')) == (1.0, 2.0, 20)
+    # a later look from afar never moves a measured cube to another zone
+    w.merge({'label': 'cube_red', 'zone': 'zone_2', 'x': None, 'y': None, 'z': None, 'conf': 0.99, 'source': 'glance'})
+    assert next(i for i in w.snapshot()['items'] if i['label'] == 'cube_red')['zone'] == 'zone_1'

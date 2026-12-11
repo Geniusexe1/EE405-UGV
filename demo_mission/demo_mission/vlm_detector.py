@@ -46,6 +46,22 @@ Return ONLY a JSON list, one entry per object actually visible (an empty list []
   "box_2d": [ymin, xmin, ymax, xmax], "confidence": 0.0-1.0}]
 box_2d is normalised to 0-1000. Be conservative: do not report anything you are not sure about."""
 
+# One picture of a whole zone from ~30 cm back (mission_manager quick exploration, user 2026-12-11): WHAT is
+# on this desk, cubes included. No positions are taken from it (the robot is not docked): labels + zone only.
+PROMPT_GLANCE = """You are the vision module of a small mobile robot in a demo arena. The image comes from the
+robot's camera, looking at ONE small desk in front of a wall. Report every one of these that is clearly visible:
+1. "picture": a printed picture of ONE thing on a sheet of paper at the wall behind the desk. It is ALWAYS one
+   of: horse, apple, cat, bicycle, cow, bird, zebra, dog, airplane. Put that word in "name".
+2. "cube": a small (3 cm) plain coloured cube standing on the desk or on a box on the desk. "name" is its
+   colour: red, green or blue. There are at most a few; report each one.
+3. "button": a big round red push button (about 8 cm wide, on a base). It is NOT a cube.
+4. "hole": a white box lying on the desk with a square black opening in its top, where a cube can be dropped in.
+Ignore the robot itself, the desk, walls, cables and anything outside this desk.
+Return ONLY a JSON list, one entry per object actually visible (an empty list [] if none):
+[{"label": "picture"|"cube"|"button"|"hole", "name": "<picture word or cube colour, else empty>",
+  "box_2d": [ymin, xmin, ymax, xmax], "confidence": 0.0-1.0}]
+box_2d is normalised to 0-1000. Be conservative: do not report anything you are not sure about."""
+
 # the 9 possible arena pictures (user, 2026-12-04); anything else is dropped, a few synonyms are mapped
 PICTURE_NAMES = ('horse', 'apple', 'cat', 'bicycle', 'cow', 'bird', 'zebra', 'dog', 'airplane')
 PICTURE_SYNONYMS = {'pony': 'horse', 'stallion': 'horse', 'mare': 'horse', 'foal': 'horse', 'bike': 'bicycle',
@@ -60,7 +76,7 @@ BAD_PICTURE_NAMES = {'paper', 'sign', 'text', 'label', 'document', 'poster', 'sc
 
 
 # ------------------------------------------------------------------ pure helpers (no ROS, testable)
-def gemini_detect(jpeg_bytes, model, api_key, prompt=PROMPT, timeout=20.0, thinking=None):
+def gemini_detect(jpeg_bytes, model, api_key, prompt=PROMPT, timeout=20.0, thinking=None, cubes=False):
     """Call Gemini generateContent with one JPEG. Returns (list_of_dicts, raw_text, latency_s).
     Raises RuntimeError on HTTP / parse errors (message never contains the key)."""
     body = {
@@ -92,11 +108,12 @@ def gemini_detect(jpeg_bytes, model, api_key, prompt=PROMPT, timeout=20.0, think
         text = ''.join(p.get('text', '') for p in parts if not p.get('thought'))
     except (KeyError, IndexError):
         raise RuntimeError(f'no candidates: {json.dumps(data)[:200]}') from None
-    return parse_detections(text), text, dt
+    return parse_detections(text, cubes), text, dt
 
 
-def parse_detections(text):
-    """Gemini text -> list of {"label","name","box_2d","confidence"} (bad entries dropped)."""
+def parse_detections(text, cubes=False):
+    """Gemini text -> list of {"label","name","box_2d","confidence"} (bad entries dropped).
+    cubes: also accept {"label": "cube", "name": red|green|blue} (the glance prompt)."""
     t = text.strip()
     t = re.sub(r'^```(?:json)?\s*|\s*```$', '', t)
     try:
@@ -117,7 +134,8 @@ def parse_detections(text):
             continue
         label = str(o.get('label', '')).lower().strip()
         box = o.get('box_2d')
-        if label not in ('picture', 'hole', 'button') or not isinstance(box, list) or len(box) != 4:
+        if label not in ('picture', 'hole', 'button') + (('cube',) if cubes else ()) \
+                or not isinstance(box, list) or len(box) != 4:
             continue
         try:
             box = [max(0.0, min(1000.0, float(b))) for b in box]
@@ -132,6 +150,8 @@ def parse_detections(text):
                 name = name[:-1]
             if not name or name in BAD_PICTURE_NAMES or name not in PICTURE_NAMES:
                 continue
+        if label == 'cube' and name not in ('red', 'green', 'blue'):
+            continue
         try:
             conf = float(o.get('confidence', 0.5))
         except (TypeError, ValueError):
@@ -245,7 +265,30 @@ def local_pictures(bgr, model, min_conf=0.5, imgsz=640):
 
 
 def to_label(det):
+    if det['label'] == 'cube':
+        return f"cube_{det['name']}"
     return f"pic_{det['name']}" if det['label'] == 'picture' else det['label']
+
+
+def glance_items(raw_dets, zone, min_conf=0.5):
+    """Detections of one glance picture -> (world-model detections WITHOUT positions, notes).
+    One picture and (arena rule: at most one cube per desk at the start) one cube are kept: the most confident.
+    The hole box covers its whole desk, so a cube seen together with a hole stands ON the box."""
+    dets = sorted((d for d in raw_dets if d['confidence'] >= min_conf), key=lambda d: -d['confidence'])
+    notes, out, seen = [], [], set()
+    hole = any(d['label'] == 'hole' for d in dets)
+    for d in dets:
+        if d['label'] in seen:
+            if d['label'] in ('picture', 'cube'):
+                notes.append(f"also saw {to_label(d)} ({d['confidence']:.2f}): ignored")
+            continue
+        seen.add(d['label'])
+        it = {'label': to_label(d), 'zone': zone, 'x': None, 'y': None, 'z': None,
+              'conf': round(d['confidence'], 3), 'source': 'glance', 'box_2d': [round(b) for b in d['box_2d']]}
+        if d['label'] == 'cube':
+            it['on_box'] = hole
+        out.append(it)
+    return out, notes
 
 
 def apply_tf(tf, p):
@@ -291,6 +334,7 @@ def main():
             # (no network; button and hole are not found this way). '' = off
             p('local_model', '~/ros2_ws/src/yolo_detector/checkpoints/yolov8s.pt')
             p('local_min_conf', 0.5)
+            p('glance_wait_s', 45.0)          # "glance_wait": longest wait for the pictures still being read
             p('archive', 80)                  # keep this many request frames in debug_dir/frames (0 = off)
             p('thinking', 'minimal')          # thinkingLevel for 3.x; dropped automatically if rejected
             p('timeout_s', 10.0)              # per Gemini request
@@ -312,6 +356,7 @@ def main():
             self.pub = self.create_publisher(String, '/world_model/detections', 10)
             self.create_service(SetString, '/vlm/detect', self.detect_cb,
                                 callback_group=MutuallyExclusiveCallbackGroup())
+            self.glances = {}                 # zone -> None while Gemini reads its picture, then the result
             self.rank = {}                    # model -> time of its last good answer (best first next time)
             self.local = None
             self.n_req = 0
@@ -386,21 +431,23 @@ def main():
                 self.get_logger().warn(f'rgb/depth {abs(ns(best[1]) - ns(best[0])) / 1e9:.2f}s apart')
             return best
 
-        def _call(self, jpeg, m):
+        def _call(self, jpeg, m, prompt=PROMPT, cubes=False):
             last = None
             for thinking in ([self.g('thinking')] if self.g('thinking') else []) + [None]:
                 try:
-                    return gemini_detect(jpeg, m, self.api_key, timeout=self.g('timeout_s'), thinking=thinking)
+                    return gemini_detect(jpeg, m, self.api_key, prompt=prompt, timeout=self.g('timeout_s'),
+                                         thinking=thinking, cubes=cubes)
                 except RuntimeError as e:
                     last = e
                     if 'HTTP 400' not in str(e) or thinking is None:  # 400 -> retry w/o thinkingConfig
                         break
             raise last
 
-        def ask(self, jpeg):
+        def ask(self, jpeg, prompt=PROMPT, cubes=False):
             # models that answered recently go first (which ones are overloaded changes by the hour)
             order = sorted(self.models(), key=lambda m: -self.rank.get(m, 0.0))
-            dets, raw, dt, m = hedged_detect(jpeg, order, self._call, self.g('stagger_s'), self.g('deadline_s'),
+            dets, raw, dt, m = hedged_detect(jpeg, order, lambda j, mm: self._call(j, mm, prompt, cubes),
+                                             self.g('stagger_s'), self.g('deadline_s'),
                                              self.get_logger().warn)
             self.rank[m] = time.time()
             return dets, raw, dt, m
@@ -420,6 +467,16 @@ def main():
         def detect_cb(self, req, res):
             t_req = time.time()
             parts = req.data.split()
+            if 'glance_wait' in parts:
+                res.success, res.message = True, dumps(self.glance_wait())
+                return res
+            if 'glance' in parts:
+                try:
+                    res.success, res.message = True, self.glance(parts[0] if parts[0] != 'glance' else '')
+                except Exception as e:  # noqa: BLE001
+                    self.get_logger().error(f'/vlm/detect glance failed: {e}')
+                    res.success, res.message = False, f'error: {e}'
+                return res
             zone = parts[0] if parts and parts[0] != 'pictures' else ''
             only_pictures = 'pictures' in parts      # "<zone> pictures": the high look at the picture sheet
             try:
@@ -429,6 +486,56 @@ def main():
                 self.get_logger().error(f'/vlm/detect failed: {e}')
                 res.success, res.message = False, f'error: {e}'
             return res
+
+        # ---- glance: snap now, read later (the robot drives on meanwhile) ----
+        def glance(self, zone):
+            """Take ONE frame now and return at once; Gemini reads it in a thread and the result (labels + zone,
+            no positions) goes to /world_model/detections when it arrives. "glance_wait" collects the results."""
+            import threading
+            if not self.api_key:
+                raise RuntimeError('API_KEY not set')
+            rgb, _ = self.grab()
+            if rgb is None:
+                raise RuntimeError(f"no image on {self.g('rgb_topic')}")
+            img = self.bridge.imgmsg_to_cv2(rgb, 'bgr8')
+            _, jpg = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, int(self.g('jpeg_quality'))])
+            self.archive(img, (zone or 'nozone') + '_glance')
+            self.glances[zone] = None
+            threading.Thread(target=self._glance_job, args=(zone, img, jpg.tobytes()), daemon=True).start()
+            return f'picture of {zone or "this place"} taken; reading it in the background'
+
+        def _glance_job(self, zone, img, jpeg):
+            t0 = time.time()
+            try:
+                try:
+                    raw_dets, raw, dt, model = self.ask(jpeg, PROMPT_GLANCE, cubes=True)
+                except RuntimeError as e:   # Gemini down: at least the picture, from the local detector
+                    self.get_logger().warn(f'glance {zone}: all Gemini models failed ({str(e)[:160]}) -> local pictures')
+                    raw_dets, raw, dt, model = self.ask_local(img)
+                out, notes = glance_items(raw_dets, zone, self.g('min_conf'))
+                self.get_logger().info(f'glance zone={zone!r} model={model} {time.time() - t0:.1f}s -> '
+                                       f'{[(d["label"], d["conf"]) for d in out]} {notes or ""}')
+                if out:
+                    self.pub.publish(String(data=dumps(out)))
+                self.save_debug(img, raw, out, model, dt)
+                labels = [d['label'] for d in out]
+                result = {'ok': True, 'labels': labels, 'model': model, 's': round(time.time() - t0, 1),
+                          'picture': next((lb[4:] for lb in labels if lb.startswith('pic_')), ''),
+                          'gemini': model != 'local-yolo', 'notes': notes}
+            except Exception as e:  # noqa: BLE001
+                self.get_logger().error(f'glance {zone} failed: {e}')
+                result = {'ok': False, 'error': str(e)[:200]}
+            self.glances[zone] = result
+
+        def glance_wait(self):
+            """Block until every glance picture has been read (or glance_wait_s); {zone: result}, then forgotten."""
+            t_end = time.time() + float(self.g('glance_wait_s'))
+            while time.time() < t_end and any(v is None for v in list(self.glances.values())):
+                time.sleep(0.1)
+            out = {z: (v if v is not None else {'ok': False, 'error': 'still not read'})
+                   for z, v in list(self.glances.items())}
+            self.glances = {z: v for z, v in self.glances.items() if v is None}
+            return out
 
         def detect(self, zone, t_req, only_pictures=False):
             if not self.api_key:

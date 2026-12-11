@@ -176,6 +176,12 @@ class SkillServer(Node):
         self.arm_move_s = p('arm_move_s', 2.5).value
         self.arm_state = None  # unknown at start: the first goto always sends the pose
         self.arm_done_at = 0.0
+        # quick exploration (user 2026-12-11): 'goto "<zone> view"' stops about view_dist short of the zone pose
+        # (no docking) with the camera aimed so the whole desk top AND the picture sheet are in one frame.
+        # Arm model: with servo 4 at 290 the camera looks 13 deg below horizontal; desk top in view from 0.37 m
+        # ahead of the robot centre (desk front is ~0.48 m ahead at 30 cm back), up to ~0.53 m high at the wall.
+        self.view_dist = p('view_dist', 0.30).value
+        self.view_pulses = [int(v) for v in p('view_arm_pulses', [500, 765, 15, 290, 500]).value]
         self.arm_near_dist = p('arm_switch_distance', 0.6).value  # m before staging: arm -> zone pose
         self.stall_accept = p('stall_accept_dist', 0.10).value  # m: Nav2 stalled this close = arrived
         self.stall_time = p('stall_time', 2.0).value            # s without moving
@@ -223,7 +229,8 @@ class SkillServer(Node):
 
         skills = {
             'goto': self.goto,
-            'scan_zone': lambda a: self._manip(self.manip.scan_zone, a),
+            'scan_zone': lambda a: (self.glance(a) if a.split()[:1] and a.split()[0] in ('glance', 'glance_wait')
+                                    else self._manip(self.manip.scan_zone, a)),
             'pick': lambda a: self._manip(self.manip.pick, a),
             'place_on': lambda a: self._manip(self.manip.place_on, a),
             'press_button': lambda a: self._manip(self.manip.press_button, a),
@@ -278,7 +285,7 @@ class SkillServer(Node):
         self.arm_wait()                    # a goto arm swing may still be running
         if self.aborted():
             return False, 'stopped'
-        if self.arm_state == 'nav':        # camera backward: back to default by the known swing
+        if self.arm_state in ('nav', 'view'):   # camera backward / on the picture: back to default first
             ok, msg = self.arm_to('default')
             if not ok:
                 return False, msg
@@ -347,6 +354,40 @@ class SkillServer(Node):
             return 1.0
         px, py = c * dx + s * dy, -s * dx + c * dy
         return float(np.min(rect_clearance(px, py, self.hl, self.hw))) - res / 2
+
+    def view_pose(self, z):
+        """Pose for one picture of the whole zone: about view_dist straight back from the zone pose, the first
+        spot there with stage_clearance on the map (else the staging pose)."""
+        x0, y0, yaw = float(z['x']), float(z['y']), float(z['yaw'])
+        sx, sy, syaw, _ = self.staging_pose(z)
+        for d in np.arange(self.view_dist, self.view_dist + 0.31, 0.02):
+            x, y = x0 - d * math.cos(yaw), y0 - d * math.sin(yaw)
+            if self.map_clearance(x, y, yaw) >= self.stage_clearance:
+                return x, y, yaw, float(d)
+        return sx, sy, syaw, math.hypot(sx - x0, sy - y0)
+
+    def glance(self, arg):
+        """scan_zone "glance <zone>": one picture from where the robot stands, read by Gemini in the BACKGROUND
+        (returns at once). scan_zone "glance_wait": wait for all pictures taken so far; message = JSON per zone."""
+        parts = arg.split()
+        wait = parts[0] == 'glance_wait'
+        if not wait:
+            self.arm_wait()
+            if self.arm_state != 'view':
+                ok, msg = self.arm_to('view') if self.arm_state in ('default', 'nav') else (False, f'arm is in {self.arm_state}')
+                if not ok:
+                    return False, f'glance: camera not aimed ({msg})'
+            self.skill_abort.wait(0.5)       # base and arm at rest before the frame is taken
+        cli = self.manip.vlm
+        if not cli.wait_for_service(timeout_sec=2.0):
+            return False, '/vlm/detect not available'
+        fut = cli.call_async(SetString.Request(data='glance_wait' if wait else f'{parts[1] if len(parts) > 1 else ""} glance'))
+        t_end = time.time() + (60.0 if wait else 8.0)
+        while not fut.done() and time.time() < t_end and not self.aborted():
+            time.sleep(0.05)
+        if not fut.done() or fut.result() is None:
+            return False, 'stopped' if self.aborted() else 'vlm timeout'
+        return fut.result().success, fut.result().message
 
     def staging_pose(self, z):
         """Closest pose (same yaw) whose footprint is >= stage_clearance from map obstacles."""
@@ -698,6 +739,8 @@ class SkillServer(Node):
             return True, 'arm already in ' + name
         if name == 'default':
             servos = DEFAULT_ARM_POSE
+        elif name == 'view':
+            servos = {f'id{i + 1}': v for i, v in enumerate(self.view_pulses)}
         else:
             try:
                 poses_file = os.path.expanduser(self.get_parameter('arm_poses_file').value)
@@ -833,6 +876,9 @@ class SkillServer(Node):
         return False
 
     def goto(self, zone):
+        view = zone.endswith(' view')        # "<zone> view": stop ~view_dist back, camera on the zone, no docking
+        if view:
+            zone = zone[:-5].strip()
         if not self.wait_localised():
             return False, ('localisation not available: no fresh lidar scan or map transform for 25 s '
                            '(is the lidar spinning? it stops when pressed against a desk)')
@@ -856,7 +902,7 @@ class SkillServer(Node):
                 steps.append(f'robot found docked at {zn}')
         # already docked at this zone (e.g. a mission's first exploration goto): don't drive, just
         # re-check the position by scan matching. Driving off would start Nav2 inside its own buffer.
-        if self.docked_at == zone:
+        if self.docked_at == zone and not view:
             if self.arm_state == 'manip':
                 ok, msg = self.manip.arm_default()
                 if not ok:
@@ -904,6 +950,15 @@ class SkillServer(Node):
 
         # 1. Nav2 to the staging pose (or straight to the zone if it is already clear)
         z = zones[zone]
+        if view:
+            vx, vy, vyaw, back = self.view_pose(z)
+            ok, msg = self.nav_to(vx, vy, vyaw, near_cb=lambda: self.arm_to('view', wait=False),
+                                  near_dist=self.arm_near_dist)
+            if not ok:
+                return False, f'nav to the view pose of {zone}: {msg}'
+            self.arm_to('view', wait=False)
+            self.arm_wait()
+            return True, f'at the view pose of {zone}, {back * 100:.0f} cm back, in {time.time() - t0:.1f}s (' + '; '.join(steps + ['not docked']) + ')'
         sx, sy, syaw, staged = self.staging_pose(z)
         if staged:
             self.get_logger().info(

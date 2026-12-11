@@ -29,6 +29,9 @@ def setup(context):
             out.append(Node(package='demo_mission', executable=n, name=n, output='screen',
                             parameters=[{'player': LaunchConfiguration('tts_player').perform(context),
                                          'http_port': 0}]))
+        elif n == 'mission_manager':   # quick exploration (view pose + one Gemini picture) is not modelled in the sim yet
+            out.append(Node(package='demo_mission', executable=n, name=n, output='screen',
+                            parameters=[{'quick_explore': False}]))
         else:
             out.append(Node(package='demo_mission', executable=n, name=n, output='screen'))
     return out

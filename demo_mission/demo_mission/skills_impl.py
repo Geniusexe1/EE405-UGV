@@ -1864,6 +1864,13 @@ class Manipulation:
                 if bt:
                     button_xy += bt
                     notes.append(f'{name}: {len(bt)} red detection(s) inside the button box: ignored')
+        # scanning with a cube in the gripper (first close look at a zone the robot arrives at carrying one):
+        # there is one cube per colour, so anything of the held colour is the cube in the hand, not on the desk
+        if self.holding in COLORS:
+            n0 = len(dets)
+            dets = [d for d in dets if d['color'] != self.holding]
+            if n0 != len(dets):
+                notes.append(f'{n0 - len(dets)} {self.holding} detection(s) ignored: that cube is in the gripper')
         if zone and button_xy:
             self.button_seen[zone] = [tuple(self._apply(Tmb, [b[0], b[1], 0.0])[:2]) for b in button_xy]
         # Drop every red detection AT the button BEFORE the per-colour choice below: the big red button gets

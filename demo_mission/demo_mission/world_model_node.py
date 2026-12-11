@@ -137,7 +137,16 @@ class WorldState:
                     and d['zone'] != it['zone']):
                 if d['hits'] * d['conf'] < it['hits'] * it['conf']:
                     return i
+            # two quick-exploration pictures claim the same colour in different zones: the surer one stays
+            if (self.unique_cubes and self.kind(d['label']) == 'cube' and d['source'] == 'glance'
+                    and it.get('source') == 'glance' and d['zone'] and it.get('zone') and d['zone'] != it['zone']
+                    and d['conf'] < it['conf']):
+                return i
+            if d['source'] == 'glance' and it['x'] is not None and it.get('zone') and d['zone'] != it['zone']:
+                return i      # a look from afar never moves an item that was measured up close
             if d['x'] is not None:
+                if it['x'] is None and d.get('hits'):      # first real measurement of an item known from a glance
+                    it['hits'] = int(d['hits'])
                 jumped = (self.unique_cubes and self.kind(d['label']) == 'cube' and it['x'] is not None
                           and math.hypot(d['x'] - it['x'], d['y'] - it['y']) >= self.merge_dist['cube'])
                 if d.get('level_checked') and it.get('placed') and d['z'] is not None and it['z'] is not None \

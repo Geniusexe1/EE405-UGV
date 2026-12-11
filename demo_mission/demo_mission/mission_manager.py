@@ -164,6 +164,11 @@ class MissionManager(Node):
         self.return_home = p('return_home', True).value    # back to the start pose after EVERY mission (user 12-08)
         self.place_retries = int(p('place_retries', 2).value)   # re-stack attempts when a stack is not verified
         self.replans = int(p('replans', 2).value)   # after a failed step: put the cube down, look again, plan again
+        # quick exploration (user 2026-12-11): one picture per zone from ~30 cm back, read by Gemini while the
+        # robot drives on; a zone gets its close scan (positions) only when the plan first works there
+        self.quick_explore = p('quick_explore', True).value
+        self.scanned = set()        # zones that had a close scan_zone in this mission
+        self.placed_zones = set()   # zones where this mission put a cube down
         self.held = None            # colour of the last cube picked (for the re-stack recovery)
         self.world_settle_s = float(p('world_settle_s', 1.0).value)
         self.use_asr = p('use_asr', False).value
@@ -188,6 +193,7 @@ class MissionManager(Node):
         self.ignore_cmd = ('', 0.0)    # (text, until): asr_node also publishes what /asr/listen heard
         self.plan_cli = self.create_client(SetString, '/llm_planner/plan', callback_group=cbg)
         self.reset_cli = self.create_client(Trigger, '/world_model/reset', callback_group=cbg)
+        self.remove_cli = self.create_client(SetString, '/world_model/remove', callback_group=cbg)
 
         self.lock = threading.Lock()
         self.busy = False
@@ -369,7 +375,9 @@ class MissionManager(Node):
                 ok, msg = False, str(e)
             self.get_logger().info(f'{what} -> ok={ok} ({time.time() - t:.1f}s) {msg}')
         if ok and skill == 'goto':
-            self.robot_zone = arg
+            self.robot_zone = None if arg.endswith(' view') else arg
+        if ok and skill == 'scan_zone' and self.robot_zone and not arg.startswith('glance'):
+            self.scanned.add(self.robot_zone)
         return ok, msg
 
     def run_skill(self, skill, arg=''):
@@ -414,6 +422,8 @@ class MissionManager(Node):
             self.held = arg
         elif skill == 'place_on':
             self.held = None
+            if self.robot_zone:
+                self.placed_zones.add(self.robot_zone)
         return msg
 
     # ------------------------------------------------------------------ mission
@@ -480,7 +490,11 @@ class MissionManager(Node):
                 self._call(self.reset_cli, Trigger.Request(), 5.0, 'world_model reset', abortable=False)
             except (TimeoutError, MissionFailed) as e:
                 self.get_logger().warn(f'world model reset failed: {e} (continuing)')
-        reached = []
+        self.scanned, self.placed_zones = set(), set()
+        todo = list(self.zones)
+        if self.quick_explore and not self.dry_run:
+            todo = self.explore_quick()
+        reached = [z for z in self.zones if z not in todo]
 
         def visit(z):
             self.set_state(detail=f'exploring {z}')
@@ -506,7 +520,7 @@ class MissionManager(Node):
                 self.say(f'Scanning zone {z[-1]} failed.')
                 return False
 
-        for z in self.zones:
+        for z in todo:
             if visit(z):
                 reached.append(z)
         # a zone missed in the first pass (lidar stall, blocked path...) gets ONE more try before planning:
@@ -523,6 +537,67 @@ class MissionManager(Node):
         if not reached and not self.dry_run:
             raise MissionFailed('could not explore any zone')
         time.sleep(self.world_settle_s)    # let the last detections reach /world_model/items
+
+    def explore_quick(self):
+        """One picture per zone from the view pose, read in the background while the robot drives to the next.
+        Returns the zones that still need the full visit (picture not taken / not read / no zone picture found /
+        a cube colour is missing and no cube was seen there)."""
+        snapped = []
+        for z in self.zones:
+            if self.cancel_evt.is_set():
+                raise Cancelled()
+            self.set_state(detail=f'quick look at {z}')
+            ok, msg = self.call_skill('goto', f'{z} view')
+            if ok:
+                ok, msg = self.call_skill('scan_zone', f'glance {z}')
+            if ok:
+                snapped.append(z)
+            else:
+                self.get_logger().warn(f'quick look at {z} failed ({msg[:120]}): full visit later')
+        res = {}
+        if snapped:
+            self.set_state(detail='waiting for the pictures to be read')
+            ok, msg = self.call_skill('scan_zone', 'glance_wait')
+            try:
+                res = json.loads(msg) if ok else {}
+            except ValueError:
+                res = {}
+        need = [z for z in self.zones
+                if z not in snapped or not (res.get(z) or {}).get('ok') or not (res.get(z) or {}).get('picture')]
+        seen = {lb for r in res.values() if isinstance(r, dict) for lb in r.get('labels', []) if lb.startswith('cube_')}
+        if len(seen) < 3:     # the arena has a red, a green and a blue cube: look closer where none was seen
+            need += [z for z in self.zones if z not in need
+                     and not any(lb.startswith('cube_') for lb in (res.get(z) or {}).get('labels', []))]
+        self.get_logger().info(f'quick exploration: {json.dumps(res)[:600]} -> full visit needed: {need or "none"}')
+        if need:
+            self.say('Taking a closer look at zone ' + ' and '.join(z[-1] for z in need) + '.')
+        time.sleep(self.world_settle_s)
+        return need
+
+    def ensure_scanned(self, zone, rest):
+        """After a goto: the first time the plan WORKS at a zone it only saw from afar, scan it up close
+        (cube / button / hole positions, hole box or plain desk). Cubes the picture claimed but the close
+        scan does not find are dropped from the world model."""
+        if self.dry_run or not zone.startswith('zone_') or zone in self.scanned:
+            return
+        nxt = next((s.get('skill') for s in rest if s.get('skill') != 'say'), '')
+        if nxt not in ('pick', 'place_on', 'press_button'):
+            return
+        self.say('Looking closer.')
+        self.set_state(current='scan_zone()', detail=f'first close look at {zone}')
+        # 'explore' = at most one cube on this desk (true until we put one there ourselves)
+        self.run_skill('scan_zone', '' if zone in self.placed_zones else 'explore')
+        self.scanned.add(zone)
+        time.sleep(self.world_settle_s)
+        for it in list((self.world or {}).get('items', [])):
+            lab = str(it.get('label', ''))
+            if it.get('zone') == zone and lab.startswith('cube_') and it.get('x') is None and lab[5:] != self.held:
+                self.get_logger().warn(f'{lab} was in the picture of {zone} but the close scan does not find it: dropped')
+                try:
+                    self._call(self.remove_cli, SetString.Request(data=f'{zone}:{lab}'), 5.0, 'world_model remove',
+                               abortable=False)
+                except (TimeoutError, MissionFailed) as e:
+                    self.get_logger().warn(f'world model remove failed: {e}')
 
     def make_plan(self, cmd):
         n = len((self.world or {}).get('items', []))
@@ -573,6 +648,8 @@ class MissionManager(Node):
                               'scan_zone': 'Looking around.'}[skill])
                 try:
                     self.run_skill(skill, arg)
+                    if skill == 'goto':
+                        self.ensure_scanned(arg, plan[i:])
                 except MissionFailed:
                     self.say(f'Sorry, I could not {skill.replace("_", " ")} {arg}.'.replace(' .', '.'))
                     raise
