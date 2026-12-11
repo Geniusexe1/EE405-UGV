@@ -383,6 +383,16 @@ TELEOP_TIMEOUT = 0.4
 ACTIVE_STATES = frozenset({'EXPLORING', 'PLANNING', 'EXECUTING'})
 
 
+def parse_state(data):
+    """The mission state topic payload as a dict: only a JSON object is kept, anything else (plain text, a JSON string,
+    a list, a number) becomes {'state': <the text>} so the code that reads .get() never raises."""
+    try:
+        st = json.loads(data)
+    except (ValueError, TypeError):
+        st = None
+    return st if isinstance(st, dict) else {'state': data if isinstance(data, str) else str(data)}
+
+
 def mission_active(state):
     """True while a mission is running (teleop and arm moves are refused then). `state` = the bridge's mission dict."""
     return str((state or {}).get('state', '')).upper() in ACTIVE_STATES
@@ -404,6 +414,13 @@ def _clamp(v, lim):
     return max(-lim, min(lim, v))
 
 
+class JustStopped(Exception):
+    """A non-zero drive command arrived right after STOP (a straggler from the browser): refused (HTTP 409)."""
+
+
+STOP_HOLDOFF = 0.5      # s after /stop during which non-zero /teleop is refused
+
+
 class TeleopGate:
     """Clamps drive commands and zeroes the wheels when the commands stop coming (a closed browser tab must not drive on).
 
@@ -411,15 +428,18 @@ class TeleopGate:
     The gate only ever publishes after it was given a command, so it never fights navigation on the same topic.
     """
 
-    def __init__(self, publish, now=time.monotonic, timeout=TELEOP_TIMEOUT):
-        self._publish, self._now, self.timeout = publish, now, timeout
+    def __init__(self, publish, now=time.monotonic, timeout=TELEOP_TIMEOUT, holdoff=STOP_HOLDOFF):
+        self._publish, self._now, self.timeout, self.holdoff = publish, now, timeout, holdoff
         self._lock = threading.Lock()
         self._active, self._last = False, 0.0
+        self._stopped_at = None
         self._wake, self._thread = threading.Event(), None
 
     def command(self, vx, vy, wz):
         v = (_clamp(_num(vx), LIMITS['vx']), _clamp(_num(vy), LIMITS['vy']), _clamp(_num(wz), LIMITS['wz']))
         with self._lock:
+            if any(v) and self._stopped_at is not None and self._now() - self._stopped_at < self.holdoff:
+                raise JustStopped('just stopped: wait a moment before driving again')
             self._publish(*v)
             self._active = any(v)
             self._last = self._now()
@@ -459,6 +479,13 @@ class TeleopGate:
         """The caller already zeroed the wheels (STOP) or somebody else drives now: just forget the pending watchdog."""
         with self._lock:
             self._active = False
+
+    def stopped(self):
+        """STOP was pressed: forget the watchdog and refuse non-zero commands for `holdoff` s (requests the browser had
+        already sent can arrive after /stop and would re-arm the wheels). All-zero commands are still accepted."""
+        with self._lock:
+            self._active = False
+            self._stopped_at = self._now()
 
     def stop(self):
         """Bridge is exiting (the watchdog thread dies with it): if the wheels may still be driven by us, zero them."""

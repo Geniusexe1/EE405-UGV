@@ -69,7 +69,7 @@ from std_srvs.srv import Trigger
 
 from demo_mission import arm
 from demo_mission.common import LATCHED, icp_2d, scan_to_points, voxel_downsample
-from demo_mission.skills_impl import DEFAULT_PULSES, Manipulation, opening_far
+from demo_mission.skills_impl import DEFAULT_PULSES, Manipulation
 
 ARM_POSES_FILE = os.path.expanduser('~/ros2_ws/src/demo_mission/config/arm_poses.yaml')
 # vendor startup pose 500/765/15/220/500; ONE definition shared with skills_impl
@@ -965,6 +965,24 @@ class SkillServer(Node):
         vals = [float(v) for v in vals if isinstance(v, (int, float)) and 0.25 < float(v) < 1.0]
         return vals[0] if vals else None
 
+    def side_walls(self):
+        """The two side walls of the zone's alcove as the LIDAR sees them beside / ahead of the robot:
+        (y of the left wall, y of the right wall) in the robot frame (m; right is negative), or None.
+        Recorded zone scans: 45-49 cm each side at the recorded poses (alcove ~92 cm wide)."""
+        pts = self.fresh_points()
+        if pts is None or len(pts) == 0:
+            return None
+        px, py = pts[:, 0], pts[:, 1]
+        band = (px > -0.10) & (px < 0.50)
+        left, right = py[band & (py > 0.20) & (py < 0.80)], py[band & (py < -0.20) & (py > -0.80)]
+        if len(left) < 5 or len(right) < 5:
+            return None
+        yl, yr = float(np.median(left)), float(np.median(right))
+        if not 0.70 < yl - yr < 1.15:              # not this alcove's two walls
+            self.get_logger().warn(f'[box] lidar: side walls {yl * 100:.0f} / {yr * 100:.0f} cm do not look like the alcove')
+            return None
+        return yl, yr
+
     def box_approach(self, zone):
         """Pull up to the desk with the hole box. Two sensors, nothing else (user 2026-12-12):
         LIDAR: sees the desk front from the staging pose -> turn until the robot is PARALLEL to it, and read
@@ -1022,25 +1040,17 @@ class SkillServer(Node):
             gap, yaw, n = d
             need = gap - self.box_gap
             notes.append(f'lidar: desk {gap * 100:.1f} cm ahead, {math.degrees(yaw):+.1f} deg off parallel')
-        # where is the opening, left / right? One picture from here (camera 13 deg down), BEFORE driving in: the
-        # sideways part is then driven together with the forward part (user 2026-12-12)
+        # CENTRE between the alcove's two side walls, by LIDAR (user 2026-12-12): the offset is driven sideways
+        # together with the forward part (the base is omni)
         slide = 0.0
-        try:
-            self.manip._move(arm.pulses_to_q(self.view_pulses), 1.0)
-            time.sleep(0.6)
-            frame = self.manip._rgb_frame()
-            px = opening_far(frame) if frame is not None else None
-            if px is not None:
-                top = self.manip.table_height + float(self.manip.p['hole_box_height'])
-                hit = arm.ray_floor_hit(arm.fk(self.manip.io.joints(), 'cam'),
-                                        np.linalg.inv(arm.CAM_K) @ np.array([px[0], px[1], 1.0]), top)
-                if hit is not None and abs(hit[1]) <= 0.08 and 0.25 < hit[0] < 0.75:
-                    slide = float(hit[1])
-                    notes.append(f'opening {slide * 100:+.1f} cm to the left: sliding while driving in')
-            if not slide:
-                notes.append('opening not seen from here: centring after the drive-in')
-        except RuntimeError as e:
-            notes.append(f'arm: {e}')
+        sw = self.side_walls()
+        if sw is None:
+            notes.append('lidar does not see both side walls: centring on the opening after the drive-in')
+        else:
+            yl, yr = sw
+            slide = max(-0.20, min(0.20, (yl + yr) / 2.0))
+            notes.append(f'side walls {yl * 100:.1f} cm left / {-yr * 100:.1f} cm right: '
+                         + (f'sliding {slide * 100:+.1f} cm (left +) while driving in' if abs(slide) >= 0.01 else 'centred'))
         if ref is not None:
             # the spot was RECORDED (zone_recorder 1r/2r/3r): drive until the level camera reads the same wall
             # distance, plus wall_clearance
@@ -1085,7 +1095,7 @@ class SkillServer(Node):
             if hit is None:
                 break
             y = float(hit[1])
-            if abs(y) < 0.015 or abs(y) > 0.10:
+            if abs(y) < 0.015 or abs(y) > 0.15:
                 notes.append(f'opening {y * 100:+.1f} cm to the left' + ('' if abs(y) < 0.015 else ': too far to slide'))
                 break
             T = abs(y) / 0.06                              # slide sideways (the base is omni), then look again
@@ -1269,7 +1279,7 @@ class SkillServer(Node):
         # already on the way in, and from the staging pose the robot drives in on the wall depth alone (user
         # 2026-12-12: "it knew the box was at zone 3: why is the camera not straight as it goes in?")
         box_here = staged and self.hole_dock_on and not self.dry_run and zone != 'home' and self.box_known(zone)
-        aim = 'view' if box_here else self.zone_pose     # 13 deg down: the box opening is in this picture from the staging pose
+        aim = 'wall' if box_here else self.zone_pose     # camera level at the wall on the way in
         ok, msg = self.nav_to(sx, sy, syaw, near_cb=lambda: self.arm_to(aim, wait=False),
                               near_dist=self.arm_near_dist)
         if not ok:

@@ -18,7 +18,7 @@ Every request needs the token from ~/panel_logs/token: header `X-Panel-Token: <t
   POST /restart {"what": "all" | "nav" | "yolo" | "mission"}           stop, wait until gone (up to 15 s), start again
   POST /skill {"name": "goto", "arg": "zone_1"}            one skill by hand (goto, scan_zone, pick, place_on, ...)
   GET  /stats                                              per-module CPU/RAM, GPU, temperatures, disk, battery (sampled every 2 s)
-  POST /teleop {"vx","vy","wz"}                            drive (clamped; zeroed after 0.4 s without a message; 409 during a mission)
+  POST /teleop {"vx","vy","wz"}                            drive (clamped; zeroed after 0.4 s without a message; 409 during a mission or for 0.5 s after /stop)
   GET  /arm/poses | POST /arm/pose {"name","seconds"} | POST /arm/jog {"id","delta"} | GET /servos
   GET  /bag/topics | POST /bag/start {"topics","name"} | GET /bag/status | POST /bag/stop | GET /bag/list | POST /bag/delete {"name"}
   GET  /zones | GET /zone_img?file=<name>|last|last_boxes  newest picture per zone + the last vision answer (boxes)
@@ -152,10 +152,7 @@ class Bridge(Node):
             self.add_log(m.name, m.msg)
 
     def _state(self, m):
-        try:
-            self.state = json.loads(m.data)
-        except ValueError:
-            self.state = {'state': m.data}
+        self.state = panel_extras.parse_state(m.data)
         if panel_extras.mission_active(self.state):
             self.teleop.halt()                                # the mission drives now: no stale teleop watchdog zeros
 
@@ -369,7 +366,7 @@ class Bridge(Node):
             if cli.service_is_ready():
                 cli.call_async(Trigger.Request())
                 done.append(name)
-        self.teleop.halt()
+        self.teleop.stopped()                                 # halt + refuse stragglers for 0.5 s
         for _ in range(10):
             self.vel_pub.publish(Twist())
             time.sleep(0.03)
@@ -587,6 +584,8 @@ def serve(node, host, token):
                         return self.send(409, {'error': 'a mission is running: press STOP first'})
                     try:
                         vx, vy, wz = node.teleop.command(body.get('vx', 0), body.get('vy', 0), body.get('wz', 0))
+                    except panel_extras.JustStopped as e:
+                        return self.send(409, {'error': str(e)})
                     except ValueError as e:
                         return self.send(400, {'error': str(e)})
                     return self.send(200, {'ok': True, 'vx': vx, 'vy': vy, 'wz': wz})
