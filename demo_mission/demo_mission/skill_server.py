@@ -903,14 +903,18 @@ class SkillServer(Node):
         that lie on that same front (within 3 cm in depth): a straight-line fit."""
         pts = self.fresh_points()
         if pts is None or len(pts) == 0:
+            self.get_logger().warn('[box] lidar: no fresh scan')
             return None
         px, py = pts[:, 0], pts[:, 1]
         m = (px > self.hl) & (px < 0.70) & (np.abs(py) < 0.12)
         if int(m.sum()) < 4:
+            self.get_logger().warn(f'[box] lidar: only {int(m.sum())} points straight ahead within 70 cm')
             return None
         near = float(np.percentile(px[m], 15))
         m = (np.abs(py) < 0.20) & (px > near - 0.03) & (px < near + 0.03)
-        if int(m.sum()) < 6 or np.ptp(py[m]) < 0.08:
+        if int(m.sum()) < 5 or np.ptp(py[m]) < 0.06:
+            self.get_logger().warn(f'[box] lidar: front at {near * 100:.0f} cm has only {int(m.sum())} points '
+                                   f'over {np.ptp(py[m]) * 100 if m.any() else 0:.0f} cm: no line')
             return None
         b, a = np.polyfit(py[m], px[m], 1)
         return float(a) - self.hl, float(math.atan(b)), int(m.sum())
@@ -962,6 +966,11 @@ class SkillServer(Node):
             if self.aborted():
                 return 'stopped'
             d = self.desk_line()
+            for _try in range(2):                        # the scan topic stalls now and then: look again
+                if d is not None or self.aborted():
+                    break
+                time.sleep(0.5)
+                d = self.desk_line()
             if d is None:
                 break
             gap, yaw, n = d
@@ -978,12 +987,18 @@ class SkillServer(Node):
             self.stop()
             time.sleep(0.3)
             notes.append(f'turned {math.degrees(yaw):+.0f} deg to be parallel to the desk')
-        if d is None:
-            return 'box desk: the lidar does not see the desk front: staying here'
-        gap, yaw, n = d
-        need = gap - self.box_gap
-        notes.append(f'lidar: desk {gap * 100:.1f} cm ahead, {math.degrees(yaw):+.1f} deg off parallel')
+        # 2026-12-12 02:36: the lidar line was not found once and the robot simply stayed 18 cm out, although the
+        # wall reading was recorded. The camera part does not depend on the lidar part.
         ref = self.recorded_wall(zone)
+        if d is None:
+            notes.append('lidar does not see the desk front (not made parallel)')
+            if ref is None:
+                return '; '.join(notes) + ': staying here'
+            need = 0.0
+        else:
+            gap, yaw, n = d
+            need = gap - self.box_gap
+            notes.append(f'lidar: desk {gap * 100:.1f} cm ahead, {math.degrees(yaw):+.1f} deg off parallel')
         if ref is not None:
             # the spot was RECORDED (zone_recorder 1r/2r/3r): drive until the level camera reads the same wall distance
             moved, wm = self.wall_drive(target=ref)
