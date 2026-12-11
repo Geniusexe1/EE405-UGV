@@ -153,6 +153,9 @@ class SkillServer(Node):
         # rotated desk (user 2026-12-12): its front edge is the desk's long side + 2 cm from the wall behind it;
         # the robot drives on the depth camera's wall distance until its front is box_gap before that edge
         self.box_wall_to_edge = float(p('box_wall_to_edge', 0.33).value)   # m = 0.31 (desk) + 0.02
+        # camera LEVEL at the wall (servo 4 at 344: 0.2 deg down by the arm model, camera 41 cm high; the 39 cm
+        # wall with the picture fills the lower half of the image) for the wall distance (user 2026-12-12)
+        self.wall_pulses = [int(v) for v in p('wall_look_pulses', [500, 765, 15, 344, 500]).value]
         self.gap_max_travel = float(p('gap_max_travel', 0.08).value)   # m forward in total, whatever the camera says
         # fine dock failed (no recorded layout matches; record both: zone_recorder 1/2/3 and 1r/2r/3r)
         # then: something straight ahead nearer than desk_split = a desk it can't see under -> dock_gap from it
@@ -190,7 +193,7 @@ class SkillServer(Node):
         # Arm model: with servo 4 at 290 the camera looks 13 deg below horizontal; desk top in view from 0.37 m
         # ahead of the robot centre (desk front is ~0.48 m ahead at 30 cm back), up to ~0.53 m high at the wall.
         self.view_dist = p('view_dist', 0.30).value
-        self.view_rear_ok = bool(p('view_rear', True).value)   # quick look may use the rear-facing driving pose
+        self.view_rear_ok = bool(p('view_rear', False).value)   # quick look may use the rear-facing driving pose
         self.view_rear = False
         self.view_pulses = [int(v) for v in p('view_arm_pulses', [500, 765, 15, 290, 500]).value]
         self.arm_near_dist = p('arm_switch_distance', 0.6).value  # m before staging: arm -> zone pose
@@ -913,7 +916,7 @@ class SkillServer(Node):
         desk while moving (30 Hz), not on odometry: the base moves in jumps at these speeds and the laser sees
         nothing useful at a box desk. Arm in the view pose (camera over the robot, wall in the upper image).
         (really moved m, message) or (None, why) when the wall cannot be measured."""
-        q = arm.pulses_to_q(self.view_pulses)
+        q = arm.pulses_to_q(self.wall_pulses)
         try:
             self.manip._move(q, 1.2)
         except RuntimeError as e:
@@ -1008,18 +1011,31 @@ class SkillServer(Node):
         Returns a note for the goto message, '' when there is no box here."""
         if not self.hole_dock_on or self.dry_run:
             return ''
-        known = self.manip.zone_surface.get(zone) == 'box'
+        # 2026-12-12: this never ran at the box desk. It only looked for the opening when the arm read EXACTLY
+        # the rest pose (it does not, within 3 pulses, right after the swing) and did not use what the
+        # exploration picture had already said. Now: a hole known in this zone (scan or picture), or the
+        # opening seen from the rest pose after moving the arm there.
+        world = getattr(self.manip, 'world', None)
+        items = world.get('items', []) if isinstance(world, dict) else []
+        known = (self.manip.zone_surface.get(zone) == 'box'
+                 or any(it.get('label') == 'hole' and it.get('zone') == zone for it in items))
         seen = False
-        if self.manip.at_default():
-            seen, _m = self.manip._box_in_view()
+        if not known:
+            try:
+                self.manip._move(arm.pulses_to_q(DEFAULT_PULSES), 1.0)
+                time.sleep(0.6)
+                seen, _m = self.manip._box_in_view()
+            except RuntimeError:
+                pass
         if not (seen or known):
             return ''
+        self.get_logger().info(f'[goto] {zone}: hole box here ({"known" if known else "opening in view"}): lining up on the wall')
         self.manip.zone_surface[zone] = 'box'
         notes = []
         try:
             # 1. square on the wall
             try:
-                self.manip._move(arm.pulses_to_q(self.view_pulses), 1.2)
+                self.manip._move(arm.pulses_to_q(self.wall_pulses), 1.2)
                 time.sleep(0.6)
                 w, _n = self.manip.wall_range()
                 yaw = getattr(self.manip, '_wall_yaw', None) if w is not None else None
