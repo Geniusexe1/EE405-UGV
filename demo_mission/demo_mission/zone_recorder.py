@@ -101,13 +101,21 @@ class ZoneRecorder(Node):
         print(f'   reference scan: {len(scans)} scans, {len(pts)} points -> zone_scans/{name}.npy')
 
     def record(self, name, alt=False):
-        with self.lock:
-            p = self.pose
-        if p is None:
-            print('!! no /amcl_pose yet: is navigation running, and has the robot been localised (2D Pose Estimate)?')
-            return
-        pose = {'x': round(p.position.x, 3), 'y': round(p.position.y, 3),
-                'yaw': round(yaw_from_quat(p.orientation), 3)}
+        # The robot's map pose from TF (map <- base_footprint = AMCL + odometry, always current). /amcl_pose is
+        # only sent when AMCL updates, and a recorder started later never got it: 2026-12-12 "no /amcl_pose yet"
+        # with the robot localised and navigation running.
+        try:
+            tr = self.tf.lookup_transform('map', 'base_footprint', Time())
+            pose = {'x': round(tr.transform.translation.x, 3), 'y': round(tr.transform.translation.y, 3),
+                    'yaw': round(yaw_from_quat(tr.transform.rotation), 3)}
+        except Exception:  # noqa: BLE001
+            with self.lock:
+                p = self.pose
+            if p is None:
+                print('!! no map position: is navigation running, and has the robot been localised (2D Pose Estimate)?')
+                return
+            pose = {'x': round(p.position.x, 3), 'y': round(p.position.y, 3),
+                    'yaw': round(yaw_from_quat(p.orientation), 3)}
         if alt:
             if name not in self.zones:
                 print(f'!! record the normal layout of {name} first')
