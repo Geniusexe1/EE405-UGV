@@ -121,6 +121,7 @@ PARAMS = {
     'hole_side_tol': 0.006,      # m, forward error cube vs opening that is corrected by RE-PLACING the cube before the
                                  # sideways move. Recording 12-11 02:17: a re-place lands +-5 mm from where it was
                                  # meant (a +2 mm correction gave -6.4), so smaller errors go into the final move instead
+    'hole_side_gain': 0.96,      # x the measured sideways shift cube -> opening (0.96 = 2 mm less on 50 mm)
     'hole_bias': [-0.001, 0.0],  # m (forward, sideways) added to the final target
     'hole_direct': False,        # True (or place_on "hole direct"): no staging, straight from the hand into the opening
     'hole_slow': 1.5,            # x: the moves of the hole routine take this many times longer than normal
@@ -954,7 +955,9 @@ class Manipulation:
         self.holding = placed
         # commanded target = staging command + measured shift, + bias (user 12-11: the far edge of the opening
         # clipped the cube: aim 2 mm nearer to the robot)
-        tgt = st + shift + np.asarray(self.p['hole_bias'], float)
+        # the sideways move (~50 mm from the staging spot) lands ~2 mm past the opening's centre (user, 12-12):
+        # the camera measures the 38 mm opening as 40-41 mm, i.e. distances ~4 % long -> hole_side_gain
+        tgt = st + shift * np.array([1.0, float(self.p['hole_side_gain'])]) + np.asarray(self.p['hole_bias'], float)
         z_hover = z_grasp + 0.025
         z_in = z_grasp - float(self.p['hole_insert_depth'])       # the cube's bottom this far below the box top
         q_lift, _ = ik(st, z_hover, hyaw, tilt)
