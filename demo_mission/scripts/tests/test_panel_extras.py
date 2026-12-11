@@ -547,9 +547,44 @@ def test_jog_target_clamps():
     assert panel_extras.jog_target(500, -30) == 470
     assert panel_extras.jog_target(940, 50) == 950
     assert panel_extras.jog_target(60, -50) == 50
-    assert panel_extras.jog_target(985, 5) == 950          # already outside: pulled back inside the limits
     with pytest.raises(ValueError):
         panel_extras.jog_target(500, float('nan'))
+
+
+def test_jog_delta_is_capped():
+    assert panel_extras.jog_target(500, 5000) == 600
+    assert panel_extras.jog_target(500, -5000) == 400
+
+
+def test_jog_outside_range_never_jumps():
+    j = panel_extras.jog_target
+    assert j(985, 5) == 985 and j(985, 0) == 985            # nav pose has servo 3 at 985: not pulled to 950
+    assert j(985, 30) == 985                                # no further out
+    assert j(985, -30) == 955                               # inwards by the asked amount only
+    assert j(985, -100) == 885
+    assert j(20, -10) == 20 and j(20, 30) == 50
+    assert j(20, 100) == 120
+
+
+@pytest.mark.parametrize('huge', [10 ** 400, -10 ** 400])
+def test_huge_numbers_are_value_errors(huge):
+    with pytest.raises(ValueError):
+        panel_extras.jog_target(500, huge)
+    rec = Recorder()
+    g = panel_extras.TeleopGate(rec, now=Clock())
+    with pytest.raises(ValueError):
+        g.command(huge, 0, 0)
+    assert rec.msgs == []
+
+
+def test_teleop_stop_zeroes_only_if_driving():
+    clk, rec = Clock(), Recorder()
+    g = panel_extras.TeleopGate(rec, now=clk)
+    assert g.stop() is False and rec.msgs == []              # idle: nothing published
+    g.command(0.2, 0, 0)
+    assert g.stop() is True
+    assert rec.msgs[1:] == [(0.0, 0.0, 0.0)] * 5
+    assert g.stop() is False and len(rec.msgs) == 6
 
 
 def test_seconds_clamped():
@@ -790,3 +825,107 @@ def test_zones_summary_missing_or_broken(tmp_path):
     open(root + '/last_response.json', 'w').write('{broken')
     z = panel_extras.zones_summary(root)
     assert z['last'] is None and 'zone_1' in z['zones']
+
+
+# ---------------------------------------------------------------- review fixes: exit behaviour, bag grace, watcher
+def test_bag_shutdown_lets_the_recorder_close_its_bag(tmp_path):
+    """SIGINT, not SIGKILL: a recorder that finalizes on SIGINT leaves its 'metadata.yaml' behind."""
+    script = ";".join(["import os,signal,sys,time", "d=sys.argv[1]", "os.makedirs(d)",
+                        "fin=lambda *a:(open(os.path.join(d,'metadata.yaml'),'w').write('ok'),sys.exit(0))",
+                        "signal.signal(signal.SIGINT,fin)", "time.sleep(60)"])
+    cmd = lambda path, topics: ['python3', '-c', script, path]  # noqa: E731
+    rec = panel_extras.BagRecorder(str(tmp_path / 'bags'), panel_extras.BagGuard(), free_mb=lambda: 5000.0, cmd_builder=cmd, poll=0.1)
+    name = rec.start(['/rosout'], 'exit')
+    assert wait_for(lambda: os.path.isdir(tmp_path / 'bags' / name))
+    time.sleep(0.3)
+    t0 = time.time()
+    rec.shutdown()
+    assert time.time() - t0 < 3
+    assert (tmp_path / 'bags' / name / 'metadata.yaml').exists()
+    assert not rec.busy()
+    st = rec.status()
+    assert st['recording'] is False and st['stopped_reason'] == 'bridge exiting'
+
+
+def test_bag_shutdown_kills_after_grace(tmp_path):
+    script = ('import signal,time;signal.signal(signal.SIGINT,signal.SIG_IGN);print("ready",flush=True);time.sleep(60)')
+    cmd = lambda path, topics: ['python3', '-c', script]  # noqa: E731
+    logs = []
+    rec = panel_extras.BagRecorder(str(tmp_path / 'bags'), panel_extras.BagGuard(), free_mb=lambda: 5000.0, cmd_builder=cmd,
+                                   poll=0.1, log=logs.append)
+    rec.start(['/rosout'], 'stubborn')
+    time.sleep(0.5)
+    t0 = time.time()
+    rec.shutdown(grace=0.6)
+    assert 0.5 < time.time() - t0 < 4
+    assert not rec.busy()
+    assert any('SIGKILL' in l for l in logs)
+
+
+def test_bag_shutdown_without_recording_is_harmless(tmp_path):
+    rec, _ = make_recorder(tmp_path)
+    rec.shutdown()
+    rec.shutdown()
+
+
+def test_graceful_exit_zeroes_wheels_and_stops_recording(tmp_path):
+    rec, _ = make_recorder(tmp_path)
+    pub = Recorder()
+    g = panel_extras.TeleopGate(pub, now=Clock())
+    g.command(0.2, 0, 0.5)
+    rec.start(['/rosout'], 'bye')
+    time.sleep(0.4)
+    panel_extras.graceful_exit(g, rec, grace=3)
+    assert pub.msgs[-1] == (0.0, 0.0, 0.0)
+    assert not rec.busy()
+
+
+def test_bag_stop_gives_the_recorder_time_before_sigterm(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(panel_extras, 'stop_group', lambda pgid, log, **kw: calls.append(kw))
+    rec, _ = make_recorder(tmp_path)
+    try:
+        rec.start(['/rosout'], 'grace')
+        rec.stop()
+    finally:
+        rec.shutdown()
+    assert calls == [{'term_after': 15.0, 'kill_after': 25.0}]
+
+
+def test_stop_group_custom_escalation_times(spawned):
+    p = spawn(spawned, ['python3', '-c', STUBBORN], stdout=subprocess.PIPE)
+    assert p.stdout.readline().strip() == b'ready'
+    logs = []
+    t0 = time.time()
+    done = threading.Event()
+    panel_extras.stop_group(p.pid, logs.append, on_done=done.set, term_after=1.0, kill_after=2.0)
+    assert done.wait(8)
+    assert gone(p.pid) and 1.5 < time.time() - t0 < 5
+    assert any('SIGTERM' in l for l in logs) and any('SIGKILL' in l for l in logs)
+
+
+def test_bag_watcher_survives_errors_and_stops_unguarded_recording(tmp_path):
+    state = {'n': 0}
+
+    def flaky():
+        state['n'] += 1
+        if state['n'] == 2:                                   # call 1 is start(), 2 the first guard check
+            raise OSError('disk gone for a moment')
+        return 5000.0
+    rec, logs = make_recorder(tmp_path, free=flaky)
+    try:
+        rec.start(['/rosout'], 'flaky')
+        time.sleep(0.8)
+        assert rec.status()['recording'] is True               # one error does not end the guard
+        assert any('bag monitor error' in l for l in logs)
+    finally:
+        rec.shutdown()
+    broken, logs2 = make_recorder(tmp_path / 'b', free=lambda: 1 / 0)
+    try:
+        broken.free_mb = lambda: 5000.0                        # let start() pass, then break the guard
+        broken.start(['/rosout'], 'broken')
+        broken.free_mb = lambda: 1 / 0
+        assert wait_for(lambda: not broken.status()['recording'])
+        assert broken.status()['stopped_reason'] == 'recording monitor failed'
+    finally:
+        broken.shutdown()

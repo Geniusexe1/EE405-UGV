@@ -29,6 +29,7 @@ Full description for whoever builds the panel: demo_mission/PC_PANEL_GUIDE.md
 import json
 import math
 import os
+import signal
 import subprocess
 import threading
 import time
@@ -42,6 +43,7 @@ from interfaces.srv import SetString
 from rcl_interfaces.msg import Log
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import Image
 from std_msgs.msg import String, UInt16
 from std_srvs.srv import Trigger
@@ -154,6 +156,8 @@ class Bridge(Node):
             self.state = json.loads(m.data)
         except ValueError:
             self.state = {'state': m.data}
+        if panel_extras.mission_active(self.state):
+            self.teleop.halt()                                # the mission drives now: no stale teleop watchdog zeros
 
     def _world(self, m):
         try:
@@ -553,6 +557,7 @@ def serve(node, host, token):
                         return self.send(400, {'error': 'give {"text": "..."}'})
                     if 'mission_manager' not in set(node.get_node_names()):
                         return self.send(409, {'error': 'the mission layer is not running: POST /up {"what": "all"} first'})
+                    node.teleop.halt()
                     node.cmd_pub.publish(String(data=text))
                     node.add_log('panel', f'command: {text}')
                     return self.send(200, {'ok': True, 'sent': text})
@@ -643,14 +648,27 @@ def main():
     token = open(tokf).read().strip() if os.path.exists(tokf) else ''
     if a.host != '127.0.0.1' and not token:
         raise SystemExit('no token file ~/panel_logs/token: start with start_panel_bridge.sh')
-    rclpy.init()
+    # our own signal handling (rclpy would shut its context down first, and then nothing could be published any more)
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
     node = Bridge()
-    serve(node, a.host, token)
+    srv = serve(node, a.host, token)
     node.get_logger().info(f'panel bridge on http://{a.host}:{PORT}' + (' (token required)' if token else ''))
     try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
+        while not stop.is_set():
+            rclpy.spin_once(node, timeout_sec=0.5)
+    finally:
+        node.get_logger().info('panel bridge exiting')
+        srv.shutdown()                                        # free the port first (a new bridge may be starting)
+        srv.server_close()
+        try:
+            panel_extras.graceful_exit(node.teleop, node.bags)    # zero the wheels, close the recording
+        finally:
+            node.stats.stop()
+            node.destroy_node()
+            rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

@@ -375,7 +375,7 @@ class MissionManager(Node):
                 ok, msg = False, str(e)
             self.get_logger().info(f'{what} -> ok={ok} ({time.time() - t:.1f}s) {msg}')
         if ok and skill == 'goto':
-            self.robot_zone = None if arg.endswith(' view') else arg
+            self.robot_zone = None if ' view' in arg else arg
         if ok and skill == 'scan_zone' and self.robot_zone and not arg.startswith('glance'):
             self.scanned.add(self.robot_zone)
         return ok, msg
@@ -543,12 +543,14 @@ class MissionManager(Node):
         Returns the zones that still need the full visit (picture not taken / not read / no zone picture found).
         (A "cube colour missing -> look closer" rule sent the robot back to two zones on 2026-12-11: the arena
         held one cube. A desk without a cube is normal.)"""
-        snapped = []
+        snapped, rear = [], []
         for z in self.zones:
             if self.cancel_evt.is_set():
                 raise Cancelled()
             self.set_state(detail=f'quick look at {z}')
             ok, msg = self.call_skill('goto', f'{z} view')
+            if ok and 'REAR camera' in msg:
+                rear.append(z)
             if ok:
                 ok, msg = self.call_skill('scan_zone', f'glance {z}')
             if ok:
@@ -563,6 +565,23 @@ class MissionManager(Node):
                 res = json.loads(msg) if ok else {}
             except ValueError:
                 res = {}
+        # The rear camera sits low (30 cm) and sees a box top almost edge-on: if no picture shows the hole, the
+        # zones seen from behind are looked at again from the front (the arena always has one hole).
+        if rear and not any('hole' in (r or {}).get('labels', []) for r in res.values() if isinstance(r, dict)):
+            self.get_logger().warn(f'no hole in any picture: looking at {rear} again with the front camera')
+            again = []
+            for z in rear:
+                ok, msg = self.call_skill('goto', f'{z} view front')
+                if ok:
+                    ok, msg = self.call_skill('scan_zone', f'glance {z}')
+                if ok:
+                    again.append(z)
+            if again:
+                ok, msg = self.call_skill('scan_zone', 'glance_wait')
+                try:
+                    res.update(json.loads(msg) if ok else {})
+                except ValueError:
+                    pass
         need = [z for z in self.zones
                 if z not in snapped or not (res.get(z) or {}).get('ok') or not (res.get(z) or {}).get('picture')]
         self.get_logger().info(f'quick exploration: {json.dumps(res)[:600]} -> full visit needed: {need or "none"}')

@@ -690,6 +690,35 @@ class Manipulation:
             self._hole_seen_at = None
             return None, None, None, f'arm: {e}'
 
+    def wall_range(self, max_age=0.4):
+        """Distance (m, robot frame x) to the WALL behind the desk, from the depth image of the pose the arm is
+        in now: median over the points straight ahead that lie above the box top and below the wall's top edge.
+        The wall is 0.5-0.8 m from the camera, where the depth camera is good (it is not below 0.25 m). Used to
+        measure how far the base REALLY moved while closing in on the box (user idea, 2026-12-11).
+        (x, n points) or (None, why)."""
+        d = self._depth
+        if d is None or _now() - d[1] > max_age:
+            return None, 'no fresh depth image'
+        img = d[0]
+        h, w = img.shape[:2]
+        vs, us = np.mgrid[0:h:4, int(0.3 * w):int(0.7 * w):6]
+        z = img[vs, us].astype(float) / 1000.0
+        ok = (z > 0.35) & (z < 1.6)
+        if ok.sum() < 30:
+            return None, 'no depth straight ahead'
+        K = arm.CAM_K
+        sx, sy = w / float(arm.CAM_W), h / float(arm.CAM_H)
+        pc = np.stack([(us[ok] / sx - K[0, 2]) / K[0, 0] * z[ok], (vs[ok] / sy - K[1, 2]) / K[1, 1] * z[ok], z[ok],
+                       np.ones(int(ok.sum()))])
+        pb = arm.fk(self.io.joints(), 'cam') @ pc
+        top = self.table_height + float(self.p['hole_box_height'])
+        m = (pb[2] > top + 0.04) & (pb[2] < top + 0.15) & (np.abs(pb[1]) < 0.12)
+        if m.sum() < 30:
+            return None, f'wall not in view ({int(m.sum())} points)'
+        x = pb[0][m]
+        x = x[np.abs(x - np.median(x)) < 0.05]
+        return float(np.median(x)), int(len(x))
+
     def box_gap(self):
         """Gap between the robot's front and the hole box's front face, from ONE look down at both:
         (gap m, sure, message) or (None, False, why). sure = both the box's top edge and its bottom edge were

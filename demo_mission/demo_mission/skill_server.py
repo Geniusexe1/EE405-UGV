@@ -66,6 +66,7 @@ from tf2_ros import Buffer, TransformListener
 from servo_controller_msgs.msg import ServoPosition, ServosPosition
 from std_srvs.srv import Trigger
 
+from demo_mission import arm
 from demo_mission.common import LATCHED, icp_2d, scan_to_points, voxel_downsample
 from demo_mission.skills_impl import DEFAULT_PULSES, Manipulation
 
@@ -186,6 +187,8 @@ class SkillServer(Node):
         # Arm model: with servo 4 at 290 the camera looks 13 deg below horizontal; desk top in view from 0.37 m
         # ahead of the robot centre (desk front is ~0.48 m ahead at 30 cm back), up to ~0.53 m high at the wall.
         self.view_dist = p('view_dist', 0.30).value
+        self.view_rear_ok = bool(p('view_rear', True).value)   # quick look may use the rear-facing driving pose
+        self.view_rear = False
         self.view_pulses = [int(v) for v in p('view_arm_pulses', [500, 765, 15, 290, 500]).value]
         self.arm_near_dist = p('arm_switch_distance', 0.6).value  # m before staging: arm -> zone pose
         self.stall_accept = p('stall_accept_dist', 0.10).value  # m: Nav2 stalled this close = arrived
@@ -360,6 +363,30 @@ class SkillServer(Node):
         px, py = c * dx + s * dy, -s * dx + c * dy
         return float(np.min(rect_clearance(px, py, self.hl, self.hw))) - res / 2
 
+    def lidar_unstick(self, why=''):
+        """No lidar scans: the housing is probably pressed against a desk edge and the lidar has stopped spinning
+        (user, 2026-12-11). Back off a few millimetres and wait for it to spin up; up to 3 times.
+        True when scans are back."""
+        for i in range(3):
+            if self.aborted():
+                return False
+            if self.scan is not None and time.monotonic() - self.scan_time < 1.0:
+                return True
+            self.get_logger().warn(f'[lidar] no scans{" (" + why + ")" if why else ""}: backing off a little ({i + 1}/3)')
+            tw = Twist()
+            tw.linear.x = -0.04
+            t_end = time.monotonic() + 0.2
+            while time.monotonic() < t_end and not self.aborted():
+                self.cmd.publish(tw)
+                time.sleep(0.05)
+            self.stop()
+            t_end = time.monotonic() + 4.0           # spin-up
+            while time.monotonic() < t_end and not self.aborted():
+                if self.scan is not None and time.monotonic() - self.scan_time < 0.5:
+                    return True
+                time.sleep(0.1)
+        return self.scan is not None and time.monotonic() - self.scan_time < 1.0
+
     def view_pose(self, z):
         """Pose for one picture of the whole zone: about view_dist straight back from the zone pose, the first
         spot there with stage_clearance on the map (else the staging pose)."""
@@ -386,7 +413,8 @@ class SkillServer(Node):
         wait = parts[0] == 'glance_wait'
         if not wait:
             self.arm_wait()
-            if self.arm_state != 'view':
+            rear = self.view_rear and self.arm_state == self.drive_pose
+            if not rear and self.arm_state != 'view':
                 ok, msg = self.arm_to('view') if self.arm_state in ('default', 'nav') else (False, f'arm is in {self.arm_state}')
                 if not ok:
                     return False, f'glance: camera not aimed ({msg})'
@@ -394,7 +422,7 @@ class SkillServer(Node):
         cli = self.manip.vlm
         if not cli.wait_for_service(timeout_sec=2.0):
             return False, '/vlm/detect not available'
-        fut = cli.call_async(SetString.Request(data='glance_wait' if wait else f'{parts[1] if len(parts) > 1 else ""} glance'))
+        fut = cli.call_async(SetString.Request(data='glance_wait' if wait else f'{parts[1] if len(parts) > 1 else ""} glance' + (' rot180' if rear else '')))
         t_end = time.time() + (60.0 if wait else 8.0)
         while not fut.done() and time.time() < t_end and not self.aborted():
             time.sleep(0.05)
@@ -628,6 +656,8 @@ class SkillServer(Node):
                     break
                 self.get_logger().warn('[fine] no fresh lidar scan in 3 s, waiting')
                 cur = self.fresh_points(settle=0.0)
+            if cur is None and self.lidar_unstick('fine dock'):
+                cur = self.fresh_points(settle=0.0)
             if cur is None:
                 return False, 'fine dock: no scan'
             if ref is None:
@@ -835,7 +865,22 @@ class SkillServer(Node):
                 lat = max(-0.04, min(0.04, ey)) if abs(ey) >= 0.012 else 0.0
                 px, py, pyaw = self.robot_pose()
                 c, s_ = math.cos(pyaw), math.sin(pyaw)
-                ok, m = self.creep_to(px + c * fwd - s_ * lat, py + s_ * fwd + c * lat, wrap(pyaw + turn))
+                ok, m = True, ''
+                if lat or turn:                                # sideways + squaring: short creep, no forward part
+                    ok, m = self.creep_to(px - s_ * lat, py + c * lat, wrap(pyaw + turn))
+                if ok and abs(ex) >= self.hole_dock_tol:
+                    # FORWARD on the depth to the wall behind the desk (2026-12-11: creep_to stops within 1 cm of
+                    # its goal, so 2-3 cm corrections came out as 0-1 cm and the opening stayed at 30 cm)
+                    moved, wm = self.wall_drive(fwd)
+                    if moved is None:
+                        px, py, pyaw = self.robot_pose()
+                        ok, m2 = self.creep_to(px + math.cos(pyaw) * fwd, py + math.sin(pyaw) * fwd, pyaw)
+                        m += f' forward by odometry ({wm}): {m2}'
+                    else:
+                        m += ' ' + wm
+                        fwd = moved
+                else:
+                    fwd = 0.0
                 self.manip._hole_seen_at = np.array([x - fwd, y - lat])    # where the opening should be now
                 self.get_logger().info(f'[goto] camera dock {it + 1}: {log[-1]} -> move {fwd * 100:+.1f} cm forward, '
                                        f'{lat * 100:+.1f} cm left, turn {math.degrees(turn):+.0f} deg: {m}')
@@ -847,6 +892,50 @@ class SkillServer(Node):
         finally:
             self.manip._hole_seen_at = None
             self.manip.arm_default()
+
+    def wall_drive(self, need):
+        """Drive `need` m forward (negative: back), MEASURED on the depth camera's distance to the wall behind the
+        desk while moving (30 Hz), not on odometry: the base moves in jumps at these speeds and the laser sees
+        nothing useful at a box desk. Arm in the view pose (camera over the robot, wall in the upper image).
+        (really moved m, message) or (None, why) when the wall cannot be measured."""
+        q = arm.pulses_to_q(self.view_pulses)
+        try:
+            self.manip._move(q, 1.2)
+        except RuntimeError as e:
+            return None, f'arm: {e}'
+        time.sleep(0.5)
+        vals = []
+        for _ in range(6):
+            w, _n = self.manip.wall_range()
+            if w is not None:
+                vals.append(w)
+            time.sleep(0.07)
+        if len(vals) < 3:
+            return None, 'wall not measurable by depth'
+        w0 = float(np.median(vals))
+        need = max(-0.03, min(0.08, need))
+        target, t_end, lost, w = w0 - need, time.monotonic() + 10.0, 0.0, w0
+        sign = 1.0 if need > 0 else -1.0
+        while time.monotonic() < t_end and not self.aborted():
+            wn, _n = self.manip.wall_range()
+            if wn is None:
+                lost += 0.05
+                if lost > 0.4:
+                    break
+            else:
+                lost, w = 0.0, wn
+            rem = (w - target) * sign
+            if rem <= 0.005 or abs(w0 - w) > abs(need) + 0.01:      # 5 mm early: the base coasts
+                break
+            tw = Twist()
+            tw.linear.x = sign * (0.04 if rem > 0.015 else 0.025)
+            self.cmd.publish(tw)
+            time.sleep(0.05)
+        self.stop()
+        time.sleep(0.4)
+        vals = [v for v in (self.manip.wall_range()[0] for _ in range(4)) if v is not None]
+        w1 = float(np.median(vals)) if vals else w
+        return w0 - w1, f'wall {w0 * 100:.1f} -> {w1 * 100:.1f} cm (wanted {need * 100:+.1f} cm, moved {(w0 - w1) * 100:+.1f})'
 
     def gap_dock(self):
         """Close the gap between the robot's front and the hole box to box_gap (1.5 cm), by camera: one look
@@ -943,11 +1032,18 @@ class SkillServer(Node):
             if not warned:
                 self.get_logger().warn('[goto] waiting for the lidar / localisation (no fresh scan or map transform)')
                 warned = True
+                if not self.dry_run and (self.scan is None or time.monotonic() - self.scan_time > 2.0):
+                    time.sleep(1.0)
+                    self.lidar_unstick('before goto')
             time.sleep(0.3)
         return False
 
     def goto(self, zone):
-        view = zone.endswith(' view')        # "<zone> view": stop ~view_dist back, camera on the zone, no docking
+        # "<zone> view": stop ~view_dist back, camera on the zone, no docking ("view front": never the rear camera)
+        force_front = zone.endswith(' view front')
+        if force_front:
+            zone = zone[:-6]
+        view = zone.endswith(' view')
         if view:
             zone = zone[:-5].strip()
         if not self.wait_localised():
@@ -1025,13 +1121,34 @@ class SkillServer(Node):
         z = zones[zone]
         if view:
             vx, vy, vyaw, back = self.view_pose(z)
-            ok, msg = self.nav_to(vx, vy, vyaw, near_cb=lambda: self.arm_to('view', wait=False),
+            # The picture can also be taken BACKWARDS: in the driving pose the camera looks out of the rear
+            # (upside down; the VLM turns the image). Used when it saves most of a turn (user 2026-12-11).
+            try:
+                cur_yaw = self.robot_pose()[2]
+            except Exception:  # noqa: BLE001
+                cur_yaw = vyaw
+            rear = (self.view_rear_ok and not force_front
+                    and abs(wrap(vyaw + math.pi - cur_yaw)) + math.radians(60) < abs(wrap(vyaw - cur_yaw)))
+            if rear:
+                vyaw = wrap(vyaw + math.pi)
+            aim = self.drive_pose if rear else 'view'
+            ok, msg = self.nav_to(vx, vy, vyaw, near_cb=lambda: self.arm_to(aim, wait=False),
                                   near_dist=self.arm_near_dist)
             if not ok:
                 return False, f'nav to the view pose of {zone}: {msg}'
-            self.arm_to('view', wait=False)
+            # Nav2 is accepted when it stalls within 10 cm of the goal, whatever the heading: 2026-12-11 the
+            # zone_2 picture was taken 90 deg off (a wall panel). Turn to the wanted heading before the picture.
+            px, py, pyaw = self.robot_pose()
+            if abs(wrap(vyaw - pyaw)) > math.radians(6):
+                ok, m = self.creep_to(px, py, vyaw)
+                steps.append(f'turned {math.degrees(wrap(vyaw - pyaw)):+.0f} deg to face the zone: {m}')
+                if not ok:
+                    return False, f'view pose of {zone}: ' + '; '.join(steps)
+            self.arm_to(aim, wait=False)
             self.arm_wait()
-            return True, f'at the view pose of {zone}, {back * 100:.0f} cm back, in {time.time() - t0:.1f}s (' + '; '.join(steps + ['not docked']) + ')'
+            self.view_rear = rear
+            return True, (f'at the view pose of {zone}, {back * 100:.0f} cm back, {"REAR camera" if rear else "front camera"}, '
+                          f'in {time.time() - t0:.1f}s (' + '; '.join(steps + ['not docked']) + ')')
         sx, sy, syaw, staged = self.staging_pose(z)
         if staged:
             self.get_logger().info(

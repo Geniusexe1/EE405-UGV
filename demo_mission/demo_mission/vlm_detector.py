@@ -472,7 +472,8 @@ def main():
                 return res
             if 'glance' in parts:
                 try:
-                    res.success, res.message = True, self.glance(parts[0] if parts[0] != 'glance' else '')
+                    res.success, res.message = True, self.glance(parts[0] if parts[0] != 'glance' else '',
+                                                                 rot180='rot180' in parts)
                 except Exception as e:  # noqa: BLE001
                     self.get_logger().error(f'/vlm/detect glance failed: {e}')
                     res.success, res.message = False, f'error: {e}'
@@ -488,7 +489,7 @@ def main():
             return res
 
         # ---- glance: snap now, read later (the robot drives on meanwhile) ----
-        def glance(self, zone):
+        def glance(self, zone, rot180=False):
             """Take ONE frame now and return at once; Gemini reads it in a thread and the result (labels + zone,
             no positions) goes to /world_model/detections when it arrives. "glance_wait" collects the results."""
             import threading
@@ -498,6 +499,8 @@ def main():
             if rgb is None:
                 raise RuntimeError(f"no image on {self.g('rgb_topic')}")
             img = self.bridge.imgmsg_to_cv2(rgb, 'bgr8')
+            if rot180:      # taken with the rear-facing driving pose: that camera hangs upside down
+                img = cv2.rotate(img, cv2.ROTATE_180)
             _, jpg = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, int(self.g('jpeg_quality'))])
             self.archive(img, (zone or 'nozone') + '_glance')
             self.glances[zone] = None

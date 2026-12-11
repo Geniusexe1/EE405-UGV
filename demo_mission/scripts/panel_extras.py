@@ -105,8 +105,9 @@ def _signal_group(pgid, sig):
         pass
 
 
-def stop_group(pgid, log, on_done=None):
-    """Stop a whole process group in the background: SIGINT, SIGTERM after 5 s, SIGKILL after 10 s.
+def stop_group(pgid, log, on_done=None, term_after=None, kill_after=None):
+    """Stop a whole process group in the background: SIGINT, SIGTERM after 5 s, SIGKILL after 10 s (defaults;
+    `term_after` / `kill_after` give slower programs, e.g. a bag recorder that must close its file, more time).
 
     Returns at once; `log(str)` is called as each step is taken, `on_done()` (optional) once it is over.
     Only the given process group is signalled; pgid <= 1 or this process's own group is refused.
@@ -122,7 +123,8 @@ def stop_group(pgid, log, on_done=None):
             t0 = time.time()
             _signal_group(pgid, signal.SIGINT)                 # like Ctrl+C in its terminal
             log(f'group {pgid}: SIGINT')
-            for after, sig, name in ((TERM_AFTER, signal.SIGTERM, 'SIGTERM'), (KILL_AFTER, signal.SIGKILL, 'SIGKILL')):
+            steps = ((term_after or TERM_AFTER, signal.SIGTERM, 'SIGTERM'), (kill_after or KILL_AFTER, signal.SIGKILL, 'SIGKILL'))
+            for after, sig, name in steps:
                 while time.time() - t0 < after:
                     if not _group_pids(pgid):
                         log(f'group {pgid}: stopped after {time.time() - t0:.1f} s')
@@ -389,9 +391,13 @@ def mission_active(state):
 def _num(v):
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         raise ValueError(f'not a number: {v!r}')
-    if not math.isfinite(v):
+    try:
+        f = float(v)                                     # 10**400 does not fit a float: OverflowError
+    except OverflowError:
+        raise ValueError('number too large') from None
+    if not math.isfinite(f):
         raise ValueError(f'not a finite number: {v!r}')
-    return float(v)
+    return f
 
 
 def _clamp(v, lim):
@@ -450,9 +456,19 @@ class TeleopGate:
             return True
 
     def halt(self):
-        """The caller already zeroed the wheels (STOP): just forget the pending watchdog."""
+        """The caller already zeroed the wheels (STOP) or somebody else drives now: just forget the pending watchdog."""
         with self._lock:
             self._active = False
+
+    def stop(self):
+        """Bridge is exiting (the watchdog thread dies with it): if the wheels may still be driven by us, zero them."""
+        with self._lock:
+            was, self._active = self._active, False
+            if was:
+                for _ in range(5):
+                    self._publish(0.0, 0.0, 0.0)
+                    time.sleep(0.02)
+        return was
 
 
 ARM_IDS = (1, 2, 3, 4, 5)
@@ -502,8 +518,21 @@ def pose_targets(poses, name):
     return pairs
 
 
+JOG_MAX_DELTA = 100
+
+
 def jog_target(current, delta):
-    return int(max(JOG_MIN, min(JOG_MAX, round(_num(current) + _num(delta)))))
+    """Servo pulse after a jog: |delta| is capped at 100; inside 50..950 the result is clamped to it; a servo that already
+    sits outside (e.g. the `nav` pose has servo 3 at 985) may move inwards or stay, never jump or go further out."""
+    cur = _num(current)
+    d = max(-JOG_MAX_DELTA, min(JOG_MAX_DELTA, _num(delta)))
+    if cur > JOG_MAX:
+        t = min(cur, cur + d)
+    elif cur < JOG_MIN:
+        t = max(cur, cur + d)
+    else:
+        t = max(JOG_MIN, min(JOG_MAX, cur + d))
+    return int(round(t))
 
 
 def move_seconds(v, default=2.0, lo=0.3, hi=10.0):
@@ -513,6 +542,9 @@ def move_seconds(v, default=2.0, lo=0.3, hi=10.0):
 
 
 # ====================================================================== Task 4: rosbag recording
+BAG_TERM_AFTER, BAG_KILL_AFTER = 15.0, 25.0     # a recorder gets 15 s to close its bag, not the 5 s of a node
+
+
 class BagError(Exception):
     """A refused recording request; `code` is the HTTP status."""
 
@@ -621,28 +653,41 @@ class BagRecorder:
             self._end(reason)
             proc = self._proc
         self.log(f'recording {self._name} stopping: {reason}')
-        stop_group(proc.pid, lambda t: self.log(f'bag: {t}'))      # SIGINT lets rosbag2 close the bag cleanly
+        # SIGINT lets rosbag2 close the bag cleanly; give it time before SIGTERM / SIGKILL
+        stop_group(proc.pid, lambda t: self.log(f'bag: {t}'), term_after=BAG_TERM_AFTER, kill_after=BAG_KILL_AFTER)
 
     def _watch(self, gen, proc):
+        fails = 0
         while True:
             time.sleep(self.poll)
-            with self._lock:
-                if gen != self._gen:
-                    return
-                if self._recording:
-                    self._size = _dir_mb(self._path)
-                rc = proc.poll()
-                if rc is not None:
+            try:
+                with self._lock:
+                    if gen != self._gen:
+                        return
                     if self._recording:
-                        self._end(f'recorder exited (code {rc})')
-                    self._size = _dir_mb(self._path)
+                        self._size = _dir_mb(self._path)
+                    rc = proc.poll()
+                    if rc is not None:
+                        if self._recording:
+                            self._end(f'recorder exited (code {rc})')
+                        self._size = _dir_mb(self._path)
+                        return
+                    reason = self.guard.check(self._size, self.free_mb()) if self._recording else None
+                fails = 0
+                if reason:
+                    try:
+                        self.stop(reason)
+                    except BagError:
+                        pass
+            except Exception as e:  # noqa: BLE001  (the guard thread must never die silently)
+                fails += 1
+                self.log(f'bag monitor error ({fails}): {type(e).__name__}: {e}')
+                if fails >= 3:                                   # cannot check the limits: do not record unguarded
+                    try:
+                        self.stop('recording monitor failed')
+                    except BagError:
+                        pass
                     return
-                reason = self.guard.check(self._size, self.free_mb()) if self._recording else None
-            if reason:
-                try:
-                    self.stop(reason)
-                except BagError:
-                    pass
 
     def status(self):
         with self._lock:
@@ -674,17 +719,36 @@ class BagRecorder:
             raise BagError(404, f'no bag {name}')
         shutil.rmtree(p)
 
-    def shutdown(self):
-        """Stop whatever runs (tests, bridge exit)."""
+    def shutdown(self, grace=5.0):
+        """Bridge exit / tests: SIGINT the recorder's group so rosbag2 closes the bag (metadata.yaml), wait `grace` s,
+        SIGKILL what is left. Without this the recorder (own session) would go on writing with nobody checking the limits."""
         with self._lock:
-            self._gen += 1
+            self._gen += 1                                       # the watcher thread ends
             proc = self._proc
-        if proc is not None and proc.poll() is None:
+            self._end('bridge exiting')
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            os.killpg(proc.pid, signal.SIGINT)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            proc.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            self.log(f'bag: recorder still running after {grace:.0f} s, SIGKILL')
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass
             proc.wait()
+
+
+def graceful_exit(teleop=None, bags=None, grace=5.0):
+    """What the bridge does when it ends: zero the wheels if we were driving, close the recording properly."""
+    if teleop is not None:
+        teleop.stop()
+    if bags is not None:
+        bags.shutdown(grace)
 
 
 # ====================================================================== Task 5: zone pictures

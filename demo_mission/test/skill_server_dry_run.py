@@ -218,7 +218,7 @@ def main():
 
     time.sleep(1.5)
     # ---- quick exploration: view pose (no docking), one picture read in the background ----
-    r = run('goto', 'zone_t view')
+    r = run('goto', 'zone_t view front')
     check('view pose: camera aimed, not docked', srv.arm_state == 'view' and srv.docked_at is None and srv.at_zone is None,
           f'{srv.arm_state} {srv.docked_at} {srv.at_zone}')
     run('scan_zone', 'glance zone_t', max_s=4.0)
