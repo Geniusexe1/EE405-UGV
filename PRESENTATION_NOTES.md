@@ -20,6 +20,223 @@ model running on the robot, executes the plan and speaks its progress.
 - Full mission with a place reference, a stack and a button press: 10 December.
 - 133 commits between 4 and 11 December; the code, the notes and every measurement below are in the repository.
 
+# Part A: system architecture
+
+Sections A1 to A11 describe the whole system as it stands. Part B (sections 2 onward) is the story of the
+problems and fixes.
+
+## A1. Hardware
+
+| Part | What it is | Facts that shaped the design |
+|---|---|---|
+| Robot | Hiwonder JetRover, four mecanum wheels | drives forward, sideways and turns; chassis 32 × 25 cm (measured) |
+| Computer | NVIDIA Jetson Orin Nano, 8 GB, 6 cores, JetPack R36.3 | the 8 GB is shared by the CPU and the GPU; this is the tightest resource |
+| Lidar | 2D, mounted 15.7 cm above the floor, facing backward in its own frame | sees only the front 210°; minimum range 15 cm, so it is blind within 7.5 cm of the body front; desks are 16.5 cm high, only 8 mm above it |
+| Camera | Orbbec Dabai depth camera on the wrist (link 4 of the arm), 640 × 360 colour and depth | it is the only camera, and it moves with the arm; depth is unusable closer than 25 cm |
+| Arm | 5 bus servos (joints 1 to 5) plus a gripper servo; 240° per servo over 1000 steps = 0.24° per step | reach at desk height about 38 cm from the robot centre; link lengths 12.9 cm + 12.9 cm + 16.7 cm to the fingertips |
+| Gripper | parallel jaws, one servo | open 120, closed 550; a reading under 524 after closing means a cube is held (506 to 514 with a cube, 530 to 548 on nothing) |
+| IMU | on the controller board, mounted upside down | the transform tree handles it |
+| Odometry | **open-loop**: integrates the commanded speed | no wheel feedback reaches the position estimate, so commands must stay within what the motors can do |
+| Battery | 3-cell lithium pack, 12.6 V full | under about 10 V the arm sags and servos stop answering |
+| Audio | no microphone, no usable speaker | the laptop records and plays; the robot recognises and synthesises |
+
+**The arena:** 2.5 × 3.9 m, three zones built as alcoves, each with a 20 × 31 cm desk 16.5 cm high, one A4
+picture on the back wall (one of nine: cat, dog, apple, bicycle, zebra, airplane, bird, cow, horse), and some of:
+three cubes (29 × 29 × 30 mm; red, green, blue), a red button (4 cm tall, 8 cm wide), a box 30 × 20 × 6.35 cm
+with a 36 × 38 mm opening.
+
+## A2. Software stack
+
+| Layer | What we use | Version / size |
+|---|---|---|
+| Middleware | ROS 2 Humble, Python and C++ nodes | robot on ROS domain 11; simulator on 50; tests on 42, 77, 87 so they can never move the robot |
+| Navigation | Nav2: AMCL localisation (omni motion model, 500 to 2000 particles), MPPI controller (omni, 20 Hz, 700 sampled paths × 56 steps of 0.05 s = 2.8 s look-ahead), voxel costmaps | vendor package, our parameters and one C++ plugin |
+| Mapping | slam_toolbox, map saved once | 49 × 77 cells at 5 cm |
+| Cube detection | YOLOv8s-pose (Ultralytics 8.3.97, PyTorch 2.4.0 on the GPU) | 23 MB, 3 classes, 4 keypoints per cube |
+| Picture, button, hole recognition | Gemini Flash (online, the only online model allowed), stock YOLOv8s as the offline fallback for pictures | 1 to 2 frames per zone |
+| Planner | fine-tuned Qwen3-4B (4-bit, 2.5 GB) served by ollama 0.40.18; Gemini Flash second; command rules last | about 8 tokens per second on this GPU |
+| Speech in | whisper.cpp 1.9.6, model base.en, on the GPU | about 0.5 s per command |
+| Speech out | piper 1.2.0, voice en_US-lessac-medium | about 0.3 s per sentence |
+| Vision maths | OpenCV 4.10, NumPy | our own kinematics, no MoveIt |
+
+**Our code** (all written during the project):
+
+| Package | Lines | What |
+|---|---|---|
+| `demo_mission/` nodes and libraries | 8,300 in 15 files | skills, mission, planner, world model, vision, speech |
+| `demo_mission/scripts` | 3,550 in 23 files | calibration, exams, recorders, dataset generator, control bridge |
+| `demo_mission/test` | 1,600 in 5 files | 63 unit tests plus dry runs |
+| `team5_sim/` | 1,590 in 9 files | the simulator |
+| `yolo_detector/` node and tools | 1,240 in 11 files | detector node, synthetic data, training, exam |
+| `team5_nav_plugins/` | 180 (C++) | the MPPI axis-alignment critic |
+
+The largest single files: `skills_impl.py` 2,330 lines (all manipulation), `llm_planner.py` 1,320,
+`skill_server.py` 950 (docking and skill services).
+
+## A3. The big picture
+
+```
+                     LAPTOP                                  ROBOT (Jetson Orin Nano, headless)
+ ┌───────────────────────────┐   HTTP 8765 (voice in)   ┌──────────┐  command   ┌─────────────────┐
+ │ microphone  ─────────────────────────────────────────▶│ asr_node │───────────▶│ mission_manager │
+ │ speaker     ◀───────────────── HTTP 8766 (voice out) ─│ tts_node │◀── say ────│  state machine  │
+ │ control panel ◀──────────────▶ HTTP 8770 (bridge) ────────────────────────────▶│                 │
+ └───────────────────────────┘                                                    └───┬─────────┬───┘
+                                                                         plan request │         │ skill calls
+                                                              ┌───────────────────────▼──┐   ┌──▼────────────┐
+                                                              │ llm_planner              │   │ skill_server  │
+                                                              │ model → validator → rules│   │ goto scan pick│
+                                                              └───────────▲──────────────┘   │ place press   │
+                                                                          │ world model      └──┬───┬───┬────┘
+      ┌──────────────┐  cubes   ┌──────────────────┐  items   ┌───────────┴──────┐  Nav2 goal │   │   │ servo commands
+      │ yolo detector │─────────▶│ skills (scan)    │─────────▶│ world_model_node │◀───────────┘   │   ▼
+      └──────▲───────┘          │                  │          └──────────────────┘   look poses   │  arm + gripper
+             │ colour image      │   vlm_detector   │◀── picture / button / hole (Gemini Flash)    │
+      ┌──────┴───────┐          └──────────────────┘                                               ▼
+      │ wrist camera  │── depth ─▶ depth_obstacles ─▶ ┌──────────────────────────────┐  speed  ┌──────────────┐
+      └──────────────┘                                │ Nav2: AMCL + costmaps + MPPI  │────────▶│ wheel_limiter │─▶ motors
+      lidar ──────────────────────────────────────────▶│ (saved map + lidar + camera)  │         └──────────────┘
+                                                        └──────────────────────────────┘
+```
+
+Three design rules hold the system together:
+
+1. **Every capability is a skill behind one service type.** `goto`, `scan_zone`, `pick`, `place_on`,
+   `press_button` each take one string and return success plus a sentence. The planner, the mission manager,
+   a person at a terminal and the control panel all use the same seven calls.
+2. **Custom data is JSON in a plain string message.** No custom message types had to be built, so three
+   people could work in parallel against a written interface contract (`NODE_MAP.md`).
+3. **The language model only plans.** Exploration is scripted, every plan is checked by code before the
+   robot moves, and every skill checks its own result.
+
+## A4. The nodes
+
+| Node | Job | Main inputs | Main outputs |
+|---|---|---|---|
+| `mission_manager` | the state machine: listen, explore, plan, execute, recover, go home | command text, world model | skill calls, plan requests, speech, mission state |
+| `llm_planner` | command + world model → checked list of skill calls | plan request | plan or a spoken reason why not |
+| `skill_server` | the seven skills; docking; arm safety; stop | Nav2, lidar, map, cube detections, joint states | wheel speeds while docking, servo commands, position resets |
+| `world_model_node` | merges detections into one list of things with positions | detections | the world model (latched) |
+| `vlm_detector` | one camera frame → picture, button, hole with map positions | colour and depth image | detections |
+| `yolo_pose_node` | every camera frame → cubes with colour, position, orientation | colour image | cube list |
+| `depth_obstacles` | depth image → thin obstacle cloud for the rear | depth image, arm pose | obstacle points at 8 Hz |
+| `wheel_limiter` | keeps every wheel within its speed limit, slows near the goal | Nav2 speed command, path | motor speed command |
+| `asr_node` | speech → text (HTTP from the laptop) | WAV upload | command text |
+| `tts_node` | text → speech (HTTP to the laptop) | sentence | WAV, "done" signal |
+| `zone_recorder` | records zone poses and reference lidar scans | AMCL pose, lidar | `arena_zones.yaml`, scan files |
+| `panel_bridge` | HTTP bridge for the laptop control panel | status, logs, camera | commands, stop, bring-up |
+
+## A5. Perception: how the robot knows what is where
+
+**Cubes (local, every frame).**
+1. YOLOv8s-pose finds each cube and four keypoints on its top face, with a colour class.
+2. A colour check on the pixels inside the keypoints overrides the class when it is clear (red = hue up to
+   20 or from 160; a 70 % majority of the coloured pixels is enough). A black patch is rejected.
+3. **Position without depth:** the line of sight through the cube's centre is intersected with the plane the
+   cube top must lie in (desk height + 3 cm per level). The camera pose comes from the arm's joint angles.
+   Depth is only used to decide the stack level, and only beyond 25 cm.
+4. During a scan the arm visits six look poses. Detections are clustered; a cube counts with confidence of
+   at least 0.5, or with 10 or more detections at 0.3 or better. Cubes further than 50 cm are ignored.
+   Red detections at the button are dropped. At the start of a mission at most one cube per desk is kept.
+5. Stack level: a colour whose detections from different look poses agree clearly better at level 2 or 3,
+   and that has another cube under that spot, is a stacked cube.
+
+**Pictures, button, hole (online, once or twice per zone).** One frame goes to Gemini Flash, which returns
+labelled boxes. The box centre plus depth gives a map position. Several Flash models are asked in a staggered
+way with a 22 s deadline; the stock detector on the robot is the offline fallback for the picture.
+
+**The hole box** is recognised without any model: a truly black four-sided patch in a bright plain surface.
+
+**World model.** One entry per thing, in map coordinates, with the zone it belongs to. One cube per colour.
+A cube seen 5 cm or more from its stored place replaces the old entry; a cube the robot placed itself keeps
+its height; a cube put in the hole is flagged.
+
+## A6. Getting around
+
+| Stage | Method | Accuracy |
+|---|---|---|
+| Global position | AMCL on the saved map | centimetres, occasionally much worse |
+| Driving | Nav2 with the MPPI controller on a costmap of saved map + lidar + rear camera | stops at a staging pose 10 cm clear of everything |
+| Approach | straight creep on AMCL, stopping 4 cm short | 1 mm to 4 cm |
+| Final position | lidar scan matched to the scan saved when the zone was recorded (ICP), in move-stop-measure steps | under 5 mm and 0.6° |
+| Afterwards | AMCL is reset to the known zone pose | stops error building up over a mission |
+
+Speed path: Nav2 → velocity smoother → `wheel_limiter` → motors, limited to 0.5 m/s and 1.0 rad/s overall and
+0.52 m/s per wheel, slowing to 0.08 m/s within 10 cm of the goal. While a cube is held the robot's outline
+used for planning grows a tail at the back, because the gripper sticks out behind the chassis.
+
+## A7. Manipulation
+
+- **Kinematics:** our own forward and inverse kinematics for the 5-joint arm (no MoveIt). The tool points down
+  and may lean 0 to 50° away from the robot; beyond about 22 cm of reach it has to lean.
+- **Corrections applied to every arm command, in this order:** the calibration map (3D, from 14 measured
+  points, residual 2.4 mm mean); the elbow offset of 3.7°; the grab offset (9 mm back, 15 mm down).
+- **Pick:** take a close-up of the cube → aim at its top-face centre, gripper turned to the cube's angle →
+  descend, close, check the gripper reading → if it missed, take a new close-up and aim from the colour blob
+  instead of the detector → lift.
+- **Place on a cube:** turn the held cube to the target's angle, release 4 mm above it, then look: the colour
+  at the new top face decides whether the stack holds (and a distance limit of 2.9 cm).
+- **Press the button:** close-up, then press 22 mm into a button of known height and hold for one second.
+- **Into the hole:** relative, by camera (section 11).
+- **Safety:** every joint path is checked against the robot's own body and the floor; poses stay inside the
+  servo range; one skill at a time; stop never moves the arm.
+
+## A8. Thinking
+
+**Mission state machine:** `IDLE → LISTENING → EXPLORING → PLANNING → EXECUTING → DONE / FAILED`, with
+`CANCELLED` from anywhere. The robot returns to its start pose after every mission, including failed ones.
+
+**Planning pipeline, in order of trust:**
+1. Rules first: if the command names a cube colour, picture, hole or button that is not in the world, the
+   robot says so and no model is called. Cubes named by place ("the cube at the cat") are resolved to colours.
+2. The local model writes a plan as JSON.
+3. The validator simulates it step by step: where the robot is, what the gripper holds, what stands on what,
+   whether each target exists. It also compares the result with what the command asked for.
+4. Automatic repair: missing drives to the right zone and missing unstack steps are inserted.
+5. A rejected plan goes back to the model once with the reason. Then Gemini Flash. Then the command rules
+   write the plan themselves.
+
+**Recovery during execution:** a failed stack is rescanned and retried up to twice; any other failed step
+makes the robot put down what it holds, rescan and plan the whole command again from the real world, up to
+twice; a zone that could not be reached during exploration gets a second try before planning.
+
+## A9. Talking to people
+
+- Voice in and out run through the laptop over HTTP (ports 8765 and 8766); the robot needs no audio hardware.
+- The recogniser is primed with the nine picture names and corrects common mishearings ("zone three" → zone 3,
+  "red queue" → red cube).
+- The robot speaks the plan summary, each step, and the reason when it cannot do something.
+- A control bridge (port 8770, 64 MB) lets a panel on the laptop start and stop everything, send commands,
+  show the planner's reasoning and the mission state, set the map position and stop the robot.
+
+## A10. Resource budget on the Jetson
+
+| Item | Measured |
+|---|---|
+| Total memory | 7.6 GB, shared by CPU and GPU |
+| Planner model loaded | 2.77 GB, entirely on the GPU |
+| Free while the planner is loaded and the whole stack runs | about 260 MB |
+| Control bridge | 64 MB, under 1 % CPU |
+| CPU while a mission runs (10 December, 6 cores) | cube detector 62 %, navigation 58 %, skill server 49 %, camera driver 37 %, vision node 33 % of one core each |
+| Desktop tools on the robot (remote desktop, VS Code) | about 85 % of one core: closed during runs |
+| Disk | 58 GB, 98 % full; no room for a third model |
+
+The model is loaded on demand for planning and unloaded after two minutes, which is why it fits at all.
+Planning happens while the robot stands still.
+
+## A11. How we tested
+
+- **63 unit tests**: planner validator and rules, world model merging, arm geometry, the hole logic on
+  synthetic images.
+- **Dry runs** of the skill server and of a whole mission against mock skills, on separate ROS domains.
+- **The simulator** runs the real navigation and mission code with a simulated robot: six missions, zero
+  collisions in the final runs, nine bugs found before the hardware did.
+- **Exams:** 26 planner commands; 26 real camera frames for the cube detector; 405 generated speech clips.
+- **On the robot:** a written hardware test plan, one skill at a time, then full missions; recordings of
+  camera, arm angles and logs for every difficult case.
+
+# Part B: problems, measurements and fixes
+
 ## 2. Driving speed: the hidden 0.2 m/s cap
 
 **Problem.** Navigation was slow and the robot's position estimate drifted. Nav2 asked for up to 0.8 m/s but
