@@ -726,6 +726,10 @@ class Manipulation:
             return False, f'hole: no camera pose for the box top at ({prior[0]:.2f}, {prior[1]:.2f})'
         hole, hmsg = self._find_hole(prior, top)
         if hole is None:
+            # the box does not sit exactly where its geometry says (12-12 03:25: opening ~5 cm to the side,
+            # "hole not found ... looked near (0.28, 0.00)"): anywhere in this picture will do
+            hole, hmsg = self._find_hole(prior, top, max_dist=0.15)
+        if hole is None:
             self.arm_default()
             return False, f'hole not found on the box top ({hmsg}; looked near ({prior[0]:.2f}, {prior[1]:.2f}) from {src})'
         hc, hyaw, hsize = hole

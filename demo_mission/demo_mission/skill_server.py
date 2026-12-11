@@ -1017,7 +1017,7 @@ class SkillServer(Node):
             moved, wm = self.wall_drive(target=ref)
             notes.append(f'to the recorded wall reading {ref * 100:.1f} cm: ' + (wm if moved is not None else f'NOT possible ({wm})'))
             if moved is not None:
-                return '; '.join(notes)
+                return '; '.join(notes + self.centre_on_opening(ref))
         if need > 0.005:
             moved, wm = self.wall_drive(min(need, 0.30))
             if moved is None:                            # no wall in the depth image: plain odometry
@@ -1026,7 +1026,52 @@ class SkillServer(Node):
                 notes.append(f'{need * 100:.1f} cm forward by odometry ({wm}): {m}')
             else:
                 notes.append(wm)
-        return '; '.join(notes)
+        return '; '.join(notes + self.centre_on_opening(None))
+
+    def centre_on_opening(self, ref):
+        """Sideways: put the robot in front of the box OPENING (the box does not sit in the middle of the desk).
+        Rest-pose picture -> where the opening is to the left / right -> slide sideways, look once more; then the
+        wall distance is put right again (ref = recorded reading). Returns notes for the goto message."""
+        notes = []
+        top = self.manip.table_height + float(self.manip.p['hole_box_height'])
+        slid = 0.0
+        for _ in range(2):
+            if self.aborted():
+                break
+            try:
+                self.manip._move(arm.pulses_to_q(DEFAULT_PULSES), 1.0)
+            except RuntimeError as e:
+                notes.append(f'arm: {e}')
+                break
+            time.sleep(0.6)
+            seen, _m = self.manip._box_in_view()
+            if not seen:
+                notes.append('opening not in view from the rest pose: not centred sideways')
+                break
+            hit = arm.ray_floor_hit(arm.fk(self.manip.io.joints(), 'cam'),
+                                    np.linalg.inv(arm.CAM_K) @ np.array([*self.manip._box_px, 1.0]), top)
+            if hit is None:
+                break
+            y = float(hit[1])
+            if abs(y) < 0.015 or abs(y) > 0.10:
+                notes.append(f'opening {y * 100:+.1f} cm to the left' + ('' if abs(y) < 0.015 else ': too far to slide'))
+                break
+            T = abs(y) / 0.06                              # slide sideways (the base is omni), then look again
+            tw = Twist()
+            tw.linear.y = 0.06 if y > 0 else -0.06
+            t_end = time.monotonic() + T
+            while time.monotonic() < t_end and not self.aborted():
+                self.cmd.publish(tw)
+                time.sleep(0.05)
+            self.stop()
+            time.sleep(0.3)
+            slid += y
+            notes.append(f'opening {y * 100:+.1f} cm to the left: slid sideways')
+        if abs(slid) > 0.0 and ref is not None and not self.aborted():
+            moved, wm = self.wall_drive(target=ref)
+            if moved is not None and abs(moved) > 0.004:
+                notes.append('wall distance put right again: ' + wm)
+        return notes
 
     def detect_layout(self, zone):
         """'box' if the lidar no longer sees the back wall straight ahead (desk rotated, hole box on it), else
