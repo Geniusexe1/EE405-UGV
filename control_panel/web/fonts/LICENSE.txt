@@ -1,0 +1,5 @@
+Vendored latin-subset woff2 files from Google Fonts, all under the SIL Open Font License 1.1
+(https://openfontlicense.org):
+- Archivo, Archivo Narrow: Copyright The Archivo Project Authors (Omnibus-Type)
+- Chakra Petch: Copyright Cadson Demak
+- Manrope: Copyright The Manrope Project Authors (Mikhail Sharanda)

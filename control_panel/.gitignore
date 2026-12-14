@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+logs/
+sessions/
+exports/
+recordings/
+test/calls.jsonl
+test/cfg.json
+test/fake.log
+test/screenshot.png
+docs/shot_*.png
+.superpowers/

@@ -8,6 +8,7 @@
 !/yolo_detector/
 !/manipulation_experiment/
 !/LLM_Planning/
+!/control_panel/
 !/navigation/
 /navigation/*
 !/navigation/config/
