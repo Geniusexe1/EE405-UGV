@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Team 5 robot panel</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%2714%27 fill=%27%23f2c200%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%279.5%27 fill=%27%23e8590c%27/%3E%3C/svg%3E">
+<link rel="preload" href="fonts/Archivo-400_800.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/ChakraPetch-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="vendor/xterm.min.css">
+<link rel="stylesheet" href="css/panel.css">
+<!-- vendored, pinned: xterm 5.3.0 + fit addon 0.8.0 (Console), Chart.js 4.4.1 (Stats). Classic scripts, before the modules. -->
+<script src="vendor/xterm.min.js"></script>
+<script src="vendor/xterm-addon-fit.js"></script>
+<script src="vendor/chart.umd.min.js"></script>
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+<div class="app" id="app">
+
+  <!-- banners: connection, battery, token -->
+  <div class="banners" id="banners" aria-live="polite"></div>
+
+  <!-- ===== instrument strip ===== -->
+  <header class="top">
+    <div class="ident">
+      <div class="brand">Team 5 mobile manipulator</div>
+      <div class="lcd" id="lcd" role="status" aria-live="polite">
+        <span class="lcd-state" id="lcd-state">Offline</span>
+        <small id="lcd-sub">Waiting for the robot</small>
+      </div>
+    </div>
+    <div class="gauges">
+      <div class="gauge" id="g-batt"><span>Battery</span><b id="g-batt-v">–</b><i class="bar"><i id="g-batt-bar"></i></i></div>
+      <div class="gauge"><span>Plan time</span><b id="g-plan">–</b></div>
+      <div class="gauge"><span>Mission</span><b id="g-mtime">00:00</b></div>
+      <div class="gauge" id="g-rec"><span>Recording</span><b id="g-rec-v">off</b></div>
+    </div>
+    <button class="voice" id="speech" type="button" aria-pressed="true" title="The robot’s voice plays on this laptop. Click to mute.">
+      <i class="spk-ico" aria-hidden="true"></i><b>Voice on</b>
+    </button>
+    <button class="conn" id="conn" type="button" title="Robot connection: address, SSH password, restart bridge" aria-haspopup="dialog" aria-expanded="false">
+      <i class="dot"></i><span class="conn-state" id="conn-state">Connecting</span><small id="conn-host"></small>
+    </button>
+    <button class="quit" id="quit" type="button" title="Close the panel on this laptop (the robot keeps running)" aria-haspopup="dialog" aria-expanded="false">Quit panel</button>
+    <button class="stop" id="stop" type="button" title="Stop the robot now (Esc)" aria-keyshortcuts="Escape">
+      <span>STOP</span><small>Esc</small>
+    </button>
+  </header>
+
+  <!-- ===== tab panels (modules fill them) ===== -->
+  <main class="tabpanels" id="tabpanels"></main>
+
+  <!-- ===== tab bar ===== -->
+  <nav class="tabbar" aria-label="Panel sections">
+    <div class="tabs" id="tabs" role="tablist"></div>
+    <div class="tabbar-right">
+      <span class="kbd-hint" id="kbd-hint">Esc stop · 1–7 tabs · / command · P present · WASD drive</span>
+      <button class="present-btn" id="present" type="button" aria-pressed="false" title="Presentation mode (P)">Presentation <kbd>P</kbd></button>
+    </div>
+  </nav>
+</div>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
+</body>
+</html>
