@@ -1213,7 +1213,7 @@ class Planner:
                             if err is None:
                                 if notes:
                                     self.log(f'[{be.name}] repaired: ' + '; '.join(notes))
-                                return True, {'plan': plan, 'say': say or 'Starting the task.', 'backend': be.name,
+                                return True, {'plan': plan, 'say': say or 'Starting the task.', 'backend': be.name, 'resolved': resolved,
                                               'attempts': attempt + 1, 'round': rnd + 1, 'notes': notes,
                                               'latency_s': round(time.time() - t0, 2)}
                     self.log(f'[{be.name}] invalid: {err}')
@@ -1229,7 +1229,7 @@ class Planner:
                 plan, why = rule_plan(command, world, robot_zone)
                 if plan:
                     self.log('[rules] all LLM attempts failed; plan written by the command rules')
-                    return True, {'plan': plan, 'say': 'Okay, I know what to do.', 'backend': 'rules', 'attempts': 0,
+                    return True, {'plan': plan, 'say': 'Okay, I know what to do.', 'backend': 'rules', 'attempts': 0, 'resolved': resolved,
                                   'notes': ['LLM failed: ' + '; '.join(errors[-2:])],
                                   'latency_s': round(time.time() - t0, 2)}
                 if rnd == 0:

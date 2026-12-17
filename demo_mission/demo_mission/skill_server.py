@@ -620,7 +620,9 @@ class SkillServer(Node):
             allp = np.vstack([hit['pts'], cl])
             allp = allp[np.unique(np.round(allp / 0.02).astype(int), axis=0, return_index=True)[1]]
             cen2 = np.median(allp, axis=0)
-            hit['pts'] = allp[np.hypot(allp[:, 0] - cen2[0], allp[:, 1] - cen2[1]) < 0.13]
+            # no fatter than the obstacle can be (16.5 x 8 cm: 9.2 cm from its middle to a corner). 19:40: a blob
+            # 26 cm across closed the 29 cm opening beside it in the route planner's map
+            hit['pts'] = allp[np.hypot(allp[:, 0] - cen2[0], allp[:, 1] - cen2[1]) < 0.095]
             hit['c'], hit['hits'], hit['last'] = cen2, hit['hits'] + 1, now
         self.obst_cands = [o for o in self.obst_cands if o['hits'] >= 6 or now - o['last'] < 30.0]
         best = max(self.obst_cands, key=lambda o: o['hits'], default=None)
@@ -816,8 +818,61 @@ class SkillServer(Node):
         self.stop()
         return True, f'drove {dist * 100:.0f} cm straight through an opening {wtxt} ({"; ".join(log) or "lined up"})'
 
+    def gate_on_route(self, gx, gy):
+        """Does the route to (gx, gy) pass right by the REMEMBERED obstacle (through the opening beside it)?
+        Then return the place to line up from: (x, y, yaw) on the route 50 cm before the point where it is nearest
+        to the obstacle, facing along the route. None = no obstacle known, no route, or the route keeps clear."""
+        o = self.obst
+        if o is None or not self.squeeze_on or self.dry_run:
+            return None
+        try:
+            if not self.route_cli.wait_for_server(timeout_sec=1.0):
+                return None
+            g = ComputePathToPose.Goal()
+            g.goal.header.frame_id = 'map'
+            g.goal.header.stamp = self.get_clock().now().to_msg()
+            g.goal.pose.position.x, g.goal.pose.position.y = float(gx), float(gy)
+            g.goal.pose.orientation.w = 1.0
+            g.use_start = False
+            send = self.route_cli.send_goal_async(g)
+            if not wait_future(send, 3.0) or not send.result().accepted:
+                return None
+            res = send.result().get_result_async()
+            if not wait_future(res, 4.0):
+                return None
+            P = np.array([[q.pose.position.x, q.pose.position.y] for q in res.result().result.path.poses])
+        except Exception as e:  # noqa: BLE001
+            self.get_logger().warn(f'[gate] no route ({e})')
+            return None
+        if len(P) < 8:
+            return None
+        d = np.hypot(P[:, 0] - o['c'][0], P[:, 1] - o['c'][1])
+        k = int(np.argmin(d))
+        if d[k] > 0.42:                               # the route keeps clear of the obstacle
+            return None
+        seg = np.hypot(np.diff(P[:, 0]), np.diff(P[:, 1]))
+        along = np.concatenate([[0.0], np.cumsum(seg)])
+        if along[k] < 0.25:                           # already at / past it
+            return None
+        i = int(np.searchsorted(along, max(0.0, along[k] - 0.50)))
+        j = min(len(P) - 1, int(np.searchsorted(along, along[i] + 0.25)))
+        yaw = math.atan2(P[j, 1] - P[i, 1], P[j, 0] - P[i, 0])
+        return float(P[i, 0]), float(P[i, 1]), float(yaw)
+
     def nav_squeeze(self, x, y, yaw, near_cb=None, near_dist=0.6):
         """nav_to; when Nav2 gets stuck on the way, squeeze through the opening ahead and ask Nav2 again (twice at most)."""
+        # KNOWN obstacle on the way: do not let Nav2 find out by itself (19:42: it slid along the wall to the
+        # point nearest to the goal and stood there). Drive to the spot 50 cm before the opening, line up, go through.
+        gate = self.gate_on_route(x, y)
+        if gate is not None:
+            self.get_logger().warn(f'[goto] the route passes the remembered obstacle: lining up at ({gate[0]:.2f}, {gate[1]:.2f}) first')
+            ok_g, m_g = self.nav_to(gate[0], gate[1], gate[2])
+            if self.aborted():
+                return False, 'stopped'
+            ok_s, m_s = self.squeeze(x, y)
+            self.get_logger().info(f'[squeeze] {m_s} (line-up spot: {m_g})')
+            if self.aborted():
+                return False, 'stopped'
         ok, msg = self.nav_to(x, y, yaw, near_cb=near_cb, near_dist=near_dist)
         for _ in range(3):
             if ok or self.aborted() or not self.squeeze_on or self.dry_run:

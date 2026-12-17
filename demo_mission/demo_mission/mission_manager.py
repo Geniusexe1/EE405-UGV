@@ -165,7 +165,7 @@ class MissionManager(Node):
         self.speak_progress = p('speak_progress', True).value
         self.return_home = p('return_home', True).value    # back to the start pose after EVERY mission (user 12-08)
         self.place_retries = int(p('place_retries', 2).value)   # re-stack attempts when a stack is not verified
-        self.replans = int(p('replans', 2).value)   # after a failed step: put the cube down, look again, plan again
+        self.replans = int(p('replans', 3).value)   # after a failed step: put the cube down, look again, plan again
         # quick exploration (user 2026-12-11): one picture per zone from ~30 cm back, read by Gemini while the
         # robot drives on; a zone gets its close scan (positions) only when the plan first works there
         self.quick_explore = p('quick_explore', True).value
@@ -418,6 +418,27 @@ class MissionManager(Node):
             elif skill == 'goto':
                 self.robot_zone = None
             ok, msg = self.call_skill(skill, arg)
+        # THE MISSION COMES FIRST (user 2026-12-17): before giving a step up, start over from somewhere better.
+        if not ok and skill == 'goto' and arg != 'home' and ' view' not in arg and not self.dry_run:
+            # could not get there: the map position may have drifted. Home has its own laser reference: go there,
+            # get re-anchored, try again (twice)
+            for n in range(2):
+                if self.cancel_evt.is_set():
+                    raise Cancelled()
+                self.get_logger().warn(f'goto({arg}) failed ({msg[:100]}) -> home first, then again ({n + 1}/2)')
+                self.say('I will start again from home.')
+                self.call_skill('goto', 'home')
+                ok, msg = self.call_skill('goto', arg)
+                if ok:
+                    break
+        if not ok and skill == 'pick' and self.robot_zone and self.robot_zone.startswith('zone_') and not self.dry_run:
+            # still no grip: back off, dock afresh, look at everything again, pick once more
+            zone = self.robot_zone
+            self.get_logger().warn(f'pick({arg}) failed ({msg[:100]}) -> backing off, docking again, detailed scan')
+            self.say(f'Let me look at the {arg} cube from further back.')
+            if self.call_skill('goto', f'{zone} view')[0] and self.call_skill('goto', zone)[0]:
+                self.call_skill('scan_zone', 'detail')
+                ok, msg = self.call_skill('pick', arg)
         if not ok:
             raise MissionFailed(f'{skill}({arg}) failed: {msg}')
         if skill == 'pick':
@@ -431,6 +452,7 @@ class MissionManager(Node):
     # ------------------------------------------------------------------ mission
     def run_mission(self, cmd):
         self.status.update(command=cmd, step=0, n_steps=0, current='', plan=[], detail='')
+        self.cmd_resolved = None
         try:
             self.say(f'Okay: {cmd}')
             if not self.skip_explore:
@@ -609,6 +631,24 @@ class MissionManager(Node):
         self.run_skill('scan_zone', 'quick' if zone in self.placed_zones else 'explore quick')
         self.scanned.add(zone)
         time.sleep(self.world_settle_s)
+
+        def missing():
+            return [str(it.get('label')) for it in (self.world or {}).get('items', [])
+                    if it.get('zone') == zone and str(it.get('label', '')).startswith('cube_') and it.get('x') is None
+                    and str(it.get('label'))[5:] != self.held]
+        # the picture showed a cube here and the close look does not find it: do not drop it yet (user 12-17).
+        # 1. all five looks; 2. back off, dock afresh, all five looks again
+        if missing():
+            self.get_logger().warn(f'{missing()} seen in the picture of {zone}, not in the close look: detailed scan')
+            self.say('Looking more carefully.')
+            self.call_skill('scan_zone', 'detail')
+            time.sleep(self.world_settle_s)
+        if missing():
+            self.get_logger().warn(f'{missing()} still not found: backing off and docking again')
+            self.say('Let me look from further back.')
+            if self.call_skill('goto', f'{zone} view')[0] and self.call_skill('goto', zone)[0]:
+                self.call_skill('scan_zone', 'detail')
+                time.sleep(self.world_settle_s)
         for it in list((self.world or {}).get('items', [])):
             lab = str(it.get('label', ''))
             if it.get('zone') == zone and lab.startswith('cube_') and it.get('x') is None and lab[5:] != self.held:
@@ -623,6 +663,9 @@ class MissionManager(Node):
         n = len((self.world or {}).get('items', []))
         self.set_state('PLANNING', detail=f'planning with {n} world items')
         self.say('Let me think.')
+        # re-plans use the command as it was understood the FIRST time ("the cube at the bird" = the green cube):
+        # once that cube has been carried away, "the cube at the bird" no longer means anything (12-17)
+        cmd = getattr(self, 'cmd_resolved', None) or cmd
         req = SetString.Request(data=json.dumps({'command': cmd, 'world': self.world or {},
                                                  'robot_zone': self.robot_zone or 'home'}))
         t = time.time()
@@ -641,6 +684,8 @@ class MissionManager(Node):
             raise MissionFailed(f'planning failed: {out.get("error", r.message)}')
         if self.cancel_evt.is_set():
             raise Cancelled()
+        if out.get('resolved'):
+            self.cmd_resolved = out['resolved']
         return out['plan'], out.get('say', '')
 
     def go_home(self):
