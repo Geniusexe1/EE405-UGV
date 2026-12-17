@@ -148,7 +148,7 @@ PARAMS = {
                                  # fingertips brushed the box (user 12-11: the gripper must not touch it)
     'hole_max_shift': 0.09,    # m, refuse a relative move longer than this (something was measured wrong)
     'release_pulse': 330,      # gripper pulse to release (not fully open: don't knock neighbours)
-    'press_depth': 0.032,      # m (0.022 until 12-17, user: 1 cm deeper), tcp target below the button's top (real button is stiff, ~1 mm travel: the servos push
+    'press_depth': 0.034,      # m (12-18 user: lower; the 0.032 of 12-17 never ran, skill_server's default 0.022 overrode it), tcp target below the button's top (real button is stiff, ~1 mm travel: the servos push
                                # harder the deeper the target; 4 mm did not click, 20 mm did on hardware 2026-12-05)
     'button_top_bias': 0.0,    # m added to the VLM button z if the depth-image top isn't available (VLM z is noisy +-9 mm)
     'button_default_h': 0.02,
@@ -1935,6 +1935,19 @@ class Manipulation:
                 # this scan is done from higher up (the low ones drive the gripper into the box).
                 self._sleep(self.p['settle'])
                 box_seen, bmsg = self._box_in_view()
+                was_box = self.zone_surface.get(zone or '_here') == 'box'
+                if box_seen and not was_box:
+                    # 2026-12-18: something dark on a plain desk (a sleeve or hand in view) passed for the opening;
+                    # the cube was then handled 6 cm too high. Past scans: the real box had the dark opening AND
+                    # Gemini's "hole" 43 times of 44; each false alarm had only ONE of the two. So a box is new
+                    # here only when Gemini, asked on this same view, also sees a hole. No answer from Gemini =
+                    # box (the raised looks are the safe ones).
+                    vd0, m0 = self._call_vlm(zone)
+                    if isinstance(vd0, list) and not any(isinstance(d_, dict) and d_.get('label') == 'hole' for d_ in vd0):
+                        box_seen = False
+                        notes.append(f'a dark shape was seen from the rest pose ({bmsg}) but Gemini sees no hole: not the hole box')
+                    elif isinstance(vd0, list):
+                        hole_seen = True
                 if box_seen:
                     notes.append(f'hole box seen from the rest pose ({bmsg}): scanning from higher up')
                     self.zone_surface[zone or '_here'] = 'box'
@@ -1998,6 +2011,17 @@ class Manipulation:
         # close look here is something else (2026-12-17 20:59, zone_2: a screw recess in the desk top; the red cube
         # was then treated as standing on a 6 cm box and "place_on cube_red" was out of reach). The black opening
         # seen from the rest pose (box_seen) still counts.
+        if hole_seen and not box_seen and self.zone_surface.get(zone or '_here') != 'box' and not self.dry_run:
+            # Gemini alone, on a desk not known as the box desk, with no black opening seen from the rest pose:
+            # 8 past cases, 7 of them false (screw recess in the desk top; 12-18 zone_2: the blue cube was grabbed
+            # at 6 cm above the desk, twice). Not believed.
+            hole_seen = False
+            notes.append('Gemini reports a hole, but no black opening was seen from the rest pose: ignored')
+            try:
+                if zone and self.wm_remove.service_is_ready():
+                    self.wm_remove.call_async(SetString.Request(data=f'{zone}:hole'))
+            except Exception:  # noqa: BLE001
+                pass
         if hole_seen and not box_seen and zone:
             w_items = (self.world or {}).get('items', []) if isinstance(self.world, dict) else []
             other = next((it.get('zone') for it in w_items if it.get('label') == 'hole' and it.get('zone')
