@@ -626,12 +626,8 @@ class SkillServer(Node):
         # fit the map, and what was learnt is dropped when the position turns out to be wrong.
         fit = self.map_fit()
         if fit is not None and fit < 0.4:
-            self._obst_badfit = getattr(self, '_obst_badfit', 0) + 1
-            if self._obst_badfit >= 6 and (self.obst is not None or self.obst_cands):
-                self.get_logger().warn(f'[obstacle] only {fit:.0%} of the lidar fits the map: memory cleared')
-                self.obst_cands, self.obst, self.obst_empty = [], None, 0
-            return
-        self._obst_badfit = 0
+            return          # no clearing: while the robot turns the fit drops to 16-24 % for a moment (run 00:47,
+            #                 the memory was wiped twice mid-drive); a wrong map position simply teaches nothing
         rx, ry, ryaw = self.robot_pose()
         c, s_ = math.cos(ryaw), math.sin(ryaw)
         keep = np.hypot(sp[0], sp[1]) < 1.8
@@ -1331,6 +1327,12 @@ class SkillServer(Node):
                 return z_
         return None
 
+    def zone_seen(self, zone):
+        """The world model holds something of this zone (picture, cube, button): it has been looked at."""
+        world = getattr(self.manip, 'world', None)
+        items = world.get('items', []) if isinstance(world, dict) else []
+        return any(it.get('zone') == zone and it.get('label') != 'hole' for it in items)
+
     def box_known(self, zone):
         world = getattr(self.manip, 'world', None)
         items = world.get('items', []) if isinstance(world, dict) else []
@@ -1798,13 +1800,18 @@ class SkillServer(Node):
             lay = self.detect_layout(zone)
             no_wall = lay == 'box'
             other = self.hole_elsewhere(zone) if no_wall else None
+            if no_wall and not other and not self.box_known(zone) and self.zone_seen(zone):
+                # 2026-12-18 00:51, zone_3 (button desk, no hole box anywhere in the arena): 0 points counted on the
+                # back wall -> no laser match -> AMCL dock, the robot stood far from the desk. The exploration
+                # picture of this zone showed its items and NO hole: plain desk, the laser match runs.
+                other = 'no zone (the exploration saw this desk without a hole)'
             if other:
                 # Few lidar points on the back wall, but the ONE hole box stands in another zone: this is a plain
                 # desk, so the laser match must run. (2026-12-17 20:59, zone_2 with its pose re-recorded further
                 # back: "back wall not visible" -> no laser match -> the robot stopped ~10 cm from the desk and the
                 # arm could not reach.)
                 no_wall, lay = False, 'normal'
-                steps.append(f'few lidar points on the back wall, but the hole box is in {other}: plain desk')
+                steps.append(f'few lidar points on the back wall, but the hole box is in {other}: plain desk, laser match')
             if lay:
                 self.zone_layout[zone] = lay
                 self.manip.zone_layout = dict(self.zone_layout)
