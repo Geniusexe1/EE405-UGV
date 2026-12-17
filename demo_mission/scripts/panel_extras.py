@@ -21,6 +21,8 @@ import psutil
 PART_PATTERNS = {
     'nav': ['navigation.launch.py', 'nav2', 'amcl', 'controller_server', 'ros_robot_controller', 'lidar', 'depth_cam'],
     'yolo': ['pose_estimation.launch.py', 'yolo_pose_node'],
+    # mapping: slam.launch.py also starts the base (controller, lidar, camera), like navigation does
+    'slam': ['slam.launch.py', 'slam_toolbox', 'ros_robot_controller', 'lidar', 'depth_cam'],
     'mission': ['mission.launch.py', 'mission_manager', 'skill_server', 'world_model_node', 'vlm_detector',
                 'llm_planner', 'tts_node', 'asr_node', 'whisper'],
 }
@@ -834,3 +836,200 @@ def zone_img_response(file, root):
             return 200, f.read(), 'image/jpeg'
     except OSError:
         return 404, {'error': 'no such picture'}, 'application/json'
+
+
+# ====================================================================== Task 6: remap the arena + record zone poses
+def png_bytes(rows, width, height, channels):
+    """Minimal PNG writer (zlib only). OpenCV would add ~190 MB to the bridge process on the Jetson."""
+    import struct
+    import zlib
+
+    def chunk(tag, data):
+        return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
+    stride = width * channels
+    raw = b''.join(b'\x00' + rows[y * stride:(y + 1) * stride] for y in range(height))
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2 if channels == 3 else 0, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(raw, 1)) + chunk(b'IEND', b''))
+
+
+ZONE_KEYS = ('1', '2', '3', 'h', '1r', '2r', '3r', 'w')
+MAP_NAME_RE = re.compile(r'[\w-]+', re.ASCII)
+
+
+def valid_zone_key(key):
+    return isinstance(key, str) and key in ZONE_KEYS
+
+
+def zone_key_timeout(key):
+    """Seconds to wait for the recorder's answer: the rotated-desk keys and w also move the arm and read the wall."""
+    return 10.0 if key.endswith('r') or key == 'w' else 5.0
+
+
+def valid_map_name(name):
+    return isinstance(name, str) and len(name) <= 64 and MAP_NAME_RE.fullmatch(name) is not None
+
+
+def backup_pairs(maps_dir, name, stamp):
+    """[(source, backup)] for the existing <name>.pgm / <name>.yaml: backup is <name>.<stamp>.bak.<ext>."""
+    out = []
+    for ext in ('pgm', 'yaml'):
+        src = os.path.join(maps_dir, f'{name}.{ext}')
+        if os.path.exists(src):
+            out.append((src, os.path.join(maps_dir, f'{name}.{stamp}.bak.{ext}')))
+    return out
+
+
+def backup_stamp(now=None):
+    return time.strftime('%Y%m%d_%H%M%S', time.localtime(now))
+
+
+def part_conflict(what, active):
+    """Why `what` ('nav', 'slam', 'all') may not start now, else None. `active` = parts that are running or starting.
+    Mapping and navigation both start the base and the lidar: never together."""
+    if what in ('nav', 'all') and 'slam' in active:
+        return 'mapping is running: stop mapping first (navigation and mapping both use the motors and the lidar)'
+    if what == 'slam' and 'nav' in active:
+        return 'navigation is running: stop navigation first (navigation and mapping both use the motors and the lidar)'
+    return None
+
+
+def zone_session_conflict(nav_ready):
+    return None if nav_ready else 'navigation is not running (or not localised): start navigation before recording zones'
+
+
+_GRAY = bytearray([205] * 256)             # index = occupancy byte as unsigned (-1 -> 255): unknown = mid grey
+_GRAY[0] = 254                              # free = white
+for _v in range(1, 101):
+    _GRAY[_v] = int(254 * (100 - _v) / 100)  # 100 = occupied = black
+_GRAY = bytes(_GRAY)
+
+
+def grid_bytes(data):
+    """Raw occupancy bytes (two's complement) from an OccupancyGrid.data (array('b'), numpy int8, list, bytes)."""
+    if hasattr(data, 'tobytes'):
+        return data.tobytes()
+    return bytes(int(v) & 0xff for v in data)
+
+
+def grid_gray(data, width, height):
+    """Grey pixels, top row first (the grid's row 0 is the BOTTOM), unknown 205, free 254, occupied 0."""
+    raw = grid_bytes(data)
+    if width <= 0 or height <= 0 or len(raw) < width * height:
+        raise ValueError('occupancy grid is empty or truncated')
+    g = raw[:width * height].translate(_GRAY)
+    return b''.join(g[y * width:(y + 1) * width] for y in range(height - 1, -1, -1))
+
+
+def grid_png(data, width, height):
+    return png_bytes(grid_gray(data, width, height), width, height, 1)
+
+
+class RecorderSession:
+    """`ros2 run demo_mission zone_recorder` as a subprocess whose stdin the panel writes keys to.
+
+    The recorder prints with print() and waits with input('> '): the reader thread splits its output into lines and
+    knows it is idle again when the output ends with the '> ' prompt. Started with PYTHONUNBUFFERED=1 (piped stdout
+    is block-buffered otherwise). argv is injectable for tests.
+    """
+    DEFAULT_ARGV = ['zsh', '-ic', 'exec ros2 run demo_mission zone_recorder']
+
+    def __init__(self, argv=None, log=None):
+        self.argv = list(argv or self.DEFAULT_ARGV)
+        self.log = log or (lambda t: None)
+        self.proc = None
+        self._lines = []
+        self._cond = threading.Condition()
+        self._idle = False
+        self._seq = 0
+
+    def alive(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def start(self):
+        if self.alive():
+            return False
+        env = dict(os.environ, PYTHONUNBUFFERED='1')
+        self._lines, self._idle = [], False
+        self.proc = subprocess.Popen(self.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     env=env, start_new_session=True)
+        threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
+        return True
+
+    def _add(self, text):
+        text = text.replace('\r', '')
+        while text.startswith('> '):
+            text = text[2:]
+        if text.strip():
+            self._seq += 1
+            self._lines.append((self._seq, text.rstrip()[:400]))
+            del self._lines[:-200]
+
+    def _read(self, proc):
+        tail = b''
+        fd = proc.stdout.fileno()
+        while True:
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                chunk = b''
+            with self._cond:
+                if not chunk:
+                    if tail:
+                        self._add(tail.decode('utf-8', 'replace'))
+                    self._idle = False
+                    self._cond.notify_all()
+                    return
+                tail += chunk
+                *done, tail = tail.split(b'\n')
+                for ln in done:
+                    self._add(ln.decode('utf-8', 'replace'))
+                self._idle = tail.decode('utf-8', 'replace').rstrip() == '>'
+                self._cond.notify_all()
+
+    def wait_idle(self, timeout):
+        end = time.time() + timeout
+        with self._cond:
+            while not self._idle and self.alive() and time.time() < end:
+                self._cond.wait(0.1)
+            return self._idle
+
+    def send(self, key, timeout=None):
+        """Write `key` to the recorder, return (done, [lines it printed for it]). done is False on timeout."""
+        if not valid_zone_key(key):
+            raise ValueError('unknown key')
+        if not self.alive():
+            raise RuntimeError('the recorder is not running')
+        with self._cond:
+            mark = self._seq
+            self._idle = False
+        self.proc.stdin.write((key + '\n').encode())
+        self.proc.stdin.flush()
+        done = self.wait_idle(timeout or zone_key_timeout(key))
+        with self._cond:
+            return done, [t for s, t in self._lines if s > mark]
+
+    def lines(self, n=50):
+        with self._cond:
+            return [t for s, t in self._lines[-n:]]
+
+    def stop(self):
+        """Ask politely ('q', end of input), then stop_group (SIGINT, SIGTERM, SIGKILL) for whatever is left."""
+        p = self.proc
+        if p is None or p.poll() is not None:
+            return
+        try:
+            p.stdin.write(b'q\n')
+            p.stdin.flush()
+            p.stdin.close()
+        except (OSError, ValueError):
+            pass
+        stop_group(p.pid, self.log)
+
+
+def zone_pose(z):
+    """A zone for /status: x, y, yaw, plus the rotated-desk pose `alt` ({x, y, yaw}) and the `wall` reading when recorded."""
+    out = {'x': z['x'], 'y': z['y'], 'yaw': z['yaw']}
+    alt = z.get('alt')
+    if isinstance(alt, dict) and all(k in alt for k in ('x', 'y', 'yaw')):
+        out['alt'] = {'x': alt['x'], 'y': alt['y'], 'yaw': alt['yaw']}
+    return out
