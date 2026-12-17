@@ -145,7 +145,7 @@ PARAMS = {
                                  # fingertips brushed the box (user 12-11: the gripper must not touch it)
     'hole_max_shift': 0.09,    # m, refuse a relative move longer than this (something was measured wrong)
     'release_pulse': 330,      # gripper pulse to release (not fully open: don't knock neighbours)
-    'press_depth': 0.022,      # m, tcp target below the button's top (real button is stiff, ~1 mm travel: the servos push
+    'press_depth': 0.032,      # m (0.022 until 12-17, user: 1 cm deeper), tcp target below the button's top (real button is stiff, ~1 mm travel: the servos push
                                # harder the deeper the target; 4 mm did not click, 20 mm did on hardware 2026-12-05)
     'button_top_bias': 0.0,    # m added to the VLM button z if the depth-image top isn't available (VLM z is noisy +-9 mm)
     'button_default_h': 0.02,
