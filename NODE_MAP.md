@@ -121,3 +121,5 @@ These interfaces are **frozen**. If you change one, update this file and tell th
 **2026-12-17:** scan look `front` (desk strip right before the robot) added to `scan_zone` (all modes; not over the hole box).
 
 **2026-12-17:** `skill_server` is also an action client of `compute_path_to_pose` (route direction for `squeeze`).
+
+**2026-12-17 obstacle memory:** `skill_server` publishes `/obstacle_memory/points` (sensor_msgs/PointCloud2, frame `map`, 2 Hz, only while an obstacle is remembered); both costmaps mark it (voxel layer source `memory`). `skill_server` subscribes `/plan` (nav_msgs/Path).

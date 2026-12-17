@@ -118,3 +118,37 @@ def find_opening(pts, hl=0.16, hw=0.125, y_pref=0.0, depth=0.85, side=0.75, min_
     near = min(v for v in (xr, xl) if v is not None)
     return {'y': float(c), 'width': float(wdt), 'turn': float(turn), 'drive': float(far + hl + 0.25), 'near': float(near)}
 
+
+def small_obstacles(pts, walls, min_wall=0.13, link=0.07, max_extent=0.24, min_pts=4):
+    """Lidar points (map frame, Nx2) that no wall of the saved map explains (further than min_wall from every
+    occupied map cell `walls`, Mx2), grouped into clusters (points closer than `link` belong together); only
+    clusters of at least min_pts points and at most max_extent across are returned: something small standing
+    free on the floor, like the 16.5 x 8 cm obstacle. Returns a list of point arrays."""
+    import numpy as np
+    pts = np.asarray(pts, float).reshape(-1, 2)
+    walls = np.asarray(walls, float).reshape(-1, 2)
+    if len(pts) == 0:
+        return []
+    if len(walls):
+        d = np.full(len(pts), np.inf)
+        for i in range(0, len(walls), 400):
+            w = walls[i:i + 400]
+            d = np.minimum(d, np.hypot(pts[:, None, 0] - w[None, :, 0], pts[:, None, 1] - w[None, :, 1]).min(axis=1))
+        pts = pts[d > min_wall]
+    out, left = [], list(range(len(pts)))
+    while left:
+        grp, todo = [left.pop()], None
+        todo = [grp[0]]
+        while todo:
+            i = todo.pop()
+            near = [j for j in left if abs(pts[j, 0] - pts[i, 0]) < link and abs(pts[j, 1] - pts[i, 1]) < link
+                    and np.hypot(pts[j, 0] - pts[i, 0], pts[j, 1] - pts[i, 1]) < link]
+            for j in near:
+                left.remove(j)
+            grp += near
+            todo += near
+        c = pts[grp]
+        if len(c) >= min_pts and np.hypot(np.ptp(c[:, 0]), np.ptp(c[:, 1])) <= max_extent:
+            out.append(c)
+    return out
+
