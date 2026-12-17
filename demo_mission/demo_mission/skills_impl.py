@@ -65,6 +65,11 @@ DEFAULT_PULSES = [500, 765, 15, 220, 500]
 LOOK_POSES = {
     # camera at (0.26, 0, 0.33) looking straight down: floor x 0.13..0.43, |y| <= 0.27 (all of the reach)
     'near': [500, 400, 300, 80, 500],
+    # the FRONT strip of the desk (12-17: a cube 5 cm from the desk's front edge was in no look: 'near' covers the
+    # desk top from 20 cm ahead of the robot centre, the desk starts at 18 and a cube must be seen whole).
+    # Camera (0.15, 0, 0.35) looking down at (0.22, 0): desk top x 0.13..0.35, |y| <= 0.21. Fingertips 7 cm above
+    # the desk -> NOT used over the hole box.
+    'front': [500, 616, 113, 104, 500],
     # same, arm turned 40 deg left / right: adds |y| up to ~0.45
     'near_left': [667, 400, 300, 80, 500],
     'near_right': [333, 400, 300, 80, 500],
@@ -78,17 +83,17 @@ LOOK_POSES = {
     # the apple, the local detector called half a dog a cat). Model only, check on hardware.
     'high': [500, 765, 15, 315, 500],
 }
-SCAN_SEQUENCE = ['wide', 'high', 'far', 'near', 'near_left', 'near_right']
+SCAN_SEQUENCE = ['wide', 'high', 'front', 'far', 'near', 'near_left', 'near_right']
 VLM_LOOKS = ['wide', 'near']            # where /vlm/detect is called during scan_zone
 PICTURE_LOOKS = ['high']                # where only the zone PICTURE is looked for (whole sheet in view)
-CUBE_LOOKS = ['far', 'near', 'near_left', 'near_right']
+CUBE_LOOKS = ['front', 'far', 'near', 'near_left', 'near_right']
 # 'quick' scan (user 2026-12-11: no need for three pictures of the table, nor for the wall picture once the
 # exploration has named it): rest pose (box check only), then TWO looks at the table; Gemini once, at 'near'
 # (button / hole; also what tells a red cube from the button). 'near' alone covers the whole desk (|y| <= 0.27 m);
 # 'far' is the second viewpoint the stack-level check needs.
-QUICK_SEQUENCE = ['wide', 'far', 'near']
+QUICK_SEQUENCE = ['wide', 'front', 'far', 'near']
 # 'detail' = after a missed grab (user 2026-12-12): the three looks straight down again, still no wall picture
-DETAIL_SEQUENCE = ['wide', 'far', 'near', 'near_left', 'near_right']
+DETAIL_SEQUENCE = ['wide', 'front', 'far', 'near', 'near_left', 'near_right']
 
 PARAMS = {
     'floor_z': 0.007,          # m, floor in base_footprint where the fingertips touch (lab, 2026-11-27)
@@ -1838,6 +1843,8 @@ class Manipulation:
         hints = self._stack_hints(np.linalg.inv(Tmb))
         for name in (DETAIL_SEQUENCE if detail else QUICK_SEQUENCE if quick else SCAN_SEQUENCE):
             self.check_abort()
+            if name == 'front' and getattr(self, 'on_box_zone', False):
+                continue                       # low look: the gripper would be in the box
             try:
                 self._move(self._look_q(name), 1.2)
             except RuntimeError as e:
