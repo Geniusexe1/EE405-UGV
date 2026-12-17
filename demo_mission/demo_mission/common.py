@@ -68,3 +68,51 @@ def icp_2d(src, ref, iters=30, max_dists=(0.15, 0.08, 0.04, 0.02)):
             x, y = (R2 @ _np.array([x, y]) + t2)
             rmse, frac = float(_np.sqrt(_np.mean(d[m] ** 2))), float(m.mean())
     return float(x), float(y), float(th), rmse, frac
+
+
+def find_opening(pts, hl=0.16, hw=0.125, y_pref=0.0, depth=0.85, side=0.75, min_width=None):
+    """The opening the robot should drive through, from lidar points in the ROBOT frame (x forward, y left).
+    Everything up to `depth` ahead is projected onto the sideways axis; the free stretches between obstacles
+    are the openings; the one whose middle is nearest to y_pref (where the route goes) is taken.
+    Returns None (nothing ahead: open floor) or a dict:
+      y      sideways offset of the opening's middle (m, + = left)   -> slide by this
+      width  free width (m; inf when one side is open floor)
+      turn   turn that makes the robot cross the opening squarely (rad, + = left; 0 when not measurable)
+      drive  how far to drive so that the robot's rear is 12 cm past the far edge (m)
+    """
+    import math
+    import numpy as np
+    pts = np.asarray(pts, float).reshape(-1, 2)
+    m = (pts[:, 0] > hl - 0.05) & (pts[:, 0] < depth) & (np.abs(pts[:, 1]) < side)
+    p = pts[m]
+    if len(p) < 3:
+        return None
+    min_width = 2 * hw + 0.02 if min_width is None else min_width
+    ys = np.sort(p[:, 1])
+    bounds = np.concatenate([[-side], ys, [side]])
+    best = None
+    for a, b in zip(bounds[:-1], bounds[1:]):
+        if b - a < min_width:
+            continue
+        open_r, open_l = a <= -side + 1e-9, b >= side - 1e-9
+        if open_r and open_l:
+            continue
+        if open_r:                       # nothing on the right: pass the left obstacle with 8 cm to spare
+            c, wdt = b - hw - 0.08, float('inf')
+        elif open_l:
+            c, wdt = a + hw + 0.08, float('inf')
+        else:
+            c, wdt = 0.5 * (a + b), b - a
+        if best is None or abs(c - y_pref) < abs(best[0] - y_pref):
+            best = (c, wdt, a, b, open_r, open_l)
+    if best is None:
+        return {'y': 0.0, 'width': 0.0, 'turn': 0.0, 'drive': 0.0}
+    c, wdt, a, b, open_r, open_l = best
+    xr = None if open_r else float(p[(p[:, 1] <= a + 1e-9) & (p[:, 1] > a - 0.04)][:, 0].min())
+    xl = None if open_l else float(p[(p[:, 1] >= b - 1e-9) & (p[:, 1] < b + 0.04)][:, 0].min())
+    turn = 0.0
+    if xr is not None and xl is not None and abs(xl - xr) < 0.25:
+        turn = max(-0.35, min(0.35, math.atan2(xr - xl, b - a)))
+    far = max(v for v in (xr, xl) if v is not None)
+    return {'y': float(c), 'width': float(wdt), 'turn': float(turn), 'drive': float(far + hl + 0.12)}
+

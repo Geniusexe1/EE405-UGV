@@ -119,3 +119,5 @@ These interfaces are **frozen**. If you change one, update this file and tell th
 **2026-12-12 box desk, SIMPLIFIED (replaces the camera dock on the opening, the gap look and the wall-rule notes above; NOT run on the robot):** at a zone with a known hole `goto` = Nav2 to the staging pose with the arm level at the wall (`wall_look_pulses`) → lidar line fit of the desk front (`desk_line`): turn until parallel (< 1.5°) → drive in on the level camera's wall depth (`wall_drive`) until it reads the value recorded for the rotated desk (`zones[zone].alt.wall`, written by `zone_recorder` 1r/2r/3r through `/skill/scan_zone "wall_record"`), or, with nothing recorded, until the lidar's gap minus `box_gap` (0.02) has been driven. Removed: `hole_dock`, `gap_dock`, `scan_zone "gap"` / `"wall"`, `box_wall.yaml`.
 
 **2026-12-17:** scan look `front` (desk strip right before the robot) added to `scan_zone` (all modes; not over the hole box).
+
+**2026-12-17:** `skill_server` is also an action client of `compute_path_to_pose` (route direction for `squeeze`).

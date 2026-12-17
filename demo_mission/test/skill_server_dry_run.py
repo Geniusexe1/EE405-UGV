@@ -267,7 +267,7 @@ def main():
     run('scan_zone')
     time.sleep(0.5)
     check('3 cubes in world model', all(f'cube_{c}' in sim.items for c in CUBES), list(sim.items))
-    r = run('scan_zone', 'quick', max_s=14.0)      # task scan: rest pose + two table looks, one Gemini call
+    r = run('scan_zone', 'quick', max_s=18.0)      # task scan: rest pose + two table looks, one Gemini call
     check('quick scan still finds the 3 cubes', r is not None and all(c in r.message for c in ('cube_red', 'cube_blue', 'cube_green')), r.message[:120] if r else '')
     red0 = list(CUBES['red'])
     run('pick', 'blue')
