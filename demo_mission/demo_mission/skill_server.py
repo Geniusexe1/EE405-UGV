@@ -1604,17 +1604,12 @@ class SkillServer(Node):
     def detect_layout(self, zone):
         """'box' if the lidar no longer sees the back wall straight ahead (desk rotated, hole box on it), else
         'normal'. None if the zone has no box reference. Works from the staging pose and from the dock."""
-        self.manip.wall_seen.pop(zone, None)        # never a reading from an earlier visit (the desks get moved)
         if not any(lay == 'box' for lay, _, _ in self.zone_refs(zone)):
             return None
         cur = self.fresh_points()
         if cur is None:
             return None
         n = int(((np.abs(cur[:, 1]) < 0.12) & (cur[:, 0] - self.hl > 0.18) & (cur[:, 0] - self.hl < 0.70)).sum())
-        # 12-18 (user): the desk's orientation tells the two apart. Back wall in the lidar = the desk stands the
-        # normal way = NO hole box on it, whatever the camera says (the box desk is rotated and hides that wall:
-        # 0 points). The other direction proves nothing (a blocked view also gives 0).
-        self.manip.wall_seen[zone] = n >= 8
         return 'normal' if n >= 8 else 'box'
 
     def set_footprint(self, carrying):
