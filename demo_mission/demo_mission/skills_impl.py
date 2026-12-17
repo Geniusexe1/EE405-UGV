@@ -117,9 +117,12 @@ PARAMS = {
     'hole_size': [0.036, 0.038],  # m, opening along x (toward the robot) and y: cube 29 mm + 3.5 / 4.5 mm PER SIDE
                                   # (camera, with the cube top as ruler: 35-38 mm). Also the RULER for the droop check
     'hole_max_reach': 0.32,      # m, opening centre further than this from the robot centre: refuse, robot too far
-    'droop_check': True,         # measure the elbow droop from the opening's apparent size before every insertion
-    #                              (switched off for one run on 12-12, wrongly: the run after it, with it off, read
-    #                              the 30 mm cube top as 33-41 mm and two looks at one still cube 3.8 cm apart)
+    'droop_check': False,        # OFF for good (2026-12-17). It read the 38 mm opening as 44 mm, raised the joint-3 offset
+    #                              by +5 deg (2.6 -> 7.6) and the very next move let the cube go 3-4 cm ABOVE the box top:
+    #                              +5 deg lifts the fingertips by about that much, so the arm was NOT hanging 5 deg low.
+    #                              The opening looks bigger in that look for another reason; whatever it is, it must not
+    #                              be turned into an elbow angle. (History: off 12-12 run 7, on again run 8, +3..+5 deg at
+    #                              every insertion since, while the scan looks fitted 2.6 deg.)
     'droop_max_step': 5.0,       # deg, largest change of the joint-3 offset one check may make
     'hole_stage_back': 0.030,    # m, ... and this much nearer to the robot than the opening
     'hole_stage_offset': 0.045,  # m, the cube is first put down this far beside the hole
