@@ -92,7 +92,7 @@ controller_server:
         enabled: true
         cost_power: 1
         cost_weight: 14.0
-        max_path_occupancy_ratio: 0.30   # Team5 2026-12-17: was 0.05. In a narrow opening part of the route lies in inflated cells; above this share PathAlign switches itself off and nothing pulls the robot along the route
+        max_path_occupancy_ratio: 0.05   # (0.30 tried 2026-12-17 together with the thinner inflation: reverted, see nav2_params.yaml)
         trajectory_point_step: 4
         threshold_to_consider: 0.5
         offset_from_furthest: 20

@@ -54,6 +54,7 @@ from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import Point32, Polygon, PoseStamped, PoseWithCovarianceStamped, Twist
 from interfaces.srv import SetString
 from nav2_msgs.action import ComputePathToPose, NavigateToPose
+from nav_msgs.msg import Path as NavPath
 from nav_msgs.msg import OccupancyGrid
 from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
@@ -170,6 +171,11 @@ class SkillServer(Node):
         self.no_progress_s = float(p('no_progress_s', 8.0).value)   # s without 4 cm of movement = Nav2 is stuck
         self.squeeze_speed = float(p('squeeze_speed', 0.10).value)   # m/s (the base moves in jumps below ~0.06)
         self.squeeze_min_width = float(p('squeeze_min_width', 0.29).value)   # m, narrower than this: do not try
+        # ... and BEFORE Nav2 gets into it (user 2026-12-17: waiting until it is stuck takes far too long, and when
+        # Nav2 did drive through such an opening by itself it hit the obstacle): the route leads through an opening
+        # narrower than this, less than squeeze_trigger_dist ahead -> stop Nav2 at once and line up
+        self.squeeze_trigger_width = float(p('squeeze_trigger_width', 0.50).value)
+        self.squeeze_trigger_dist = float(p('squeeze_trigger_dist', 0.50).value)
         self.tf = Buffer()
         TransformListener(self.tf, self)
         self.map = None
@@ -178,6 +184,8 @@ class SkillServer(Node):
         self.lidar_tf = None  # (x, y, yaw) of lidar in base_footprint
         self.docked_at = None  # zone name we are currently docked in
         self.create_subscription(OccupancyGrid, '/map', self._map_cb, LATCHED, callback_group=cb)
+        self.plan_pts, self.plan_time = None, 0.0        # Nav2's current route (map frame): where does it go next?
+        self.create_subscription(NavPath, '/plan', self._plan_cb, 2, callback_group=cb)
         self.create_subscription(LaserScan, '/scan', self._scan_cb, qos_profile_sensor_data,
                                  callback_group=cb)
         self.cmd = self.create_publisher(Twist, '/controller/cmd_vel', 1)
@@ -490,6 +498,7 @@ class SkillServer(Node):
             t_start = time.time()
             hist = []   # (t, x, y) of the robot, for the stall check
             slow = []   # the same over no_progress_s: Nav2 stuck far from the goal (recoveries can go on for minutes)
+            t_chk, n_narrow = 0.0, 0
             while not result.done():
                 if self.aborted():
                     handle.cancel_goal_async()
@@ -521,6 +530,15 @@ class SkillServer(Node):
                         handle.cancel_goal_async()
                         self.stop()
                         return True, f'close enough ({d * 100:.1f} cm, stalled {self.stall_time:.0f}s)'
+                    if self.squeeze_on and not self.dry_run and now - t_chk > 0.25:
+                        t_chk = now
+                        op = self.opening_on_route()
+                        n_narrow = n_narrow + 1 if op is not None else 0
+                        if n_narrow >= 2:                 # seen in two scans in a row
+                            handle.cancel_goal_async()
+                            self.stop()
+                            return False, (f'narrow opening on the route ({op["width"] * 100:.0f} cm wide, '
+                                           f'{op["near"] * 100:.0f} cm ahead)')
                     slow.append((now, rx, ry))
                     slow = [h for h in slow if now - h[0] <= self.no_progress_s]
                     if (d >= self.stall_accept and now - t_start > self.no_progress_s + 2.0
@@ -540,6 +558,51 @@ class SkillServer(Node):
         return False, f'navigation ended with status {status}'
 
     # ---------------- Nav2 stuck at a narrow opening: centre and drive straight through ----------------
+    def _plan_cb(self, m):
+        if m.poses:
+            self.plan_pts = np.array([[p_.pose.position.x, p_.pose.position.y] for p_ in m.poses])
+            self.plan_time = time.monotonic()
+
+    def opening_on_route(self):
+        """Is the route about to lead THROUGH a narrow opening? Looks at the lidar in the direction the route takes
+        over the next 40 cm. Returns find_opening's dict when: both edges are seen, the opening is narrower than
+        squeeze_trigger_width, its nearer edge is within squeeze_trigger_dist, the route runs between the two edges
+        (not beside a desk that merely stands ahead) and goes on well past them (not a goal just before a desk)."""
+        P = self.plan_pts
+        sp = self.scan_points_base()
+        if P is None or len(P) < 5 or time.monotonic() - self.plan_time > 4.0 or sp is None \
+                or time.monotonic() - self.scan_time > 0.6:
+            return None
+        try:
+            rx, ry, ryaw = self.robot_pose()
+        except Exception:  # noqa: BLE001
+            return None
+        d = np.hypot(P[:, 0] - rx, P[:, 1] - ry)
+        i0 = int(np.argmin(d))
+        if d[i0] > 0.30:                                  # the robot is not on this route (old plan)
+            return None
+        seg = np.hypot(np.diff(P[i0:, 0]), np.diff(P[i0:, 1]))
+        along = np.concatenate([[0.0], np.cumsum(seg)])
+        left = float(along[-1])                           # route length still to go
+        k = i0 + int(np.searchsorted(along, 0.40))
+        if k >= len(P) or left < 0.70:
+            return None
+        phi = math.atan2(P[k, 1] - ry, P[k, 0] - rx)
+        a = wrap(ryaw - phi)                              # robot frame -> frame looking along the route
+        c, s_ = math.cos(a), math.sin(a)
+        pts = np.c_[c * sp[0] - s_ * sp[1], s_ * sp[0] + c * sp[1]]
+        op = find_opening(pts, self.hl, self.hw, depth=0.70)
+        if op is None or math.isinf(op['width']) or op['width'] <= 0.0:
+            return None
+        if op['width'] >= self.squeeze_trigger_width or not (self.hl + 0.03 < op['near'] < self.squeeze_trigger_dist):
+            return None
+        if abs(op['y']) > 0.5 * op['width'] - 0.05:       # the route does not run between the two edges
+            return None
+        far = op['drive'] - self.hl - 0.25                # the far edge, along the route
+        if left < far + 0.20:                             # the route ends at / just behind it: a desk, not a doorway
+            return None
+        return op
+
     def route_point(self, gx, gy, ahead=0.45):
         """Where the route to (gx, gy) is `ahead` m from the robot (map frame), or the goal itself."""
         try:
@@ -650,10 +713,10 @@ class SkillServer(Node):
     def nav_squeeze(self, x, y, yaw, near_cb=None, near_dist=0.6):
         """nav_to; when Nav2 gets stuck on the way, squeeze through the opening ahead and ask Nav2 again (twice at most)."""
         ok, msg = self.nav_to(x, y, yaw, near_cb=near_cb, near_dist=near_dist)
-        for _ in range(2):
+        for _ in range(3):
             if ok or self.aborted() or not self.squeeze_on or self.dry_run:
                 break
-            if not ('no progress' in msg or 'status' in msg or 'timeout' in msg):
+            if not ('no progress' in msg or 'status' in msg or 'timeout' in msg or 'narrow opening' in msg):
                 break
             # stuck CLOSE to the goal (18:16: 31 cm from it, just past the obstacle, which the lidar can no longer
             # see beside / behind the robot but which is still in the costmap): finish with the straight-line creep
@@ -663,7 +726,7 @@ class SkillServer(Node):
                 d_goal = math.hypot(x - rx, y - ry)
             except Exception:  # noqa: BLE001
                 d_goal = 9.0
-            if d_goal < 0.45:
+            if d_goal < 0.45 and 'narrow opening' not in msg:
                 ok_c, m_c = self.creep_to(x, y, yaw)
                 self.get_logger().warn(f'[goto] Nav2 stuck {d_goal * 100:.0f} cm from the goal: finished by a straight creep: {m_c}')
                 return ok_c, f'{msg}; last {d_goal * 100:.0f} cm by a straight creep: {m_c}'

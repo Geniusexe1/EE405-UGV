@@ -78,7 +78,8 @@ def find_opening(pts, hl=0.16, hw=0.125, y_pref=0.0, depth=0.85, side=0.75, min_
       y      sideways offset of the opening's middle (m, + = left)   -> slide by this
       width  free width (m; inf when one side is open floor)
       turn   turn that makes the robot cross the opening squarely (rad, + = left; 0 when not measurable)
-      drive  how far to drive so that the robot's rear is 12 cm past the far edge (m)
+      drive  how far to drive so that the robot's rear is 25 cm past the far edge (m): room to turn afterwards
+             without the rear corner near the obstacle, which the lidar cannot see beside / behind the robot
     """
     import math
     import numpy as np
@@ -115,5 +116,5 @@ def find_opening(pts, hl=0.16, hw=0.125, y_pref=0.0, depth=0.85, side=0.75, min_
         turn = max(-0.35, min(0.35, math.atan2(xr - xl, b - a)))
     far = max(v for v in (xr, xl) if v is not None)
     near = min(v for v in (xr, xl) if v is not None)
-    return {'y': float(c), 'width': float(wdt), 'turn': float(turn), 'drive': float(far + hl + 0.12), 'near': float(near)}
+    return {'y': float(c), 'width': float(wdt), 'turn': float(turn), 'drive': float(far + hl + 0.25), 'near': float(near)}
 
