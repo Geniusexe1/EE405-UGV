@@ -56,6 +56,10 @@ class Recorder:
         self.device, self.sr = device, int(info['default_samplerate'])
         self.name = info['name']
         self.blocks, self.active = [], False
+        # PRE-ROLL: the microphone is always open and the last 1.0 s is kept, so a clip starts BEFORE the key press.
+        # Without it the first word or two were lost whenever the user began to speak as he pressed (12-17).
+        import collections
+        self.pre = collections.deque(maxlen=max(1, int(1.0 / 0.03)))
         self.stream = self.sd.InputStream(samplerate=self.sr, channels=1, dtype='int16', device=device,
                                           blocksize=int(self.sr * 0.03), callback=self._cb)
         self.stream.start()
@@ -66,10 +70,13 @@ class Recorder:
             if self.active:
                 self.blocks.append(data[:, 0].copy())
                 self.cv.notify()
+            else:
+                self.pre.append(data[:, 0].copy())
 
-    def begin(self):
+    def begin(self, preroll=True):
         with self.cv:
-            self.blocks, self.active = [], True
+            self.blocks, self.active = (list(self.pre) if preroll else []), True
+            self.pre.clear()
 
     def end(self):
         with self.cv:

@@ -619,6 +619,20 @@ def main():
                 self.get_logger().error(f'arecord on {self.device} died: {err[-300:]}')
             return pcm
 
+        def _keep_clip(self, pcm, source):
+            """Every clip that gets transcribed is kept as a WAV in ~/asr_debug (last 40): when a command comes out
+            short, LISTEN to it: are the first words in the audio (whisper lost them) or not (the PC started
+            recording late)?"""
+            try:
+                d = os.path.expanduser('~/asr_debug')
+                os.makedirs(d, exist_ok=True)
+                with open(os.path.join(d, time.strftime('%m%d_%H%M%S') + '.wav'), 'wb') as f:
+                    f.write(pcm_to_wav_bytes(np.asarray(pcm, dtype=np.int16)))
+                for old in sorted(os.listdir(d))[:-40]:
+                    os.remove(os.path.join(d, old))
+            except Exception as e:  # noqa: BLE001
+                self.get_logger().warn(f'asr clip not saved: {e}')
+
         def process(self, pcm, publish=True, source='mic', info=None):
             """Transcribe + publish. `info` (dict) gets backend/latency/normalized/published."""
             info = {} if info is None else info
@@ -631,6 +645,12 @@ def main():
                 info.update(text='', normalized='', backend='none', audio_s=round(len(pcm) / SR, 2),
                             latency_s=0.0, published=False, error='no speech (too quiet)')
                 return ''
+            self._keep_clip(pcm, source)
+            # Half a second of silence before and after the clip: whisper tends to DROP THE FIRST WORD(S) of audio
+            # that starts in the middle of speech (12-12 / 12-17: "Apple to the horse and then ...", "On top of the
+            # cube at the bird ..."), and a push-to-talk clip starts exactly like that.
+            pad = np.zeros(int(0.5 * SR), dtype=np.int16)
+            pcm = np.concatenate([pad, np.asarray(pcm, dtype=np.int16), pad])
             with self.engine_lock:
                 try:
                     raw = clean_transcript(self.engine.transcribe(pcm))

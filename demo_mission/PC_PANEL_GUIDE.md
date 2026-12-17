@@ -166,6 +166,13 @@ GET http://<robot>:8766/tts/latest?after=<seq>&wait=20
 - Run this loop in its own thread so the window stays responsive. Play utterances one after another.
 - This endpoint sends no CORS headers: call it from Python, not from JavaScript in a browser page.
 
+**Do not lose the first words (2026-12-17: commands arrived as "Apple to the horse and then ..."):**
+open the microphone stream ONCE when the panel starts and keep it running into a ring buffer of the last
+1 second. When the user presses "talk", the clip = that last second + everything until "send". Never open the
+microphone on the button press: the first 0.3-1 s of speech is then missing. `pc_mic_client.py` does this
+(class `Recorder`, `self.pre`). The robot also pads every clip with 0.5 s of silence and keeps the last 40
+clips it received in `~/asr_debug/*.wav`, so a short transcript can be checked by ear.
+
 **Speaking to the robot (optional):** record 16 kHz mono WAV on the PC and
 `POST http://<robot>:8765/transcribe` with the WAV as the body. The robot transcribes it and starts the
 mission with it; the reply is JSON with the recognised `text` and the `command` it sent. Add `?publish=0` to
