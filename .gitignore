@@ -18,6 +18,7 @@
 !/driver/ros_robot_controller/ros_robot_controller/
 /driver/ros_robot_controller/ros_robot_controller/*
 !/driver/ros_robot_controller/ros_robot_controller/ros_robot_controller_node.py
+!/control_panel/
 !/navigation/
 /navigation/*
 !/navigation/config/
