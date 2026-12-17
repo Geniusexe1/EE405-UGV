@@ -148,6 +148,7 @@ PARAMS = {
                                  # fingertips brushed the box (user 12-11: the gripper must not touch it)
     'hole_max_shift': 0.09,    # m, refuse a relative move longer than this (something was measured wrong)
     'release_pulse': 330,      # gripper pulse to release (not fully open: don't knock neighbours)
+    'press_time': 0.35,        # s for the down stroke onto the button (1.5 until 12-18: too gentle to click it)
     'press_depth': 0.034,      # m (12-18 user: lower; the 0.032 of 12-17 never ran, skill_server's default 0.022 overrode it), tcp target below the button's top (real button is stiff, ~1 mm travel: the servos push
                                # harder the deeper the target; 4 mm did not click, 20 mm did on hardware 2026-12-05)
     'button_top_bias': 0.0,    # m added to the VLM button z if the depth-image top isn't available (VLM z is noisy +-9 mm)
@@ -2527,7 +2528,9 @@ class Manipulation:
         q_pre, q_press = plan
         self._gripper(arm.GRIPPER_CLOSE, 0.8)
         self._move(q_pre, 1.2)
-        self._move(q_press, 1.5, check_path=False)
+        # the down stroke is a STRIKE (user 12-18: the button needs momentum): ~8 cm in press_time s, was 1.5 s
+        self.check_abort()                  # sent straight to the servos: _move would stretch it to its 250 pulses/s limit
+        self.io.move_q(q_press, float(self.p['press_time']))
         self._sleep(1.0)                    # hold the push so the click registers
         self._move(q_pre, 1.0, check_path=False)
         self._gripper(500, 0.6)
