@@ -123,3 +123,5 @@ These interfaces are **frozen**. If you change one, update this file and tell th
 **2026-12-17:** `skill_server` is also an action client of `compute_path_to_pose` (route direction for `squeeze`).
 
 **2026-12-17 obstacle memory:** `skill_server` publishes `/obstacle_memory/points` (sensor_msgs/PointCloud2, frame `map`, 2 Hz, only while an obstacle is remembered); both costmaps mark it (voxel layer source `memory`). `skill_server` subscribes `/plan` (nav_msgs/Path).
+
+**Obstacle mode (2026-12-17):** `skill_server` parameter `obstacle_mode` (bool, live-settable): true = obstacle memory + gate + squeeze, false = plain Nav2. Panel bridge: `POST /mode {"obstacle": bool}`, field `obstacle_mode` in `GET /status`; saved in `~/panel_logs/obstacle_mode`, read by `mission.launch.py` (arg `obstacle_mode`).

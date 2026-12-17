@@ -11,6 +11,7 @@ Every request needs the token from ~/panel_logs/token: header `X-Panel-Token: <t
   GET  /map.png             the arena map (see "map" in /status for metres <-> pixels)
   POST /command  {"text": "stack blue on red"}             start a mission with this command
   POST /stop                                               cancel the mission, stop the skills, zero the wheels
+  POST /mode {"obstacle": true|false}                      careful version (obstacle memory, line-up + squeeze) / fast version (plain Nav2); live + saved; "obstacle_mode" in /status
   POST /initialpose {"zone": "home"} or {"x":..,"y":..,"yaw":..}    tell the robot where it is on the map
   POST /up   {"what": "all" | "nav" | "yolo" | "ollama" | "mission"}   start that part of the stack
   POST /down {"what": "all" | "nav" | "yolo" | "mission"}              stop it (only what this bridge started): SIGINT, SIGTERM after 5 s, SIGKILL after 10 s
@@ -66,6 +67,7 @@ except ImportError:                                   # pragma: no cover
 PORT = 8770
 SRC = os.path.expanduser('~/ros2_ws/src')
 LOG_DIR = os.path.expanduser('~/panel_logs')
+MODE_FILE = os.path.join(LOG_DIR, 'obstacle_mode')      # 'on' / 'off'; mission.launch.py reads it
 ZONES = os.path.join(SRC, 'demo_mission/config/arena_zones.yaml')
 ARM_POSES = os.path.join(SRC, 'demo_mission/config/arm_poses.yaml')
 VLM_DEBUG = os.path.expanduser('~/vlm_debug')
@@ -513,6 +515,33 @@ class Bridge(Node):
         self.add_log('panel', 'STOP: ' + ', '.join(done))
         return ', '.join(done)
 
+    # ---- obstacle mode: careful version (memory + line-up + squeeze) / fast version (plain Nav2) ----
+    def obstacle_mode(self):
+        try:
+            return open(MODE_FILE).read().strip() != 'off'
+        except OSError:
+            return True
+
+    def set_obstacle_mode(self, on):
+        """Saved in ~/panel_logs/obstacle_mode (mission.launch.py reads it at every start) and, when the skill
+        server is running, switched live through its parameter."""
+        on = bool(on)
+        with open(MODE_FILE, 'w') as f:
+            f.write('on' if on else 'off')
+        live = False
+        if 'skill_server' in set(self.get_node_names()):
+            from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+            from rcl_interfaces.srv import SetParameters
+            if getattr(self, '_mode_cli', None) is None:
+                self._mode_cli = self.create_client(SetParameters, '/skill_server/set_parameters')
+            if self._mode_cli.wait_for_service(timeout_sec=2.0):
+                self._mode_cli.call_async(SetParameters.Request(parameters=[Parameter(
+                    name='obstacle_mode', value=ParameterValue(type=ParameterType.PARAMETER_BOOL, bool_value=on))]))
+                live = True
+        self.add_log('panel', f'obstacle mode {"ON (careful)" if on else "OFF (fast)"}'
+                     + (', applied to the running mission layer' if live else ', used at the next mission-layer start'))
+        return {'obstacle_mode': on, 'applied_live': live}
+
     def set_pose(self, body):
         if body.get('zone'):
             z = (yaml.safe_load(open(ZONES)) or {}).get('zones', {}).get(body['zone'])
@@ -637,7 +666,8 @@ def serve(node, host, token):
                     'time': round(time.time(), 2), 'battery_v': node.battery, 'pose': node.pose(),
                     'mission': node.state, 'running': node.running(), 'robot_said': node.said, 'robot_heard': node.heard,
                     'world': node.world, 'log_seq': node.seq, 'map': maps.meta,
-                    'zones': {k: panel_extras.zone_pose(v) for k, v in zones.items()}})
+                    'zones': {k: panel_extras.zone_pose(v) for k, v in zones.items()},
+                    'obstacle_mode': node.obstacle_mode()})
             if u.path == '/logs':
                 after = int(parse_qs(u.query).get('after', ['0'])[0])
                 with node.lock:
@@ -706,6 +736,10 @@ def serve(node, host, token):
                     return self.send(200, {'ok': True, 'sent': text})
                 if u.path == '/stop':
                     return self.send(200, {'ok': True, 'did': node.stop_everything_moving()})
+                if u.path == '/mode':
+                    if 'obstacle' not in body:
+                        return self.send(400, {'error': 'body must be {"obstacle": true|false}'})
+                    return self.send(200, dict(node.set_obstacle_mode(body['obstacle']), ok=True))
                 if u.path == '/initialpose':
                     r = node.set_pose(body)
                     return self.send(200 if r else 400, {'ok': bool(r), 'pose': r} if r else {'error': 'unknown zone'})
