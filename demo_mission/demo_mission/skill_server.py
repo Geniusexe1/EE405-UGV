@@ -62,14 +62,15 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
-from sensor_msgs.msg import LaserScan
+from sensor_msgs.msg import LaserScan, PointCloud2, PointField
+from std_msgs.msg import Header
 from tf2_ros import Buffer, TransformListener
 
 from servo_controller_msgs.msg import ServoPosition, ServosPosition
 from std_srvs.srv import Trigger
 
 from demo_mission import arm
-from demo_mission.common import LATCHED, find_opening, icp_2d, scan_to_points, voxel_downsample
+from demo_mission.common import LATCHED, find_opening, icp_2d, scan_to_points, small_obstacles, voxel_downsample
 from demo_mission.skills_impl import DEFAULT_PULSES, Manipulation
 
 ARM_POSES_FILE = os.path.expanduser('~/ros2_ws/src/demo_mission/config/arm_poses.yaml')
@@ -184,6 +185,17 @@ class SkillServer(Node):
         self.lidar_tf = None  # (x, y, yaw) of lidar in base_footprint
         self.docked_at = None  # zone name we are currently docked in
         self.create_subscription(OccupancyGrid, '/map', self._map_cb, LATCHED, callback_group=cb)
+        # OBSTACLE MEMORY (user 2026-12-17). There is one obstacle (16.5 x 8 cm, tall), it does not move once placed,
+        # and the lidar only sees the front 210 deg: driving sideways / backwards past it, or after Nav2 has cleared
+        # its costmaps, the robot had forgotten it and hit it. Small free-standing things the lidar sees and the
+        # saved map does not explain are collected; the best-supported one is REMEMBERED and published as points
+        # (/obstacle_memory/points, map frame) that both costmaps mark for ever. Forgotten only when the lidar
+        # looks straight through the spot several times (it was taken away).
+        self.obst_on = bool(p('obstacle_memory', True).value)
+        self.obst_cands, self.obst, self.obst_empty = [], None, 0
+        self.obst_pub = self.create_publisher(PointCloud2, '/obstacle_memory/points', 2)
+        if self.obst_on:
+            self.create_timer(0.5, self._obstacle_tick, callback_group=cb)
         self.plan_pts, self.plan_time = None, 0.0        # Nav2's current route (map frame): where does it go next?
         self.create_subscription(NavPath, '/plan', self._plan_cb, 2, callback_group=cb)
         self.create_subscription(LaserScan, '/scan', self._scan_cb, qos_profile_sensor_data,
@@ -558,6 +570,85 @@ class SkillServer(Node):
         return False, f'navigation ended with status {status}'
 
     # ---------------- Nav2 stuck at a narrow opening: centre and drive straight through ----------------
+    def _obstacle_tick(self):
+        try:
+            self._obstacle_update()
+        except Exception as e:  # noqa: BLE001  never let the memory take the skills down
+            self.get_logger().warn(f'[obstacle] {type(e).__name__}: {e}', throttle_duration_sec=10.0)
+        o = self.obst
+        if o is None:
+            return
+        P = o['pts']
+        gx, gy = np.meshgrid(np.arange(P[:, 0].min(), P[:, 0].max() + 0.011, 0.02),
+                             np.arange(P[:, 1].min(), P[:, 1].max() + 0.011, 0.02))      # filled, not just its outline
+        xy = np.vstack([P, np.c_[gx.ravel(), gy.ravel()]])
+        cloud = np.c_[xy, np.full(len(xy), 0.20)].astype(np.float32)
+        msg = PointCloud2()
+        msg.header = Header(stamp=self.get_clock().now().to_msg(), frame_id='map')
+        msg.height, msg.width = 1, len(cloud)
+        msg.fields = [PointField(name=n_, offset=4 * i, datatype=PointField.FLOAT32, count=1) for i, n_ in enumerate('xyz')]
+        msg.is_bigendian, msg.point_step, msg.row_step, msg.is_dense = False, 12, 12 * len(cloud), True
+        msg.data = cloud.tobytes()
+        self.obst_pub.publish(msg)
+
+    def _obstacle_update(self):
+        if self.map is None or self.scan is None or time.monotonic() - self.scan_time > 0.5 or self.dry_run:
+            return
+        sp = self.scan_points_base()
+        rx, ry, ryaw = self.robot_pose()
+        c, s_ = math.cos(ryaw), math.sin(ryaw)
+        keep = np.hypot(sp[0], sp[1]) < 1.8
+        P = np.c_[rx + c * sp[0][keep] - s_ * sp[1][keep], ry + s_ * sp[0][keep] + c * sp[1][keep]]
+        now = time.monotonic()
+        if not hasattr(self, '_desks') or now - self._desks[0] > 20.0:
+            desks = []
+            for zn, z in self.load_zones().items():          # the desks themselves are not "the obstacle"
+                for v in (z, z.get('alt') if isinstance(z.get('alt'), dict) and 'x' in z.get('alt', {}) else None):
+                    if zn != 'home' and v:
+                        desks.append((float(v['x']) + 0.33 * math.cos(float(v['yaw'])), float(v['y']) + 0.33 * math.sin(float(v['yaw']))))
+            self._desks = (now, desks)
+        walls = np.c_[self.map[0], self.map[1]]
+        near_w = walls[np.hypot(walls[:, 0] - rx, walls[:, 1] - ry) < 2.2]
+        for cl in small_obstacles(P, near_w):
+            cen = np.median(cl, axis=0)
+            if any(math.hypot(cen[0] - dx, cen[1] - dy) < 0.40 for dx, dy in self._desks[1]):
+                continue
+            hit = next((o for o in self.obst_cands if math.hypot(o['c'][0] - cen[0], o['c'][1] - cen[1]) < 0.15), None)
+            if hit is None:
+                self.obst_cands.append({'c': cen, 'pts': cl, 'hits': 1, 'last': now})
+                continue
+            allp = np.vstack([hit['pts'], cl])
+            allp = allp[np.unique(np.round(allp / 0.02).astype(int), axis=0, return_index=True)[1]]
+            cen2 = np.median(allp, axis=0)
+            hit['pts'] = allp[np.hypot(allp[:, 0] - cen2[0], allp[:, 1] - cen2[1]) < 0.13]
+            hit['c'], hit['hits'], hit['last'] = cen2, hit['hits'] + 1, now
+        self.obst_cands = [o for o in self.obst_cands if o['hits'] >= 6 or now - o['last'] < 30.0]
+        best = max(self.obst_cands, key=lambda o: o['hits'], default=None)
+        if best is not None and best['hits'] >= 6 and best is not self.obst:
+            self.obst, self.obst_empty = best, 0
+            ext = math.hypot(np.ptp(best['pts'][:, 0]), np.ptp(best['pts'][:, 1]))
+            self.get_logger().warn(f'[obstacle] REMEMBERED at map ({best["c"][0]:.2f}, {best["c"][1]:.2f}), '
+                                   f'{ext * 100:.0f} cm across, seen {best["hits"]} times: kept in the costmaps from now on')
+        o = self.obst
+        if o is None:
+            return
+        # taken away? the lidar looks straight THROUGH the spot (front 200 deg, 0.25-1.5 m away)
+        dx, dy = o['c'][0] - rx, o['c'][1] - ry
+        bx, by = c * dx + s_ * dy, -s_ * dx + c * dy
+        r = math.hypot(bx, by)
+        if 0.25 < r < 1.5 and abs(math.degrees(math.atan2(by, bx))) < 95:
+            ang = np.arctan2(sp[1], sp[0])
+            rng = np.hypot(sp[0], sp[1])
+            beam = np.abs(np.arctan2(np.sin(ang - math.atan2(by, bx)), np.cos(ang - math.atan2(by, bx)))) < math.atan2(0.04, r)
+            if beam.sum() >= 3 and np.all(rng[beam] > r + 0.20):
+                self.obst_empty += 1
+            elif np.any(np.abs(rng[beam] - r) < 0.15):
+                self.obst_empty = 0
+            if self.obst_empty >= 8:
+                self.get_logger().warn(f'[obstacle] the spot at ({o["c"][0]:.2f}, {o["c"][1]:.2f}) is empty now: forgotten')
+                self.obst_cands = [q for q in self.obst_cands if q is not o]
+                self.obst, self.obst_empty = None, 0
+
     def _plan_cb(self, m):
         if m.poses:
             self.plan_pts = np.array([[p_.pose.position.x, p_.pose.position.y] for p_ in m.poses])
@@ -590,7 +681,22 @@ class SkillServer(Node):
         phi = math.atan2(P[k, 1] - ry, P[k, 0] - rx)
         a = wrap(ryaw - phi)                              # robot frame -> frame looking along the route
         c, s_ = math.cos(a), math.sin(a)
-        pts = np.c_[c * sp[0] - s_ * sp[1], s_ * sp[0] + c * sp[1]]
+        # what stands around the route: the lidar's points, the REMEMBERED obstacle and the map's walls (the last
+        # two also when the robot drives sideways / backwards and the lidar looks elsewhere)
+        bx, by = [sp[0]], [sp[1]]
+        cr, sr = math.cos(ryaw), math.sin(ryaw)
+        extra = []
+        if self.obst is not None:
+            extra.append(self.obst['pts'])
+        if self.map is not None:
+            w = np.c_[self.map[0], self.map[1]]
+            extra.append(w[np.hypot(w[:, 0] - rx, w[:, 1] - ry) < 1.1])
+        for e in extra:
+            ex, ey = e[:, 0] - rx, e[:, 1] - ry
+            bx.append(cr * ex + sr * ey)
+            by.append(-sr * ex + cr * ey)
+        bx, by = np.concatenate(bx), np.concatenate(by)
+        pts = np.c_[c * bx - s_ * by, s_ * bx + c * by]
         op = find_opening(pts, self.hl, self.hw, depth=0.70)
         if op is None or math.isinf(op['width']) or op['width'] <= 0.0:
             return None

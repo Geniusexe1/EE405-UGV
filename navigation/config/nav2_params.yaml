@@ -151,7 +151,17 @@ local_costmap:
         z_voxels: 16
         max_obstacle_height: 2.0
         mark_threshold: 0
-        observation_sources: scan depth_cam depth_clear
+        observation_sources: scan depth_cam depth_clear memory
+        memory:      # Team5 2026-12-17: the remembered obstacle (demo_mission skill_server, /obstacle_memory/points, map frame)
+          topic: /obstacle_memory/points
+          data_type: "PointCloud2"
+          marking: True
+          clearing: False
+          min_obstacle_height: 0.0
+          max_obstacle_height: 2.0
+          obstacle_max_range: 20.0
+          obstacle_min_range: 0.0
+          expected_update_rate: 0.0
         depth_cam:   # Team5: depth camera (arm 'nav' pose looks backward) via demo_mission/depth_obstacles
           topic: /depth_obstacles/points
           data_type: "PointCloud2"
@@ -220,7 +230,17 @@ global_costmap:
         z_voxels: 16
         max_obstacle_height: 2.0
         mark_threshold: 0
-        observation_sources: scan   # Team5: camera only in the local costmap (rolling 3 m window): stale camera marks blocked gaps in the global plan
+        observation_sources: scan memory   # Team5: camera only in the local costmap (rolling 3 m window): stale camera marks blocked gaps in the global plan
+        memory:      # Team5 2026-12-17: the remembered obstacle (demo_mission skill_server, /obstacle_memory/points, map frame)
+          topic: /obstacle_memory/points
+          data_type: "PointCloud2"
+          marking: True
+          clearing: False
+          min_obstacle_height: 0.0
+          max_obstacle_height: 2.0
+          obstacle_max_range: 20.0
+          obstacle_min_range: 0.0
+          expected_update_rate: 0.0
         depth_cam:   # Team5: depth camera (arm 'nav' pose looks backward) via demo_mission/depth_obstacles
           topic: /depth_obstacles/points
           data_type: "PointCloud2"
