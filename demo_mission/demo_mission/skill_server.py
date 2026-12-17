@@ -192,6 +192,13 @@ class SkillServer(Node):
         # (/obstacle_memory/points, map frame) that both costmaps mark for ever. Forgotten only when the lidar
         # looks straight through the spot several times (it was taken away).
         self.obst_on = bool(p('obstacle_memory', True).value)
+        # camera -> item distance as the fallback for a far stop (see reach_nudge)
+        self.reach_nudge_on = bool(p('reach_nudge', True).value)
+        self.reach_want = float(p('reach_want', 0.29).value)    # m ahead of the robot centre: where the item should be
+        self.reach_far = float(p('reach_far', 0.33).value)      # no laser line-up here: move when it is further than this
+        self.reach_max = float(p('reach_max', 0.37).value)      # laser line-up done: move only when the arm cannot reach
+        self.reach_step = float(p('reach_step', 0.12).value)    # m, the most it moves
+        self.dock_exact = {}                                    # zone -> the laser line-up ran and succeeded at the last goto
         p('loc_check', True)             # before every goto: the lidar must fit the map at the AMCL pose (else: home scan, else refuse)
         p('loc_min_fit', 0.35)           # share of lidar hits on map walls below which the map position is taken as wrong
         self.obst_cands, self.obst, self.obst_empty = [], None, 0
@@ -272,9 +279,9 @@ class SkillServer(Node):
             'goto': self.goto,
             'scan_zone': lambda a: self.wall_record() if a.strip() == 'wall_record' else (self.glance(a) if a.split()[:1] and a.split()[0] in ('glance', 'glance_wait')
                                     else self._manip(self.manip.scan_zone, a)),
-            'pick': lambda a: self._manip(self.manip.pick, a),
-            'place_on': lambda a: self._manip(self.manip.place_on, a),
-            'press_button': lambda a: self._manip(self.manip.press_button, a),
+            'pick': lambda a: self._manip(self.manip.pick, a, near='pick'),
+            'place_on': lambda a: self._manip(self.manip.place_on, a, near='place_on'),
+            'press_button': lambda a: self._manip(self.manip.press_button, a, near='press_button'),
             'arm_default': lambda a: self._manip(self.manip.arm_default, a),
             # 'hover x y' | 'measure' | 'save' | 'clear' | 'off' | 'status'  (scripts/arm_calib.py)
             'arm_calib': lambda a: self._manip(self.manip.arm_calib, a),
@@ -321,11 +328,57 @@ class SkillServer(Node):
     def aborted(self):
         return self.skill_abort.is_set()
 
-    def _manip(self, fn, arg):
+    def reach_nudge(self, skill, arg):
+        """Fallback when the robot stands too far from the desk (user, 2026-12-18): the scan has measured where the
+        item is relative to the robot (camera + arm model, 1-2 cm), so drive straight forward until it is
+        reach_want ahead. Runs when the laser line-up did not happen at this zone and the item is beyond
+        reach_far, or whenever it is beyond reach_max (the arm could not get there at all). One move of at most
+        reach_step, lidar-housing guard on, never at the hole-box desk (own approach; the box must not be touched).
+        Returns a note for the skill's reply ('' = nothing done)."""
+        zone = self.at_zone or self.infer_zone()
+        if self.dry_run or not self.reach_nudge_on or not zone or zone == 'home' or self.box_known(zone):
+            return ''
+        a = (arg or '').strip().lower()
+        label = {'pick': 'cube_' + a, 'press_button': 'button'}.get(skill, a if a.startswith('cube_') else None)
+        world = getattr(self.manip, 'world', None)
+        items = world.get('items', []) if isinstance(world, dict) else []
+        it = next((i for i in items if i.get('label') == label and i.get('zone') == zone and i.get('x') is not None), None)
+        if it is None:
+            return ''
+        try:
+            p = np.linalg.inv(self.manip.T_map_base()) @ np.array([float(it['x']), float(it['y']), 0.0, 1.0])
+        except Exception as e:  # noqa: BLE001
+            return f'reach check not possible ({e})'
+        fwd = float(p[0])
+        exact = self.dock_exact.get(zone, False)
+        if abs(p[1]) > 0.25 or fwd > 0.60 or fwd <= (self.reach_max if exact else self.reach_far):
+            return ''
+        step = min(fwd - self.reach_want, self.reach_step, self.lidar_gap() - self.lidar_margin)
+        if step < 0.015:
+            return f'{label} is {fwd * 100:.0f} cm ahead, but something at lidar height is in the way: not moving closer'
+        x, y, th = self.robot_pose()
+        ok, msg = self.creep_to(x + step * math.cos(th), y + step * math.sin(th), th)
+        x1, y1, _ = self.robot_pose()
+        moved = (x1 - x) * math.cos(th) + (y1 - y) * math.sin(th)
+        note = (f'{label} was {fwd * 100:.0f} cm ahead' + ('' if exact else ' (no laser line-up at this desk)')
+                + f': moved {moved * 100:.1f} cm closer' + ('' if ok else f' ({msg})'))
+        self.get_logger().warn(f'[reach] {note}')
+        return note
+
+    def _manip(self, fn, arg, near=None):
         """Run a Manipulation skill at the current zone and keep self.arm_state truthful."""
         self.arm_wait()                    # a goto arm swing may still be running
         if self.aborted():
             return False, 'stopped'
+        if near:
+            try:
+                note = self.reach_nudge(near, arg)
+            except Exception as e:  # noqa: BLE001  the fallback must never stop the skill itself
+                note = ''
+                self.get_logger().warn(f'[reach] {type(e).__name__}: {e}')
+            if note:
+                ok, msg = self._manip(fn, arg)
+                return ok, f'{msg} [{note}]'
         if self.arm_state in ('nav', 'view', 'wall'):   # camera backward / on the picture: back to default first
             ok, msg = self.arm_to('default')
             if not ok:
@@ -1703,13 +1756,16 @@ class SkillServer(Node):
             if self.detect_layout(zone) == 'box' or self.manip.zone_surface.get(zone) == 'box':
                 # back wall hidden: nothing to match against; box desk: the robot stands where the camera put it,
                 # closer than the recorded pose (a scan match would pull it back out of the arm's reach)
+                self.dock_exact[zone] = False
                 self.at_zone = zone
                 return True, f'already at {zone} (back wall hidden: no scan match)'
             ok, msg = self.fine_dock(zone)
             if ok:
                 self.at_zone = zone
+                self.dock_exact[zone] = True
                 return True, f'already at {zone} ({msg})'
             if self._match_failed(msg):   # re-docking would just fail the same way
+                self.dock_exact[zone] = False
                 self.at_zone = zone
                 return True, f'already at {zone} (approx.: {msg})'
             steps.append(f're-check failed: {msg}; re-docking')
@@ -1861,6 +1917,7 @@ class SkillServer(Node):
             steps.append(msg)
         if not ok:
             return False, f'{zone}: ' + '; '.join(steps)
+        self.dock_exact[zone] = msg.startswith('fine ') and not msg.startswith('fine dock')
         self.at_zone = zone
         # the hole box on this desk (wall hidden or not: 2026-12-11 the robot docked "normally" at the box desk
         # and the opening was 4 cm out of reach): its opening and its front edge say how close to go
