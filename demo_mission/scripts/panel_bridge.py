@@ -86,7 +86,7 @@ PARTS = {
 OLLAMA = os.path.join(SRC, 'demo_mission/scripts/start_ollama.sh') + ' --warm'
 THINK_NODES = ('llm_planner', 'mission_manager', 'skill_server', 'vlm_detector', 'world_model_node', 'asr_node')
 LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-SAVE_MAP = ("ros2 run nav2_map_server map_saver_cli -f {path} --ros-args -p map_subscribe_transient_local:=true")
+SAVE_MAP = ("ros2 run nav2_map_server map_saver_cli -f {path} --ros-args -p map_subscribe_transient_local:=true -p save_map_timeout:=20.0")
 
 
 class Bridge(Node):
@@ -204,11 +204,11 @@ class Bridge(Node):
             t0 = time.time() - 1
             self.add_log('panel', f'saving the map as {name} (old one backed up: {[os.path.basename(d) for _, d in pairs] or "none"})')
             try:
-                r = subprocess.run(['zsh', '-ic', SAVE_MAP.format(path=path)], capture_output=True, text=True, timeout=30,
+                r = subprocess.run(['zsh', '-ic', SAVE_MAP.format(path=path)], capture_output=True, text=True, timeout=45,
                                    stdin=subprocess.DEVNULL)
                 out, rc = (r.stdout + r.stderr)[-600:], r.returncode
             except subprocess.TimeoutExpired:
-                out, rc = 'map_saver_cli did not finish within 30 s', -1
+                out, rc = 'map_saver_cli did not finish within 45 s', -1
             files = [f'{name}.{e}' for e in ('pgm', 'yaml')
                      if os.path.exists(f'{path}.{e}') and os.path.getmtime(f'{path}.{e}') >= t0]
             if rc != 0 or len(files) < 2:
