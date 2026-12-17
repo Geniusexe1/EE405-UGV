@@ -201,6 +201,13 @@ class Bridge(Node):
         p = PARTS[what]
         if p['ready'] in set(self.get_node_names()):
             return f'{what} is already running'
+        # A part this bridge started and that is still alive is NOT started again, even if its nodes have not
+        # shown up yet. 2026-12-17: "bring up" came twice within 10 s, the cube detector and the WHOLE mission
+        # layer were started twice, and two mission managers / two skill servers fought over the robot
+        # ("busy: goto still running", every Nav2 goal aborted by the other copy's goal).
+        old = self.procs.get(what)
+        if old is not None and old.poll() is None:
+            return f'{what} is already starting'
         log = open(f'{LOG_DIR}/{what}.log', 'a')
         log.write(f'\n===== {time.strftime("%F %T")} {p["cmd"]}\n')
         log.flush()
@@ -271,6 +278,10 @@ class Bridge(Node):
         return True, f'restarting {what}'
 
     def up_all(self):
+        t = getattr(self, '_up_thread', None)
+        if t is not None and t.is_alive():
+            return 'already bringing the stack up: wait about a minute'
+
         def run():
             self.start('nav')
             t0 = time.time()
@@ -281,7 +292,8 @@ class Bridge(Node):
             self.start('ollama')
             time.sleep(6.0)
             self.start('mission')
-        threading.Thread(target=run, daemon=True).start()
+        self._up_thread = threading.Thread(target=run, daemon=True)
+        self._up_thread.start()
         return 'starting navigation, then the cube detector, the planner model and the mission layer (about 1 minute)'
 
     # ---- teleop / arm / recording ----
