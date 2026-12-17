@@ -136,6 +136,7 @@ class SkillServer(Node):
         # ~1.5 cm (12-08: clipped a wall). Nav2 costmaps take a new footprint on <costmap>/footprint, so the
         # tail is only there while a cube is held (no extra buffer on empty runs).
         self.carry_tail = p('carry_tail', [-0.235, 0.045]).value   # [rear x, half width] in m; [] = off
+        self.plan_half_width = float(p('plan_half_width', 0.16).value)   # m, half width of the footprint the route planner uses
         self.fp_pubs = [self.create_publisher(Polygon, f'/{c}/footprint', 1)
                         for c in ('local_costmap', 'global_costmap')]
         # AMCL can be a few cm off and the lidar is blind < 7.5 cm in front: the coarse dock stops
@@ -1134,8 +1135,15 @@ class SkillServer(Node):
             pts += [(-hl, -tw), (tx, -tw), (tx, tw), (-hl, tw)]
         pts.append((-hl, hw))
         m = Polygon(points=[Point32(x=x, y=y, z=0.0) for x, y in pts])
+        # The ROUTE planner (global costmap) gets a footprint as wide as the robot is long (plan_half_width 0.16 m):
+        # it then only plans through openings the robot fits whatever way it is turned. 2026-12-17, obstacle in
+        # the doorway a little left of centre: the planner sent the robot through the 31 cm side (shorter), where
+        # the local planner could not get a 25 cm robot through ("Failed to make progress"), although the other
+        # side was 43 cm wide. The LOCAL costmap keeps the true 32 x 25 cm footprint.
+        pw = max(hw, float(self.plan_half_width))
+        mg = Polygon(points=[Point32(x=x, y=(math.copysign(pw, y) if abs(abs(y) - hw) < 1e-6 else y), z=0.0) for x, y in pts])
         for pub in self.fp_pubs:
-            pub.publish(m)
+            pub.publish(mg if 'global' in pub.topic_name else m)
 
     def wait_localised(self, timeout=25.0):
         """Wait until the lidar delivers scans again and map <- base_footprint can be looked up.
