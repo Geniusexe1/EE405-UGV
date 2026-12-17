@@ -59,7 +59,8 @@ def gone(pid):
 def test_default_patterns_cover_brief():
     import importlib
     real = importlib.reload(panel_extras).PART_PATTERNS
-    assert set(real) == {'nav', 'yolo', 'mission'}
+    assert set(real) == {'nav', 'yolo', 'mission', 'slam'}
+    assert 'slam.launch.py' in real['slam'] and 'slam_toolbox' in real['slam']
     assert 'navigation.launch.py' in real['nav'] and 'depth_cam' in real['nav']
     assert real['yolo'] == ['pose_estimation.launch.py', 'yolo_pose_node']
     assert 'mission_manager' in real['mission'] and 'whisper' in real['mission']
@@ -501,6 +502,41 @@ def test_teleop_rejects_bad_numbers(bad):
     assert rec.msgs == []
 
 
+def test_teleop_refused_for_half_a_second_after_stop():
+    clk, rec = Clock(), Recorder()
+    g = panel_extras.TeleopGate(rec, now=clk)
+    g.command(0.2, 0, 0)
+    g.stopped()
+    n = len(rec.msgs)
+    clk.t += 0.1                                           # a straggler from the browser, 0.1 s after STOP
+    with pytest.raises(panel_extras.JustStopped):
+        g.command(0.2, 0, 0)
+    assert len(rec.msgs) == n                              # nothing published, wheels not re-armed
+    assert g.command(0, 0, 0) == (0.0, 0.0, 0.0)           # a zero is always fine
+    assert g.tick() is False                               # and the gate is not active
+    clk.t += 0.45                                          # 0.55 s after STOP
+    assert g.command(0.2, 0, 0) == (0.2, 0.0, 0.0)
+    assert rec.msgs[-1] == (0.2, 0.0, 0.0)
+
+
+def test_teleop_never_stopped_is_not_refused():
+    g = panel_extras.TeleopGate(Recorder(), now=Clock())
+    assert g.command(0.1, 0, 0) == (0.1, 0.0, 0.0)
+
+
+@pytest.mark.parametrize('payload', ['"hello"', '[1, 2]', '42', 'null', 'IDLE', '', '{"state": "IDLE"}x'])
+def test_state_non_dict_payload_does_not_raise(payload):
+    st = panel_extras.parse_state(payload)
+    assert isinstance(st, dict)
+    assert st == {'state': payload}
+    assert panel_extras.mission_active(st) is False
+
+
+def test_state_dict_payload_is_kept():
+    st = panel_extras.parse_state('{"state": "EXECUTING", "n": 2}')
+    assert st == {'state': 'EXECUTING', 'n': 2} and panel_extras.mission_active(st)
+
+
 def test_mission_active_blocks_teleop():
     for s in ('EXPLORING', 'PLANNING', 'EXECUTING', 'executing'):
         assert panel_extras.mission_active({'state': s})
@@ -755,11 +791,31 @@ def test_latest_per_zone():
              '1796925700_zone_2.jpg', '1796925999_nozone.jpg', 'notes.txt', '../x_zone_1.jpg', 'last.jpg',
              '17969_zone_12.jpg', 'abc_zone_1.jpg']
     got = panel_extras.latest_per_zone(names)
-    assert got == {'zone_1': {'file': '1796925836_zone_1.jpg', 't': 1796925836},
-                   'zone_2': {'file': '1796925700_zone_2.jpg', 't': 1796925700},
-                   'zone_3': {'file': '1796925900_zone_3.jpg', 't': 1796925900},
-                   'nozone': {'file': '1796925999_nozone.jpg', 't': 1796925999}}
+    assert got == {'zone_1': {'file': '1796925836_zone_1.jpg', 't': 1796925836, 'kind': 'scan'},
+                   'zone_2': {'file': '1796925700_zone_2.jpg', 't': 1796925700, 'kind': 'scan'},
+                   'zone_3': {'file': '1796925900_zone_3.jpg', 't': 1796925900, 'kind': 'scan'},
+                   'nozone': {'file': '1796925999_nozone.jpg', 't': 1796925999, 'kind': 'scan'}}
     assert panel_extras.latest_per_zone([]) == {}
+
+
+def test_latest_per_zone_glance_competes_with_scan_on_time():
+    names = ['100_zone_1.jpg', '200_zone_1_glance.jpg', '150_zone_1.jpg',          # glance is newest
+             '300_zone_2.jpg', '250_zone_2_glance.jpg',                             # scan is newest
+             '400_zone_3_glance.jpg', '400_nozone_glance.jpg', '500_nozone.jpg']
+    got = panel_extras.latest_per_zone(names)
+    assert got['zone_1'] == {'file': '200_zone_1_glance.jpg', 't': 200, 'kind': 'glance'}
+    assert got['zone_2'] == {'file': '300_zone_2.jpg', 't': 300, 'kind': 'scan'}
+    assert got['zone_3'] == {'file': '400_zone_3_glance.jpg', 't': 400, 'kind': 'glance'}
+    assert got['nozone'] == {'file': '500_nozone.jpg', 't': 500, 'kind': 'scan'}
+    assert panel_extras.latest_per_zone(['5_zone_1_glance.jpg', '5_zone_1.jpg'])['zone_1']['kind'] == 'glance'   # tie is stable
+
+
+def test_latest_per_zone_ignores_bad_suffixes():
+    names = ['100_zone_1_Glance.jpg', '100_zone_1_gl4nce.jpg', '100_zone_1_.jpg', '100_zone_1_glance_x.jpg',
+             '100_zone_1.glance.jpg', '100_zone_1_\u00e9.jpg', '100_zone_1_glance.jpg\n', '100_zone_1_glance.png',
+             '../100_zone_1_glance.jpg', '100_zone_1_../glance.jpg']
+    assert panel_extras.latest_per_zone(names) == {}
+    assert panel_extras.latest_per_zone([None, 5, b'100_zone_1_glance.jpg']) == {}
 
 
 def make_vlm_dir(tmp_path):
@@ -767,6 +823,8 @@ def make_vlm_dir(tmp_path):
     (root / 'frames').mkdir(parents=True)
     (root / 'frames' / '1796925836_zone_1.jpg').write_bytes(b'\xff\xd8frame1')
     (root / 'frames' / '1796925900_zone_3.jpg').write_bytes(b'\xff\xd8frame3')
+    (root / 'frames' / '1796925850_zone_1_glance.jpg').write_bytes(b'\xff\xd8glance1')
+    (root / 'frames' / '1796925800_zone_3_glance.jpg').write_bytes(b'\xff\xd8glance3')
     (root / 'last.jpg').write_bytes(b'\xff\xd8last')
     (root / 'last_boxes.jpg').write_bytes(b'\xff\xd8boxes')
     (root / 'last_response.json').write_text(json.dumps({
@@ -781,7 +839,11 @@ def make_vlm_dir(tmp_path):
 def test_zone_img_rejects_traversal(tmp_path):
     root = make_vlm_dir(tmp_path)
     for bad in ('../token', '../../token', '..', '', 'frames/1796925836_zone_1.jpg', '1796925836_zone_1.jpg/../../token',
-                '1796925836_zone_1.jpg\n', '1796925836_zone_1.png', 'last.jpg', '/etc/passwd', '1_zone_1.jpg%00', None):
+                '1796925836_zone_1.jpg\n', '1796925836_zone_1.png', 'last.jpg', '/etc/passwd', '1_zone_1.jpg%00', None,
+                '../token_zone_1_glance.jpg', '1796925836_zone_1_glance/../../token.jpg', '1796925836_zone_1_../token.jpg',
+                '1796925836_zone_1_glance.jpg/../../token', '1796925836_zone_1_glance.jpg\n',
+                'frames/1796925836_zone_1_glance.jpg', '1796925836_zone_1_glance.png', '1796925836_zone_1_glance.jpg%00',
+                '1796925836_zone_1_Glance.jpg', '..\\1796925836_zone_1_glance.jpg', '1796925836_zone_1_glänce.jpg'):
         code, body, *_ = panel_extras.zone_img_response(bad, root)
         assert code == 400, bad
         assert isinstance(body, dict) and 'error' in body
@@ -790,6 +852,7 @@ def test_zone_img_rejects_traversal(tmp_path):
 def test_zone_img_serves_frames_and_last(tmp_path):
     root = make_vlm_dir(tmp_path)
     assert panel_extras.zone_img_response('1796925836_zone_1.jpg', root) == (200, b'\xff\xd8frame1', 'image/jpeg')
+    assert panel_extras.zone_img_response('1796925850_zone_1_glance.jpg', root) == (200, b'\xff\xd8glance1', 'image/jpeg')
     assert panel_extras.zone_img_response('last', root) == (200, b'\xff\xd8last', 'image/jpeg')
     assert panel_extras.zone_img_response('last_boxes', root) == (200, b'\xff\xd8boxes', 'image/jpeg')
     code, body, *_ = panel_extras.zone_img_response('1796925111_zone_2.jpg', root)
@@ -799,8 +862,8 @@ def test_zone_img_serves_frames_and_last(tmp_path):
 def test_zones_summary(tmp_path):
     root = make_vlm_dir(tmp_path)
     z = panel_extras.zones_summary(root)
-    assert z['zones'] == {'zone_1': {'file': '1796925836_zone_1.jpg', 't': 1796925836},
-                          'zone_3': {'file': '1796925900_zone_3.jpg', 't': 1796925900}}
+    assert z['zones'] == {'zone_1': {'file': '1796925850_zone_1_glance.jpg', 't': 1796925850, 'kind': 'glance'},
+                          'zone_3': {'file': '1796925900_zone_3.jpg', 't': 1796925900, 'kind': 'scan'}}
     last = z['last']
     assert set(last) == {'zone', 't', 'model', 'latency_s', 'detections'}
     assert last['zone'] == 'zone_3' and last['model'] == 'gemini-x' and last['latency_s'] == 3.2
