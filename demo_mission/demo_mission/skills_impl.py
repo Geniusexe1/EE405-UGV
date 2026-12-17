@@ -292,6 +292,7 @@ class Manipulation:
         self.button_seen = {}           # zone -> map xy where YOLO saw the button as a red 'cube' (scan_zone)
         self.zone_layout = {}           # zone -> 'normal' | 'box' from the LIDAR (docking only; "no back wall" also
         #                                 happens when something merely blocks the view: NOT proof of a box)
+        self.wall_seen = {}             # zone -> True when the lidar saw the back wall at the last goto (= plain desk)
         self.zone_surface = {}          # zone -> 'box' | 'desk': what the DEPTH CAMERA saw in front (scan_zone)
         self.world = None               # last /world_model/items dict
         self.last_scan = {}             # zone -> list of cube detections (map frame) from our last scan
@@ -1936,6 +1937,12 @@ class Manipulation:
                 self._sleep(self.p['settle'])
                 box_seen, bmsg = self._box_in_view()
                 was_box = self.zone_surface.get(zone or '_here') == 'box'
+                if self.wall_seen.get(zone) and (box_seen or was_box):
+                    notes.append('the lidar sees the back wall: the desk stands the normal way, so no hole box here'
+                                 + (f' (dark shape ignored: {bmsg})' if box_seen else ''))
+                    box_seen = was_box = False
+                    self.zone_surface[zone or '_here'] = 'desk'
+                    self._set_support(zone)
                 if box_seen and not was_box:
                     # 2026-12-18: something dark on a plain desk (a sleeve or hand in view) passed for the opening;
                     # the cube was then handled 6 cm too high. Past scans: the real box had the dark opening AND
@@ -2011,12 +2018,14 @@ class Manipulation:
         # close look here is something else (2026-12-17 20:59, zone_2: a screw recess in the desk top; the red cube
         # was then treated as standing on a 6 cm box and "place_on cube_red" was out of reach). The black opening
         # seen from the rest pose (box_seen) still counts.
-        if hole_seen and not box_seen and self.zone_surface.get(zone or '_here') != 'box' and not self.dry_run:
+        if hole_seen and not self.dry_run and (self.wall_seen.get(zone) or
+                                               (not box_seen and self.zone_surface.get(zone or '_here') != 'box')):
             # Gemini alone, on a desk not known as the box desk, with no black opening seen from the rest pose:
             # 8 past cases, 7 of them false (screw recess in the desk top; 12-18 zone_2: the blue cube was grabbed
             # at 6 cm above the desk, twice). Not believed.
             hole_seen = False
-            notes.append('Gemini reports a hole, but no black opening was seen from the rest pose: ignored')
+            notes.append('Gemini reports a hole, but ' + ('the lidar sees the back wall (desk the normal way)' if self.wall_seen.get(zone)
+                         else 'no black opening was seen from the rest pose') + ': ignored')
             try:
                 if zone and self.wm_remove.service_is_ready():
                     self.wm_remove.call_async(SetString.Request(data=f'{zone}:hole'))
