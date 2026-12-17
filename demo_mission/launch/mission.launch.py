@@ -35,6 +35,14 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 
+def _saved_obstacle_mode():
+    import os
+    try:
+        return 'false' if open(os.path.expanduser('~/panel_logs/obstacle_mode')).read().strip() == 'off' else 'true'
+    except OSError:
+        return 'true'
+
+
 def generate_launch_description():
     args = [
         DeclareLaunchArgument('asr', default_value='false'),
@@ -53,6 +61,9 @@ def generate_launch_description():
         DeclareLaunchArgument('grasp_down', default_value='0.015'),
         DeclareLaunchArgument('wrist_sign', default_value='1.0'),
         DeclareLaunchArgument('wrist_offset_deg', default_value='0.0'),
+        # obstacle mode: true = careful version (obstacle memory, line-up + squeeze at narrow openings), false = fast
+        # version (plain Nav2). Default = what the panel's switch last saved in ~/panel_logs/obstacle_mode (none: true)
+        DeclareLaunchArgument('obstacle_mode', default_value=_saved_obstacle_mode()),
         DeclareLaunchArgument('j3_offset_deg', default_value='4.6'),     # elbow zero error, measured 2026-12-17 after the 4th tightening (was 2.6, 3.7)
         DeclareLaunchArgument('arm_calib', default_value='~/ros2_ws/src/demo_mission/config/arm_calib.yaml'),  # none = no map
     ]
@@ -69,6 +80,7 @@ def generate_launch_description():
                                'wrist_sign': ParameterValue(LC('wrist_sign'), value_type=float),
                                'wrist_offset_deg': ParameterValue(LC('wrist_offset_deg'), value_type=float),
                                'j3_offset_deg': ParameterValue(LC('j3_offset_deg'), value_type=float),
+                               'obstacle_mode': ParameterValue(LC('obstacle_mode'), value_type=bool),
                                'arm_calib_file': ParameterValue(LC('arm_calib'), value_type=str)}],
              condition=IfCondition(LC('skill_server'))),
         node('world_model_node'),

@@ -196,8 +196,14 @@ class SkillServer(Node):
         p('loc_min_fit', 0.35)           # share of lidar hits on map walls below which the map position is taken as wrong
         self.obst_cands, self.obst, self.obst_empty = [], None, 0
         self.obst_pub = self.create_publisher(PointCloud2, '/obstacle_memory/points', 2)
-        if self.obst_on:
-            self.create_timer(0.5, self._obstacle_tick, callback_group=cb)
+        self.create_timer(0.5, self._obstacle_tick, callback_group=cb)
+        # OBSTACLE MODE (one switch, also live: `ros2 param set /skill_server obstacle_mode false`, panel toggle).
+        # true  = the careful version: obstacle memory, line-up spot before the remembered obstacle, squeeze through
+        #         narrow openings, "no progress" recovery.
+        # false = the fast version: plain Nav2 between the zones, none of the above.
+        self._squeeze_param, self._obst_param = self.squeeze_on, self.obst_on
+        self.set_obstacle_mode(bool(p('obstacle_mode', True).value))
+        self.add_on_set_parameters_callback(self._on_params)
         self.plan_pts, self.plan_time = None, 0.0        # Nav2's current route (map frame): where does it go next?
         self.create_subscription(NavPath, '/plan', self._plan_cb, 2, callback_group=cb)
         self.create_subscription(LaserScan, '/scan', self._scan_cb, qos_profile_sensor_data,
@@ -555,7 +561,7 @@ class SkillServer(Node):
                                            f'{op["near"] * 100:.0f} cm ahead)')
                     slow.append((now, rx, ry))
                     slow = [h for h in slow if now - h[0] <= self.no_progress_s]
-                    if (d >= self.stall_accept and now - t_start > self.no_progress_s + 2.0
+                    if (self.squeeze_on and d >= self.stall_accept and now - t_start > self.no_progress_s + 2.0
                             and slow[-1][0] - slow[0][0] >= self.no_progress_s * 0.9
                             and max(math.hypot(h[1] - rx, h[2] - ry) for h in slow) < 0.04):
                         handle.cancel_goal_async()
@@ -572,7 +578,25 @@ class SkillServer(Node):
         return False, f'navigation ended with status {status}'
 
     # ---------------- Nav2 stuck at a narrow opening: centre and drive straight through ----------------
+    def set_obstacle_mode(self, on):
+        self.obstacle_mode = bool(on)
+        self.squeeze_on = self.obstacle_mode and self._squeeze_param
+        self.obst_on = self.obstacle_mode and self._obst_param
+        if not self.obst_on:
+            self.obst_cands, self.obst, self.obst_empty = [], None, 0
+        self.get_logger().warn('[mode] obstacle mode ' + ('ON: obstacle memory, line-up and squeeze at narrow openings'
+                                                          if self.obstacle_mode else 'OFF: fast version, plain Nav2 between the zones'))
+
+    def _on_params(self, params):
+        from rcl_interfaces.msg import SetParametersResult
+        for q in params:
+            if q.name == 'obstacle_mode':
+                self.set_obstacle_mode(bool(q.value))
+        return SetParametersResult(successful=True)
+
     def _obstacle_tick(self):
+        if not self.obst_on:
+            return
         try:
             self._obstacle_update()
         except Exception as e:  # noqa: BLE001  never let the memory take the skills down
