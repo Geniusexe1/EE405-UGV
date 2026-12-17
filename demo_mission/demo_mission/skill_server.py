@@ -1651,6 +1651,33 @@ class SkillServer(Node):
         m = np.c_[x + pts[0] * c - pts[1] * s, y + pts[0] * s + pts[1] * c]
         return float((self._map_tree[1].query(m)[0] < 0.10).mean())
 
+    def fit_search(self, span=0.5, yaw_span=30.0):
+        """Best (fit, x, y, yaw) of the lidar against the map within span m / yaw_span deg of the AMCL pose
+        (5 cm / 5 deg grid, then 1 cm / 1 deg around the best); None if it cannot be computed."""
+        pts = self.scan_points_base()
+        if self.map is None or pts is None or len(pts[0]) < 40 or self.map_fit() is None:
+            return None
+        tree = self._map_tree[1]
+        x0, y0, th0 = self.robot_pose()
+        P = np.c_[pts[0], pts[1]]
+
+        def best_of(xs, ys, ths):
+            out = (-1.0, x0, y0, th0)
+            for th in ths:
+                c, s_ = math.cos(th), math.sin(th)
+                R = np.c_[P[:, 0] * c - P[:, 1] * s_, P[:, 0] * s_ + P[:, 1] * c]
+                for x in xs:
+                    for y in ys:
+                        f_ = float((tree.query(R + [x, y])[0] < 0.07).mean())
+                        if f_ > out[0]:
+                            out = (f_, x, y, th)
+            return out
+        b = best_of(x0 + np.arange(-span, span + 0.01, 0.05), y0 + np.arange(-span, span + 0.01, 0.05),
+                    th0 + np.radians(np.arange(-yaw_span, yaw_span + 0.1, 5.0)))
+        b = best_of(b[1] + np.arange(-0.04, 0.041, 0.01), b[2] + np.arange(-0.04, 0.041, 0.01),
+                    b[3] + np.radians(np.arange(-4.0, 4.1, 1.0)))
+        return b
+
     def localisation_ok(self):
         """Before driving: does the lidar fit the map where AMCL says the robot is?
         2026-12-17 21:52: navigation had been started with the robot at a desk, AMCL sat at its start value (home),
@@ -1667,6 +1694,30 @@ class SkillServer(Node):
         if fit is None or fit >= lim:
             return True, ''
         self.get_logger().warn(f'[loc] only {fit:.0%} of the lidar fits the map at the pose AMCL gives: checking the start spot')
+        # 2026-12-18 01:20: the robot had been put down 30 cm beside the start spot; the mission was refused 20 times
+        # although the lidar fitted the map 87 % one step to the side. So first: look for the pose NEAR the AMCL one
+        # (50 cm, 30 deg) where the lidar fits the map; a clear fit there (>= 75 %) sets the map position.
+        try:
+            near = self.fit_search()
+        except Exception as e:  # noqa: BLE001
+            near = None
+            self.get_logger().warn(f'[loc] search not possible: {e}')
+        if near is not None and near[0] >= 0.75:
+            f2, nx, ny, nth = near
+            m = PoseWithCovarianceStamped()
+            m.header.frame_id = 'map'
+            m.header.stamp = self.get_clock().now().to_msg()
+            m.pose.pose.position.x, m.pose.pose.position.y = nx, ny
+            m.pose.pose.orientation.z, m.pose.pose.orientation.w = math.sin(nth / 2), math.cos(nth / 2)
+            cov = [0.0] * 36
+            cov[0] = cov[7] = 0.03 ** 2
+            cov[35] = math.radians(4) ** 2
+            m.pose.covariance = cov
+            self.initpose_pub.publish(m)
+            time.sleep(2.5)
+            self.get_logger().warn(f'[loc] the lidar fits the map {f2:.0%} at ({nx:.2f}, {ny:.2f}, {math.degrees(nth):.0f} deg), '
+                                   f'near the pose AMCL gave: map position set to it')
+            return True, 'map position corrected from the lidar'
         cur, home = self.fresh_points(), self.load_zones().get('home')
         for lay, ref, pose in (self.zone_refs('home') if cur is not None and home else []):
             x, y, th, rmse, frac = icp_2d(cur, ref)
