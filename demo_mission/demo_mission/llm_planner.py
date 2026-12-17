@@ -420,7 +420,12 @@ def resolve_refs(command, world, empty=None):
 
     # "cube at (the) cat", "cube in zone 2" -- not after a colour word ("the red cube next to the cat" is a move)
     # nor after every / each / all / any ("move every cube next to the airplane" is a move of ALL cubes)
-    text = re.sub(rf'(?<!red )(?<!green )(?<!blue )(?<!every )(?<!each )(?<!all )(?<!any )\b(?:cube|block|one)\s+{_REF_PREP}\s+(?:the\s+)?'
+    text = re.sub(rf'(?<!red )(?<!green )(?<!blue )(?<!every )(?<!each )(?<!all )(?<!any )\b(?:cube|block|one)\s+'
+                  # "the cube THAT IS at the bird", "the cube sitting by the cat" (12-17: heard without these words the
+                  # rules read "the cube that is at the bird on top of the blue cube" as "blue next to the bird" and
+                  # threw out qwen's correct plan)
+                  rf'(?:(?:that|which)\s+(?:is|sits|stands|lies|was)\s+|that\'s\s+|(?:located|sitting|standing|placed|lying)\s+)?'
+                  rf'{_REF_PREP}\s+(?:the\s+)?'
                   rf'(?:(?P<pic>{pics})s?\b(?:\s+picture)?|zone[ _]?(?P<zn>[123])\b)', sub, text)
     # "the cat's cube", "the cat cube", "zone 2's cube"
     text = re.sub(rf'\b(?:(?P<pic>{pics})|zone[ _]?(?P<zn>[123]))(?:\'s|s)?\s+(?:cube|block)\b', sub, text)
