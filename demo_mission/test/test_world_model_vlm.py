@@ -591,3 +591,52 @@ def test_glance_then_close_scan():
     # a later look from afar never moves a measured cube to another zone
     w.merge({'label': 'cube_red', 'zone': 'zone_2', 'x': None, 'y': None, 'z': None, 'conf': 0.99, 'source': 'glance'})
     assert next(i for i in w.snapshot()['items'] if i['label'] == 'cube_red')['zone'] == 'zone_1'
+
+
+def test_squeeze_lines_up_on_an_opening_and_gets_through():
+    """Doorway 98 cm wide with the 16.5 x 8 cm obstacle in it: from different start offsets / headings the
+    measure -> turn -> slide loop of skill_server.squeeze (common.find_opening) ends in the middle of one of the
+    two ~41 cm openings, square to it, and the straight drive keeps the 32 x 25 cm body >= 4 cm from everything."""
+    import math
+    from demo_mission.common import find_opening
+    hl, hw = 0.16, 0.125
+
+    def world(ob_y):
+        w = [(0.6, y) for y in np.arange(-1.2, -0.49, 0.01)] + [(0.6, y) for y in np.arange(0.49, 1.2, 0.01)]
+        w += [(0.56, y) for y in np.arange(ob_y - 0.0825, ob_y + 0.0826, 0.01)]             # obstacle front face
+        w += [(x, ob_y - 0.0825) for x in np.arange(0.56, 0.641, 0.01)] + [(x, ob_y + 0.0825) for x in np.arange(0.56, 0.641, 0.01)]
+        return np.array(w)
+
+    def seen(W, x, y, th):                     # world points in the robot frame, front 210 deg, >= 15 cm away
+        c, s = math.cos(th), math.sin(th)
+        d = W - [x, y]
+        p = np.c_[c * d[:, 0] + s * d[:, 1], -s * d[:, 0] + c * d[:, 1]]
+        r, a = np.hypot(p[:, 0], p[:, 1]), np.degrees(np.arctan2(p[:, 1], p[:, 0]))
+        return p[(r > 0.15) & (np.abs(a) < 105)]
+
+    for ob_y in (0.0, 0.03, -0.04):
+        W = world(ob_y)
+        for y0, th0 in ((0.25, 0.0), (0.33, math.radians(12)), (-0.2, math.radians(-10)), (0.42, math.radians(-8))):
+            x, y, th = 0.0, y0, th0
+            for _ in range(6):
+                op = find_opening(seen(W, x, y, th), hl, hw)
+                assert op is not None and op['width'] > 0.36, (ob_y, y0, op)
+                if abs(op['turn']) > math.radians(3):
+                    th += op['turn']
+                elif abs(op['y']) > 0.012:
+                    y += math.cos(th) * op['y']
+                    x += -math.sin(th) * op['y']
+                else:
+                    break
+            assert abs(th) < math.radians(9), (ob_y, y0, math.degrees(th))   # square to the line between the two edges
+            # drive straight; body corners vs every obstacle point
+            clear = 9.0
+            for d in np.arange(0.0, op['drive'], 0.02):
+                cx, cy = x + d * math.cos(th), y + d * math.sin(th)
+                c, s = math.cos(th), math.sin(th)
+                dd = W - [cx, cy]
+                bx, by = c * dd[:, 0] + s * dd[:, 1], -s * dd[:, 0] + c * dd[:, 1]
+                ex, ey = np.maximum(np.abs(bx) - hl, 0), np.maximum(np.abs(by) - hw, 0)
+                clear = min(clear, float(np.hypot(ex, ey).min()))
+            assert clear >= 0.04, (ob_y, y0, math.degrees(th0), clear)
+            assert x + op['drive'] * math.cos(th) > 0.6 + hl + 0.05          # the rear ends up past the doorway

@@ -56,7 +56,7 @@ from demo_mission.common import LATCHED
 ROBOT_SKILLS = ['goto', 'scan_zone', 'pick', 'place_on', 'press_button']
 # place_on 240 s: an insertion into the hole takes ~55 s and a wedged cube is pulled out and inserted again, up to
 # twice (12-12: the 90 s limit stopped the second insertion just as the cube was lined up to 0.1 mm)
-DEFAULT_TIMEOUTS = {'goto': 120.0, 'scan_zone': 90.0, 'pick': 90.0, 'place_on': 240.0, 'press_button': 60.0}
+DEFAULT_TIMEOUTS = {'goto': 240.0, 'scan_zone': 90.0, 'pick': 90.0, 'place_on': 240.0, 'press_button': 60.0}
 
 
 class Cancelled(Exception):
