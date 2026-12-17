@@ -1994,6 +1994,23 @@ class Manipulation:
         # Is the hole box on this desk? ONLY if Gemini saw a hole in this scan. Not the lidar ("no back wall" also
         # means "view blocked": 12-10 run 1) and not the depth camera's absolute heights (they read 5-8 cm high on
         # the real robot: 12-10 run 2 "found" a box on all three desks, the button was then pressed 8 cm too high).
+        # There is ONE hole box in the arena. If it is already known in ANOTHER zone, a "hole" Gemini reports in a
+        # close look here is something else (2026-12-17 20:59, zone_2: a screw recess in the desk top; the red cube
+        # was then treated as standing on a 6 cm box and "place_on cube_red" was out of reach). The black opening
+        # seen from the rest pose (box_seen) still counts.
+        if hole_seen and not box_seen and zone:
+            w_items = (self.world or {}).get('items', []) if isinstance(self.world, dict) else []
+            other = next((it.get('zone') for it in w_items if it.get('label') == 'hole' and it.get('zone')
+                          and it.get('zone') != zone), None)
+            other = other or next((z_ for z_, k_ in self.zone_surface.items() if k_ == 'box' and z_ not in (zone, '_here')), None)
+            if other:
+                hole_seen = False
+                notes.append(f'Gemini reports a hole here, but the hole box is in {other}: ignored')
+                try:      # the VLM node has already put that "hole" into the world model: take it out again
+                    if self.wm_remove.service_is_ready():
+                        self.wm_remove.call_async(SetString.Request(data=f'{zone}:hole'))
+                except Exception:  # noqa: BLE001
+                    pass
         if not self.dry_run:
             if not zone:
                 notes.append('robot is NOT at a recorded zone pose (moved by hand, or the map position has wandered): '

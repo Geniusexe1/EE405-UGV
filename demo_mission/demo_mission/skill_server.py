@@ -1278,6 +1278,18 @@ class SkillServer(Node):
         return w0 - w1, (f'wall {w0 * 100:.1f} -> {w1 * 100:.1f} cm (wanted {need * 100:+.1f} cm, moved {(w0 - w1) * 100:+.1f})'
                          + (' STOPPED by the lidar guard: desk edge at lidar height' if guard else ''))
 
+    def hole_elsewhere(self, zone):
+        """The zone that is known to hold the hole box, if it is NOT this one (there is exactly one box)."""
+        world = getattr(self.manip, 'world', None)
+        items = world.get('items', []) if isinstance(world, dict) else []
+        for it in items:
+            if it.get('label') == 'hole' and it.get('zone') and it.get('zone') != zone:
+                return it.get('zone')
+        for z_, kind in getattr(self.manip, 'zone_surface', {}).items():
+            if kind == 'box' and z_ not in (zone, '_here'):
+                return z_
+        return None
+
     def box_known(self, zone):
         world = getattr(self.manip, 'world', None)
         items = world.get('items', []) if isinstance(world, dict) else []
@@ -1680,6 +1692,14 @@ class SkillServer(Node):
         if staged:
             lay = self.detect_layout(zone)
             no_wall = lay == 'box'
+            other = self.hole_elsewhere(zone) if no_wall else None
+            if other:
+                # Few lidar points on the back wall, but the ONE hole box stands in another zone: this is a plain
+                # desk, so the laser match must run. (2026-12-17 20:59, zone_2 with its pose re-recorded further
+                # back: "back wall not visible" -> no laser match -> the robot stopped ~10 cm from the desk and the
+                # arm could not reach.)
+                no_wall, lay = False, 'normal'
+                steps.append(f'few lidar points on the back wall, but the hole box is in {other}: plain desk')
             if lay:
                 self.zone_layout[zone] = lay
                 self.manip.zone_layout = dict(self.zone_layout)
