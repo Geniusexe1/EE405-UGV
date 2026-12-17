@@ -131,7 +131,7 @@ PARAMS = {
     'hole_direct': False,        # True (or place_on "hole direct"): no staging, straight from the hand into the opening
     'hole_slow': 1.5,            # x: the moves of the hole routine take this many times longer than normal
     'hole_grip_below_top': 0.005,  # m, in the hole routine the fingertips grip this far below the cube's TOP face
-    'hole_insert_depth': 0.023,   # m, cube bottom this far below the box top when released (user 12-11: back to
+    'hole_insert_depth': 0.018,   # m, cube bottom this far below the box top when released (user 12-11: back to
                                  # 14.5 after trying 5 and 0)
     'hole_unwedge_tries': 2,     # a cube that wedges on the opening gets the seat move (grip, lift straight up, drop)
     'hole_seat_tries': 4,        # grips per seat move (jaws across, turned 90 deg, ...)
@@ -974,7 +974,38 @@ class Manipulation:
             self._gripper(self.p['release_pulse'], 0.8)
             self._sleep(0.3)
             st, q_rel, q_gr, q_up = st2, q_rel2, q_gr2, q_up2
-        # 4. same grasp again, lift, move by exactly the measured shift (now almost purely sideways), lower, release
+        # 4. grasp again, lift, move by exactly the measured shift (now almost purely sideways), lower, release.
+        # THE CUBE MUST GO IN LEVEL (user 2026-12-17). The jaws hold it rigidly, so it stays exactly as level as it
+        # stood on the box top ONLY IF the tool leans the same at the grasp and over the opening. Until now a pose
+        # that was out of reach with the grasp's lean was quietly solved with another lean: the cube then went in
+        # tilted by the difference (a cube leaning 30 deg is 41 mm long, the opening 36). Now ONE lean is chosen
+        # that reaches every pose of this step, the smallest that does (gripper as upright as possible), and the
+        # cube is gripped with THAT lean; no lean reaches both = no insertion.
+        # commanded target = staging command + measured shift, + bias (user 12-11: the far edge of the opening
+        # clipped the cube: aim nearer to the robot)
+        # the sideways move (~50 mm from the staging spot) lands ~2 mm past the opening's centre (user, 12-12):
+        # the camera measures the 38 mm opening as 40-41 mm, i.e. distances ~4 % long -> hole_side_gain
+        tgt = st + shift * np.array([1.0, float(self.p['hole_side_gain'])]) + np.asarray(self.p['hole_bias'], float)
+        z_hover = z_grasp + 0.025
+        z_in = z_grasp - float(self.p['hole_insert_depth'])       # the cube's bottom this far below the box top
+
+        def strict(p_xy, z, yaw, t):
+            pp = self._calib_apply(np.array([p_xy[0], p_xy[1], z])) if self.calib else np.array([p_xy[0], p_xy[1], z])
+            return arm.ik_down(pp, tilts=(t,), yaw=yaw)[0]
+
+        chosen = None
+        for t in (0, 10, 20, 30, 40, 50):
+            qs = [strict(st, z_rel + 0.05, hyaw, t), strict(st, z_grasp, hyaw, t), strict(st, z_hover, hyaw, t),
+                  strict(tgt, z_hover, yaw_cmd, t), strict(tgt, z_in, yaw_cmd, t), strict(tgt, z_hover + 0.04, yaw_cmd, t)]
+            if all(q_ is not None for q_ in qs):
+                chosen = (t, qs)
+                break
+        if chosen is None:
+            self.arm_default()
+            return False, ('hole: no single tool lean reaches both the cube beside the opening and the opening itself, so '
+                           'the cube could not go in level; it is on the box top beside the hole (robot too far from the box?)')
+        tilt, (q_up, q_gr, q_lift, q_over, q_in, q_out) = chosen
+        log.info(f'[hole] cube gripped and put in with ONE tool lean ({tilt} deg): it stays level')
         self._gripper(self.p['release_pulse'], 0.4)
         mv(q_up, 1.2)
         mv(q_gr, 1.0, check_path=False)
@@ -987,20 +1018,6 @@ class Manipulation:
             self.arm_default()
             return False, f'hole: could not re-grasp the cube beside the hole (gripper {g})'
         self.holding = placed
-        # commanded target = staging command + measured shift, + bias (user 12-11: the far edge of the opening
-        # clipped the cube: aim 2 mm nearer to the robot)
-        # the sideways move (~50 mm from the staging spot) lands ~2 mm past the opening's centre (user, 12-12):
-        # the camera measures the 38 mm opening as 40-41 mm, i.e. distances ~4 % long -> hole_side_gain
-        tgt = st + shift * np.array([1.0, float(self.p['hole_side_gain'])]) + np.asarray(self.p['hole_bias'], float)
-        z_hover = z_grasp + 0.025
-        z_in = z_grasp - float(self.p['hole_insert_depth'])       # the cube's bottom this far below the box top
-        q_lift, _ = ik(st, z_hover, hyaw, tilt)
-        q_over, _ = ik(tgt, z_hover, yaw_cmd, tilt)
-        q_in, _ = ik(tgt, z_in, yaw_cmd, tilt)
-        q_out, _ = ik(tgt, z_hover + 0.04, yaw_cmd, tilt)
-        if any(v is None for v in (q_lift, q_over, q_in, q_out)):
-            self.arm_default()
-            return False, 'hole: the move over the opening is out of reach (still holding the cube)'
         mv(q_lift, 0.8, check_path=False)
         mv(q_over, 1.2, check_path=False)
         self._sleep(0.3)
