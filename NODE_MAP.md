@@ -125,3 +125,5 @@ These interfaces are **frozen**. If you change one, update this file and tell th
 **2026-12-17 obstacle memory:** `skill_server` publishes `/obstacle_memory/points` (sensor_msgs/PointCloud2, frame `map`, 2 Hz, only while an obstacle is remembered); both costmaps mark it (voxel layer source `memory`). `skill_server` subscribes `/plan` (nav_msgs/Path).
 
 **Obstacle mode (2026-12-17):** `skill_server` parameter `obstacle_mode` (bool, live-settable): true = line-up (gate) + squeeze / crawl at narrow openings, false = Nav2 by itself; the obstacle memory is on in both. Panel bridge: `POST /mode {"obstacle": bool}`, field `obstacle_mode` in `GET /status`; saved in `~/panel_logs/obstacle_mode`, read by `mission.launch.py` (arg `obstacle_mode`).
+
+**Reach fallback (2026-12-18):** `skill_server` params `reach_nudge` (true), `reach_want` 0.29, `reach_far` 0.33, `reach_max` 0.37, `reach_step` 0.12 (m): before pick / place_on cube / press_button the robot creeps forward when the scanned item is too far ahead (no new topics or services).
