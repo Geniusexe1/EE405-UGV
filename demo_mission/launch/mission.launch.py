@@ -53,7 +53,7 @@ def generate_launch_description():
         DeclareLaunchArgument('grasp_down', default_value='0.015'),
         DeclareLaunchArgument('wrist_sign', default_value='1.0'),
         DeclareLaunchArgument('wrist_offset_deg', default_value='0.0'),
-        DeclareLaunchArgument('j3_offset_deg', default_value='2.6'),     # elbow zero error, measured 2026-12-12 after the 3rd tightening (was 3.7)
+        DeclareLaunchArgument('j3_offset_deg', default_value='4.6'),     # elbow zero error, measured 2026-12-17 after the 4th tightening (was 2.6, 3.7)
         DeclareLaunchArgument('arm_calib', default_value='~/ros2_ws/src/demo_mission/config/arm_calib.yaml'),  # none = no map
     ]
 
