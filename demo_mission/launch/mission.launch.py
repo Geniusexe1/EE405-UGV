@@ -61,8 +61,8 @@ def generate_launch_description():
         DeclareLaunchArgument('grasp_down', default_value='0.015'),
         DeclareLaunchArgument('wrist_sign', default_value='1.0'),
         DeclareLaunchArgument('wrist_offset_deg', default_value='0.0'),
-        # obstacle mode: true = careful version (obstacle memory, line-up + squeeze at narrow openings), false = fast
-        # version (plain Nav2). Default = what the panel's switch last saved in ~/panel_logs/obstacle_mode (none: true)
+        # obstacle_mode: true = careful version (line-up + crawl at narrow openings), false = fast version (Nav2 by
+        # itself); the obstacle memory is on in both. Default = what the panel's switch last saved in ~/panel_logs/obstacle_mode (none: true)
         DeclareLaunchArgument('obstacle_mode', default_value=_saved_obstacle_mode()),
         DeclareLaunchArgument('j3_offset_deg', default_value='4.6'),     # elbow zero error, measured 2026-12-17 after the 4th tightening (was 2.6, 3.7)
         DeclareLaunchArgument('arm_calib', default_value='~/ros2_ws/src/demo_mission/config/arm_calib.yaml'),  # none = no map

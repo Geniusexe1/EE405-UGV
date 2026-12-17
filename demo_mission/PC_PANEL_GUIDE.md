@@ -104,7 +104,7 @@ the zones and the `world` items on it.
 | `POST /up` | `{"what": "all"}` | Starts navigation, waits for it, then the cube detector, the planner model and the mission layer. About one minute. Watch `running` in `/status`. `what` can also be `nav`, `yolo`, `ollama`, `mission`. |
 | `POST /down` | `{"what": "all"}` | Stops what the bridge started (like Ctrl+C), mission layer first. Parts started by hand in a terminal are not touched. |
 | `POST /initialpose` | `{"zone": "home"}` or `{"x": 0.0, "y": 0.0, "yaw": 0.0}` | Tells the robot where it is on the map. Needed once after every bring-up. |
-| `POST /mode` | `{"obstacle": true}` or `{"obstacle": false}` | The obstacle switch, see "Obstacle mode switch" below. Answers `{"ok": true, "obstacle_mode": false, "applied_live": true}`. |
+| `POST /mode` | `{"obstacle": true}` or `{"obstacle": false}` | The line-up and crawl switch, see "Line-up and crawl switch" below. Answers `{"ok": true, "obstacle_mode": false, "applied_live": true}`. |
 | `POST /command` | `{"text": "stack blue on red"}` | Starts a mission. Answers 409 if the mission layer is not running. |
 | `POST /stop` | none | Cancels the mission, stops the skills, zeroes the wheels. |
 | `POST /skill` | `{"name": "goto", "arg": "zone_1"}` | One skill by hand. Blocks until the skill is done (up to 4 minutes); reply `{"ok": true, "message": "..."}`. |
@@ -128,15 +128,17 @@ Things to know when wiring the buttons:
 - Example commands: `stack blue on red`, `put the green cube next to the horse`,
   `stack the cube at the cat on the cube at the apple then press the red button`, `put red in the hole`.
 
-## Obstacle mode switch (added 2026-12-17: please build this)
+## Line-up and crawl switch (added 2026-12-17: please build this)
 
 The robot has two ways of driving between the zones, and the user wants ONE toggle switch on the panel to
 choose between them:
 
 | Switch | `obstacle_mode` | What the robot does |
 |---|---|---|
-| **Obstacle mode ON** (careful) | `true` | Remembers the one small obstacle in the arena, stops ~50 cm before a narrow opening, lines up by lidar and crawls straight through at 10 cm/s. Slower, gets past the obstacle. |
-| **Obstacle mode OFF** (fast) | `false` | Plain navigation between the zones, no line-up and no crawl. Use it when no obstacle is placed in the doorway or between the zones. |
+| **Careful** (line-up and crawl ON) | `true` | Stops ~50 cm before a narrow opening, lines up by lidar and crawls straight through at 10 cm/s. Slower, gets past an obstacle in the doorway. |
+| **Fast** (line-up and crawl OFF) | `false` | Navigation drives between the zones by itself, no line-up and no crawl. Use it when no obstacle is placed in the doorway or between the zones. |
+
+In BOTH positions the robot still remembers the one small obstacle and keeps it marked on its map; the switch only turns the line-up and crawl on or off. (The API field is called `obstacle_mode` for historical reasons.)
 
 - **Read:** `GET /status` has a top-level field `"obstacle_mode": true|false`. Draw the switch from it at every
   poll, so the switch always shows what the robot really uses (also after the panel is restarted).
@@ -144,8 +146,8 @@ choose between them:
   `"applied_live": true` when the running mission layer took it at once, `false` when the mission layer is not
   running (then it is used at its next start). Both are fine: the choice is saved on the robot and survives
   restarts of the mission layer, of the bridge and of the robot.
-- Put the switch in the left column next to the start/stop buttons, labelled "Obstacle mode", with the two
-  ends named "Fast" and "Careful". Show a one-line note under it: "Fast: no obstacle on the route.
+- Put the switch in the left column next to the start/stop buttons, labelled "Line-up and crawl", with the two
+  ends named "Fast" and "Careful". Show a one-line note under it: "Fast: drives straight through.
   Careful: lines up and crawls through narrow openings."
 - It may be flipped at any time, also during a mission; it takes effect from the robot's next drive. Do not
   ask for confirmation.

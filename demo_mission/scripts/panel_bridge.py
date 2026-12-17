@@ -11,7 +11,7 @@ Every request needs the token from ~/panel_logs/token: header `X-Panel-Token: <t
   GET  /map.png             the arena map (see "map" in /status for metres <-> pixels)
   POST /command  {"text": "stack blue on red"}             start a mission with this command
   POST /stop                                               cancel the mission, stop the skills, zero the wheels
-  POST /mode {"obstacle": true|false}                      careful version (obstacle memory, line-up + squeeze) / fast version (plain Nav2); live + saved; "obstacle_mode" in /status
+  POST /mode {"obstacle": true|false}                      line-up + crawl at narrow openings on (careful) / off (fast); obstacle memory stays on in both; live + saved; "obstacle_mode" in /status
   POST /initialpose {"zone": "home"} or {"x":..,"y":..,"yaw":..}    tell the robot where it is on the map
   POST /up   {"what": "all" | "nav" | "yolo" | "ollama" | "mission"}   start that part of the stack
   POST /down {"what": "all" | "nav" | "yolo" | "mission"}              stop it (only what this bridge started): SIGINT, SIGTERM after 5 s, SIGKILL after 10 s
@@ -515,7 +515,7 @@ class Bridge(Node):
         self.add_log('panel', 'STOP: ' + ', '.join(done))
         return ', '.join(done)
 
-    # ---- obstacle mode: careful version (memory + line-up + squeeze) / fast version (plain Nav2) ----
+    # ---- line-up + crawl switch: careful version / fast version (obstacle memory on in both) ----
     def obstacle_mode(self):
         try:
             return open(MODE_FILE).read().strip() != 'off'
@@ -538,7 +538,7 @@ class Bridge(Node):
                 self._mode_cli.call_async(SetParameters.Request(parameters=[Parameter(
                     name='obstacle_mode', value=ParameterValue(type=ParameterType.PARAMETER_BOOL, bool_value=on))]))
                 live = True
-        self.add_log('panel', f'obstacle mode {"ON (careful)" if on else "OFF (fast)"}'
+        self.add_log('panel', f'line-up and crawl {"ON (careful)" if on else "OFF (fast)"}'
                      + (', applied to the running mission layer' if live else ', used at the next mission-layer start'))
         return {'obstacle_mode': on, 'applied_live': live}
 

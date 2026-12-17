@@ -197,10 +197,10 @@ class SkillServer(Node):
         self.obst_cands, self.obst, self.obst_empty = [], None, 0
         self.obst_pub = self.create_publisher(PointCloud2, '/obstacle_memory/points', 2)
         self.create_timer(0.5, self._obstacle_tick, callback_group=cb)
-        # OBSTACLE MODE (one switch, also live: `ros2 param set /skill_server obstacle_mode false`, panel toggle).
-        # true  = the careful version: obstacle memory, line-up spot before the remembered obstacle, squeeze through
-        #         narrow openings, "no progress" recovery.
-        # false = the fast version: plain Nav2 between the zones, none of the above.
+        # LINE-UP + CRAWL switch (param `obstacle_mode`, also live: `ros2 param set /skill_server obstacle_mode false`,
+        # panel toggle). true = careful version: line-up spot before the remembered obstacle, squeeze (crawl) through
+        # narrow openings, "no progress" recovery. false = fast version: Nav2 drives between the zones by itself.
+        # The obstacle MEMORY (remembered obstacle marked in both costmaps) is on in both versions.
         self._squeeze_param, self._obst_param = self.squeeze_on, self.obst_on
         self.set_obstacle_mode(bool(p('obstacle_mode', True).value))
         self.add_on_set_parameters_callback(self._on_params)
@@ -581,11 +581,10 @@ class SkillServer(Node):
     def set_obstacle_mode(self, on):
         self.obstacle_mode = bool(on)
         self.squeeze_on = self.obstacle_mode and self._squeeze_param
-        self.obst_on = self.obstacle_mode and self._obst_param
-        if not self.obst_on:
-            self.obst_cands, self.obst, self.obst_empty = [], None, 0
-        self.get_logger().warn('[mode] obstacle mode ' + ('ON: obstacle memory, line-up and squeeze at narrow openings'
-                                                          if self.obstacle_mode else 'OFF: fast version, plain Nav2 between the zones'))
+        self.obst_on = self._obst_param        # the obstacle memory stays on in BOTH versions (user, 12-17)
+        self.get_logger().warn('[mode] line-up and crawl ' + ('ON: lines up and squeezes through narrow openings'
+                                                              if self.obstacle_mode else 'OFF: fast version, Nav2 drives through by itself')
+                               + '; the obstacle memory is on in both')
 
     def _on_params(self, params):
         from rcl_interfaces.msg import SetParametersResult
