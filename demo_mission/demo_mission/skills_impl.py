@@ -136,6 +136,9 @@ PARAMS = {
     'hole_unwedge_tries': 2,     # a cube that wedges on the opening gets the seat move (grip, lift straight up, drop)
     'hole_seat_tries': 4,        # grips per seat move (jaws across, turned 90 deg, ...)
     'hole_seat_lift': 0.012,     # m, how far the gripped cube is lifted straight up before it is let go
+    'hole_push_tries': 2,        # pushes on the raised edge of a wedged cube before it is pulled out (0 = off)
+    'hole_push_inset': 0.006,    # m, the fingertips come down this far INSIDE the opening's rim, on the raised side
+    'hole_push_z': 0.002,        # m above the box top where the push ends (the fingertips stay over the opening)
     'hole_tamp': False,          # after the release, press the cube down with the closed gripper
     'hole_tamp_depth': 0.010,    # m, how far below "fingertips touch the box top" the press goes
     'hole_lift': 0.003,          # m, every grasp / put-down ON the box top is done this much higher: the
@@ -601,6 +604,51 @@ class Manipulation:
         self._wall_yaw = float(math.atan(np.polyfit(y, x, 1)[0])) if len(x) >= 30 and np.ptp(y) > 0.12 else None
         return float(np.median(x)), int(len(x))
 
+    def _push_wedged(self, pc, hc, hyaw, top, tilt, yaw_cmd, color, look, ik, mv):
+        """Push the RAISED edge of a wedged cube straight down. pc = where the cube's colour is seen, hc / hyaw =
+        the opening. Returns (pc, still, message) of the look after the last push: pc None or still not None =
+        the cube is in. The fingertips come down over the OPENING, hole_push_inset inside its rim on the raised
+        side, to hole_push_z above the box top: they never reach the box."""
+        cs = self.p['cube_size']
+        half = 0.5 * float(min(self.p['hole_size']))
+        inset = float(self.p['hole_push_inset'])
+        z_push = top + self.floor_off + float(self.p['hole_push_z'])
+        z_hover = top + self.floor_off + cs + 0.025
+        c, s_ = math.cos(hyaw), math.sin(hyaw)
+        msgs, still = [], None
+        for n in range(int(self.p['hole_push_tries'])):
+            d = np.asarray(pc[:2], float) - np.asarray(hc[:2], float)
+            dl = np.array([c * d[0] + s_ * d[1], -s_ * d[0] + c * d[1]])       # in the opening's own axes
+            if np.linalg.norm(dl) < 0.002:
+                # sits centred: it leans along the tool (forward / back). Far edge first, then the near one.
+                ul, side = np.array([1.0 if n % 2 == 0 else -1.0, 0.0]), ('far' if n % 2 == 0 else 'near')
+            elif abs(dl[0]) >= abs(dl[1]):
+                ul, side = np.array([math.copysign(1.0, dl[0]), 0.0]), ('far' if dl[0] > 0 else 'near')
+            else:
+                ul, side = np.array([0.0, math.copysign(1.0, dl[1])]), ('left' if dl[1] > 0 else 'right')
+            u = np.array([c * ul[0] - s_ * ul[1], s_ * ul[0] + c * ul[1]])
+            pt = np.asarray(hc[:2], float) + u * (half - inset)
+            q_h, _ = ik(pt, z_hover, yaw_cmd, tilt)
+            q_p, _ = ik(pt, z_push, yaw_cmd, tilt)
+            if q_h is None or q_p is None:
+                msgs.append(f'{side} edge out of reach')
+                break
+            self._gripper(arm.GRIPPER_CLOSE, 0.6)
+            mv(q_h, 1.0)
+            mv(q_p, 1.2, check_path=False)                 # straight down on the raised edge
+            self._sleep(0.4)
+            mv(q_h, 0.8, check_path=False)
+            self._gripper(self.p['release_pulse'], 0.5)
+            msgs.append(f'pushed the {side} edge (cube was {np.linalg.norm(d) * 1000:.0f} mm off centre)')
+            if not look(hc):
+                break
+            pc2, _why = self._cv_top_center(np.array([hc[0], hc[1], top]), color, 1, yaw=hyaw, top_z=top + cs / 2)
+            still, _ = self._find_hole(hc, top, max_dist=0.03)
+            if pc2 is None or still is not None:
+                return pc2, still, 'wedged cube: ' + '; '.join(msgs) + ' -> it went in'
+            pc = pc2
+        return pc, still, 'wedged cube: ' + ('; '.join(msgs) or 'no push possible') + ' -> still on the opening'
+
     def _unwedge(self, zone, Tmb, color, pull=False):
         """SEAT a cube that sits wedged on the opening (one edge down in it, the other up on the rim): grip it where
         it sticks out, lift it STRAIGHT UP a little so it comes free and hangs level, let go: it drops in.
@@ -980,6 +1028,17 @@ class Manipulation:
         if look(h2c):
             pc, why = self._cv_top_center(np.array([h2c[0], h2c[1], top]), color, 1, yaw=h2yaw, top_z=top + cs / 2)
             still, _ = self._find_hole(h2c, top, max_dist=0.03)
+            if pc is not None and still is None and int(self.p['hole_push_tries']) > 0:
+                # WEDGED: one edge of the cube is down in the opening, the opposite edge sits up on the rim. Push
+                # that RAISED edge straight down with the closed fingertips (user 2026-12-17: another team gets
+                # every cube in this way). Which edge is up? The cube is shifted toward it: the side where it
+                # overhangs the rim. Along the opening's own two directions: forward / back or left / right.
+                pc, still, pmsg = self._push_wedged(pc, h2c, h2yaw, top, tilt, yaw_cmd, color, look, ik, mv)
+                log.info(f'[hole] {pmsg}')
+                if pc is None or still is not None:
+                    verdict = 'it wedged, the raised edge was pushed down: ' + (
+                        'opening dark and open again: cube is inside' if still is not None
+                        else 'cube no longer visible at the box top: in the hole')
             if pc is not None and still is None:
                 # wedged on the rim: pull it out and do the whole insertion again (user 12-11)
                 if getattr(self, '_unwedge_left', 0) > 0 and color:
@@ -995,8 +1054,9 @@ class Manipulation:
                 self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
                 return False, (f'hole NOT verified: the {color} cube sits on the opening ({why}, '
                                f'{np.linalg.norm(pc - h2c) * 1000:.0f} mm from its centre) and the opening is covered')
-            verdict = ('opening still dark and open: cube is inside' if still is not None
-                       else 'cube no longer visible at the box top: in the hole')
+            if not verdict.startswith('it wedged'):
+                verdict = ('opening still dark and open: cube is inside' if still is not None
+                           else 'cube no longer visible at the box top: in the hole')
         self._move(arm.pulses_to_q(DEFAULT_PULSES), 1.5)
         pm = self._apply(Tmb, [h2c[0], h2c[1], top])
         self._publish([{'label': f'cube_{placed}', 'zone': zone, 'x': round(float(pm[0]), 4), 'y': round(float(pm[1]), 4),
