@@ -192,6 +192,8 @@ class SkillServer(Node):
         # (/obstacle_memory/points, map frame) that both costmaps mark for ever. Forgotten only when the lidar
         # looks straight through the spot several times (it was taken away).
         self.obst_on = bool(p('obstacle_memory', True).value)
+        p('loc_check', True)             # before every goto: the lidar must fit the map at the AMCL pose (else: home scan, else refuse)
+        p('loc_min_fit', 0.35)           # share of lidar hits on map walls below which the map position is taken as wrong
         self.obst_cands, self.obst, self.obst_empty = [], None, 0
         self.obst_pub = self.create_publisher(PointCloud2, '/obstacle_memory/points', 2)
         if self.obst_on:
@@ -1534,6 +1536,62 @@ class SkillServer(Node):
         for pub in self.fp_pubs:
             pub.publish(mg if 'global' in pub.topic_name else m)
 
+    def map_fit(self):
+        """Share of the lidar hits (within 2 m) that lie within 10 cm of a wall of the saved map at the pose AMCL
+        gives; None = cannot tell. Recorded zone scans: 0.93-1.00 at the right pose, 0.00-0.05 at a wrong zone."""
+        if self.map is None:
+            return None
+        pts = self.scan_points_base()
+        if pts is None or len(pts[0]) < 40:
+            return None
+        if getattr(self, '_map_tree', None) is None or self._map_tree[0] is not self.map:
+            from scipy.spatial import cKDTree
+            self._map_tree = (self.map, cKDTree(np.c_[self.map[0], self.map[1]]))
+        x, y, th = self.robot_pose()
+        c, s = math.cos(th), math.sin(th)
+        m = np.c_[x + pts[0] * c - pts[1] * s, y + pts[0] * s + pts[1] * c]
+        return float((self._map_tree[1].query(m)[0] < 0.10).mean())
+
+    def localisation_ok(self):
+        """Before driving: does the lidar fit the map where AMCL says the robot is?
+        2026-12-17 21:52: navigation had been started with the robot at a desk, AMCL sat at its start value (home),
+        nobody set the position; the mission drove off backwards at full speed into a wall. Now: lidar does not fit
+        the map -> if it fits the scan recorded at `home`, the position is set from that; else no driving."""
+        if self.dry_run or not bool(self.get_parameter('loc_check').value):
+            return True, ''
+        try:
+            fit = self.map_fit()
+        except Exception as e:  # noqa: BLE001
+            self.get_logger().warn(f'[loc] check not possible: {e}')
+            return True, ''
+        lim = float(self.get_parameter('loc_min_fit').value)
+        if fit is None or fit >= lim:
+            return True, ''
+        self.get_logger().warn(f'[loc] only {fit:.0%} of the lidar fits the map at the pose AMCL gives: checking the start spot')
+        cur, home = self.fresh_points(), self.load_zones().get('home')
+        for lay, ref, pose in (self.zone_refs('home') if cur is not None and home else []):
+            x, y, th, rmse, frac = icp_2d(cur, ref)
+            if rmse <= 0.03 and frac >= 0.5:
+                hy = float(pose['yaw'])
+                c, s = math.cos(hy), math.sin(hy)
+                z = {'x': float(pose['x']) + c * x - s * y, 'y': float(pose['y']) + s * x + c * y, 'yaw': hy + th}
+                m = PoseWithCovarianceStamped()
+                m.header.frame_id = 'map'
+                m.header.stamp = self.get_clock().now().to_msg()
+                m.pose.pose.position.x, m.pose.pose.position.y = z['x'], z['y']
+                m.pose.pose.orientation.z, m.pose.pose.orientation.w = math.sin(z['yaw'] / 2), math.cos(z['yaw'] / 2)
+                cov = [0.0] * 36
+                cov[0] = cov[7] = 0.02 ** 2
+                cov[35] = math.radians(3) ** 2
+                m.pose.covariance = cov
+                self.initpose_pub.publish(m)
+                time.sleep(2.5)
+                self.get_logger().warn(f'[loc] the lidar fits the scan recorded at home ({frac:.0%}): map position set to '
+                                       f'({z["x"]:.2f}, {z["y"]:.2f}, {math.degrees(z["yaw"]):.0f} deg)')
+                return True, 'map position set from the start-spot scan'
+        return False, (f'the robot does not know where it is: only {fit:.0%} of the lidar fits the map at its map '
+                       f'position. Put it on the start spot or set its position, then send the command again')
+
     def wait_localised(self, timeout=25.0):
         """Wait until the lidar delivers scans again and map <- base_footprint can be looked up.
         2026-12-10: the robot pressed its lidar against a desk, it stopped spinning for ~25 s, AMCL's
@@ -1566,6 +1624,9 @@ class SkillServer(Node):
         if not self.wait_localised():
             return False, ('localisation not available: no fresh lidar scan or map transform for 25 s '
                            '(is the lidar spinning? it stops when pressed against a desk)')
+        ok, why = self.localisation_ok()
+        if not ok:
+            return False, why
         self._lidar_track = None
         self.manip.clear_anchor()   # leaving the desk: the frozen map <- odom no longer applies
         carrying = bool(getattr(self.manip, 'holding', None))
