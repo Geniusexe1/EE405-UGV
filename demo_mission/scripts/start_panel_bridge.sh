@@ -9,11 +9,12 @@ PIDF=$HOME/panel_logs/bridge.pid
 TOKF=$HOME/panel_logs/token
 mkdir -p $HOME/panel_logs
 if [ "$1" = "stop" ]; then
-  [ -f $PIDF ] && kill "$(cat $PIDF)" 2>/dev/null && echo "bridge stopped" || echo "bridge was not running"
+  [ -f $PIDF ] && grep -qa panel_bridge.py /proc/"$(cat $PIDF)"/cmdline 2>/dev/null && kill "$(cat $PIDF)" && echo "bridge stopped" || echo "bridge was not running"
   rm -f $PIDF; exit 0
 fi
 [ -f $TOKF ] || { python3 -c "import secrets; print(secrets.token_hex(8))" > $TOKF; chmod 600 $TOKF; }
-if [ -f $PIDF ] && kill -0 "$(cat $PIDF)" 2>/dev/null; then
+# the pid file must point at a live panel_bridge (after a reboot the number can belong to another program)
+if [ -f $PIDF ] && grep -qa panel_bridge.py /proc/"$(cat $PIDF)"/cmdline 2>/dev/null; then
   echo "bridge already running (PID $(cat $PIDF)) on port 8770, token $(cat $TOKF)"; exit 0
 fi
 source $HOME/.zshrc >/dev/null 2>&1
