@@ -39,10 +39,10 @@ amcl:
     z_short: 0.05
     scan_topic: scan
     set_initial_pose: True
-    initial_pose: 
-      x: 0.0
-      y: 0.0
-      yaw: 0.0
+    initial_pose:      # Team5 2026-12-17: = the recorded `home` pose in demo_mission/config/arena_zones.yaml (final map).
+      x: 0.0           # With (0, 0, 0) the robot was 16 cm from `home`: skill_server did not recognise it as docked at
+      y: -0.159        # home, skipped the undock creep and Nav2 started "inside" the wall behind the start spot.
+      yaw: 0.043
 
 amcl_map_client:
   ros__parameters:
