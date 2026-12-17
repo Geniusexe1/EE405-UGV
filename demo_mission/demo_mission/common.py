@@ -106,7 +106,7 @@ def find_opening(pts, hl=0.16, hw=0.125, y_pref=0.0, depth=0.85, side=0.75, min_
         if best is None or abs(c - y_pref) < abs(best[0] - y_pref):
             best = (c, wdt, a, b, open_r, open_l)
     if best is None:
-        return {'y': 0.0, 'width': 0.0, 'turn': 0.0, 'drive': 0.0}
+        return {'y': 0.0, 'width': 0.0, 'turn': 0.0, 'drive': 0.0, 'near': 0.0}
     c, wdt, a, b, open_r, open_l = best
     xr = None if open_r else float(p[(p[:, 1] <= a + 1e-9) & (p[:, 1] > a - 0.04)][:, 0].min())
     xl = None if open_l else float(p[(p[:, 1] >= b - 1e-9) & (p[:, 1] < b + 0.04)][:, 0].min())
@@ -114,5 +114,6 @@ def find_opening(pts, hl=0.16, hw=0.125, y_pref=0.0, depth=0.85, side=0.75, min_
     if xr is not None and xl is not None and abs(xl - xr) < 0.25:
         turn = max(-0.35, min(0.35, math.atan2(xr - xl, b - a)))
     far = max(v for v in (xr, xl) if v is not None)
-    return {'y': float(c), 'width': float(wdt), 'turn': float(turn), 'drive': float(far + hl + 0.12)}
+    near = min(v for v in (xr, xl) if v is not None)
+    return {'y': float(c), 'width': float(wdt), 'turn': float(turn), 'drive': float(far + hl + 0.12), 'near': float(near)}
 

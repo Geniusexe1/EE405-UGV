@@ -167,7 +167,7 @@ class SkillServer(Node):
         # Nav2 stuck in front of a narrow opening (one obstacle in the doorway leaves ~38 cm per side for a 25 cm
         # robot): measure the opening with the lidar, centre on it, drive straight through, go on with Nav2
         self.squeeze_on = bool(p('squeeze', True).value)
-        self.no_progress_s = float(p('no_progress_s', 12.0).value)   # s without 4 cm of movement = Nav2 is stuck
+        self.no_progress_s = float(p('no_progress_s', 8.0).value)   # s without 4 cm of movement = Nav2 is stuck
         self.squeeze_speed = float(p('squeeze_speed', 0.10).value)   # m/s (the base moves in jumps below ~0.06)
         self.squeeze_min_width = float(p('squeeze_min_width', 0.29).value)   # m, narrower than this: do not try
         self.tf = Buffer()
@@ -601,6 +601,11 @@ class SkillServer(Node):
                 return False, 'no obstacle ahead: nothing to squeeze through'
             if op['width'] < self.squeeze_min_width:
                 return False, f'the opening ahead is only {op["width"] * 100:.0f} cm wide (robot {2 * self.hw * 100:.0f} cm): not trying'
+            # ONLY a real squeeze: both edges there, close by, and narrow. 2026-12-17 18:16, second call in one goto:
+            # two room walls 49 cm apart far ahead were taken for an opening and a 1 m straight drive began.
+            if math.isinf(op['width']) or op['width'] > 0.60 or op['near'] > 0.60:
+                return False, (f'no narrow opening right ahead (free stretch {"open" if math.isinf(op["width"]) else str(round(op["width"] * 100)) + " cm"}, '
+                               f'{op["near"] * 100:.0f} cm away): not a squeeze case')
             if abs(op['turn']) > math.radians(3):
                 self._pulse(wz=math.copysign(0.3, op['turn']), T=abs(op['turn']) / 0.3)
                 log.append(f'turned {math.degrees(op["turn"]):+.0f} deg')
@@ -612,7 +617,12 @@ class SkillServer(Node):
                 break
             time.sleep(0.3)
         wtxt = 'open on one side' if math.isinf(op['width']) else f'{op["width"] * 100:.0f} cm wide'
-        dist = max(0.25, min(1.0, op['drive']))
+        # never further than the floor is free straight ahead of the body (10 cm kept), and never more than 80 cm
+        ahead = pts[(np.abs(pts[:, 1]) < self.hw + 0.02) & (pts[:, 0] > self.hl)]
+        free = float(ahead[:, 0].min()) - self.hl - 0.10 if len(ahead) else 9.0
+        dist = min(op['drive'], free, 0.80)
+        if dist < 0.15:
+            return False, f'only {max(free, 0.0) * 100:.0f} cm of free floor straight ahead: not driving'
         self.get_logger().warn(f'[squeeze] opening {wtxt}, {op["y"] * 100:+.1f} cm off centre ({"; ".join(log) or "already lined up"}): '
                                f'driving {dist * 100:.0f} cm straight through')
         v, t_end = self.squeeze_speed, time.monotonic() + dist / self.squeeze_speed
@@ -645,6 +655,18 @@ class SkillServer(Node):
                 break
             if not ('no progress' in msg or 'status' in msg or 'timeout' in msg):
                 break
+            # stuck CLOSE to the goal (18:16: 31 cm from it, just past the obstacle, which the lidar can no longer
+            # see beside / behind the robot but which is still in the costmap): finish with the straight-line creep
+            # (its own lidar + footprint check), no squeeze
+            try:
+                rx, ry, _ = self.robot_pose()
+                d_goal = math.hypot(x - rx, y - ry)
+            except Exception:  # noqa: BLE001
+                d_goal = 9.0
+            if d_goal < 0.45:
+                ok_c, m_c = self.creep_to(x, y, yaw)
+                self.get_logger().warn(f'[goto] Nav2 stuck {d_goal * 100:.0f} cm from the goal: finished by a straight creep: {m_c}')
+                return ok_c, f'{msg}; last {d_goal * 100:.0f} cm by a straight creep: {m_c}'
             self.get_logger().warn(f'[goto] Nav2 is stuck ({msg}): looking for an opening to drive through')
             ok_s, m_s = self.squeeze(x, y)
             self.get_logger().info(f'[squeeze] {m_s}')
