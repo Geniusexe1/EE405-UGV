@@ -339,8 +339,19 @@ class Bridge(Node):
             return busy
         pr = self.procs.get(what)
         if pr is None or pr.poll() is not None:
-            self.inflight.release([what])
-            return f'{what}: not started by the panel (stop it where it was started)'
+            # not started by THIS bridge (started in a terminal, or the bridge restarted since): stop it by name
+            if not panel_extras.find_part_pids(what, set()):
+                self.inflight.release([what])
+                return f'{what} is not running'
+
+            def by_name():
+                try:
+                    self.force_stop_part(what)
+                finally:
+                    self.inflight.release([what])
+            threading.Thread(target=by_name, daemon=True).start()
+            self.add_log('panel', f'stopping {what} (it was started outside the panel)')
+            return f'stopping {what}'
         # SIGINT, SIGTERM after 5 s, SIGKILL after 10 s, in a background thread; only OUR process group
         panel_extras.stop_group(pr.pid, lambda t: self.add_log('panel', f'{what}: {t}'),
                                 on_done=lambda: self.inflight.release([what]))
@@ -350,7 +361,7 @@ class Bridge(Node):
     def force_stop_part(self, what):
         """Kill every process of a part (also ones started by hand in a terminal). Returns the killed pids."""
         killed = []
-        for k in (('mission', 'yolo', 'nav') if what == 'all' else (what,)):
+        for k in (('mission', 'yolo', 'nav', 'slam') if what == 'all' else (what,)):
             killed += panel_extras.force_stop(k, log=lambda t: self.add_log('panel', t))
         self.add_log('panel', f'force stop {what}: killed {killed or "nothing"}')
         return killed
@@ -706,7 +717,7 @@ def serve(node, host, token):
                             return self.send(409, {'error': why})
                         msg = node.up_all() if what == 'all' else node.start(what) if what in list(PARTS) + ['ollama'] else None
                     else:
-                        msg = '; '.join(node.stop_part(k) for k in ('mission', 'yolo', 'nav')) if what == 'all' else \
+                        msg = '; '.join(node.stop_part(k) for k in ('mission', 'yolo', 'nav', 'slam')) if what == 'all' else \
                             node.stop_part(what) if what in PARTS else None
                     return self.send(200, {'ok': True, 'did': msg}) if msg else self.send(400, {'error': f'unknown part {what}'})
                 if u.path in ('/force_stop', '/restart'):
