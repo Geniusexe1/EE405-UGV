@@ -243,7 +243,7 @@ class SkillServer(Node):
                                           'arm_calib_file': p('arm_calib_file', '~/ros2_ws/src/demo_mission/config/arm_calib.yaml').value,
                                           'z_sag_per_m': p('z_sag_per_m', 0.075).value,
                                           'button_height': p('button_height', 0.040).value,
-                                          'press_depth': p('press_depth', 0.022).value})
+                                          'press_depth': p('press_depth', 0.034).value})   # 12-18: this default was still 0.022 and overrode skills_impl's 0.032
         self.manip.p['hole_precise'] = bool(p('hole_precise', True).value)   # camera-relative hole insertion
         # grab point tuning without editing code: metres forward (+ = away from the robot) and down
         gf, gd = float(p('grasp_fwd', -0.009).value), float(p('grasp_down', 0.015).value)
@@ -620,6 +620,18 @@ class SkillServer(Node):
         if self.map is None or self.scan is None or time.monotonic() - self.scan_time > 0.5 or self.dry_run:
             return
         sp = self.scan_points_base()
+        # 2026-12-18 00:14: things "remembered" while the robot's map position was wrong (before it was set) and the
+        # user's feet at the start spot (108 sightings) held the memory; the real obstacle only got in 3 minutes
+        # later, after the exploration had driven past it twice. Now: nothing is learnt while the lidar does not
+        # fit the map, and what was learnt is dropped when the position turns out to be wrong.
+        fit = self.map_fit()
+        if fit is not None and fit < 0.4:
+            self._obst_badfit = getattr(self, '_obst_badfit', 0) + 1
+            if self._obst_badfit >= 6 and (self.obst is not None or self.obst_cands):
+                self.get_logger().warn(f'[obstacle] only {fit:.0%} of the lidar fits the map: memory cleared')
+                self.obst_cands, self.obst, self.obst_empty = [], None, 0
+            return
+        self._obst_badfit = 0
         rx, ry, ryaw = self.robot_pose()
         c, s_ = math.cos(ryaw), math.sin(ryaw)
         keep = np.hypot(sp[0], sp[1]) < 1.8
@@ -640,7 +652,7 @@ class SkillServer(Node):
                 continue
             hit = next((o for o in self.obst_cands if math.hypot(o['c'][0] - cen[0], o['c'][1] - cen[1]) < 0.15), None)
             if hit is None:
-                self.obst_cands.append({'c': cen, 'pts': cl, 'hits': 1, 'last': now})
+                self.obst_cands.append({'c': cen, 'pts': cl, 'hits': 1, 'last': now, 'empty': 0})
                 continue
             allp = np.vstack([hit['pts'], cl])
             allp = allp[np.unique(np.round(allp / 0.02).astype(int), axis=0, return_index=True)[1]]
@@ -649,32 +661,36 @@ class SkillServer(Node):
             # 26 cm across closed the 29 cm opening beside it in the route planner's map
             hit['pts'] = allp[np.hypot(allp[:, 0] - cen2[0], allp[:, 1] - cen2[1]) < 0.095]
             hit['c'], hit['hits'], hit['last'] = cen2, hit['hits'] + 1, now
+        # gone again? the lidar looks straight THROUGH the spot (front 190 deg, 0.25-1.5 m away). Checked for EVERY
+        # candidate, not only the remembered one: a foot that stood somewhere for a few seconds must not outvote
+        # the real obstacle for the rest of the day.
+        ang, rng = np.arctan2(sp[1], sp[0]), np.hypot(sp[0], sp[1])
+        for o in list(self.obst_cands):
+            dx, dy = o['c'][0] - rx, o['c'][1] - ry
+            bx, by = c * dx + s_ * dy, -s_ * dx + c * dy
+            r = math.hypot(bx, by)
+            if not (0.25 < r < 1.5 and abs(math.degrees(math.atan2(by, bx))) < 95):
+                continue
+            a0 = math.atan2(by, bx)
+            beam = np.abs(np.arctan2(np.sin(ang - a0), np.cos(ang - a0))) < math.atan2(0.04, r)
+            if beam.sum() >= 3 and np.all(rng[beam] > r + 0.20):
+                o['empty'] = o.get('empty', 0) + 1
+            elif np.any(np.abs(rng[beam] - r) < 0.15):
+                o['empty'] = 0
+            if o.get('empty', 0) >= 8:
+                if o is self.obst:
+                    self.get_logger().warn(f'[obstacle] the spot at ({o["c"][0]:.2f}, {o["c"][1]:.2f}) is empty now: forgotten')
+                    self.obst = None
+                self.obst_cands = [q for q in self.obst_cands if q is not o]
         self.obst_cands = [o for o in self.obst_cands if o['hits'] >= 6 or now - o['last'] < 30.0]
         best = max(self.obst_cands, key=lambda o: o['hits'], default=None)
-        if best is not None and best['hits'] >= 6 and best is not self.obst:
-            self.obst, self.obst_empty = best, 0
+        # the remembered one is replaced only by a clearly better supported one (no flipping between two)
+        if best is not None and best['hits'] >= 6 and best is not self.obst \
+                and (self.obst is None or best['hits'] >= 2 * self.obst['hits']):
+            self.obst = best
             ext = math.hypot(np.ptp(best['pts'][:, 0]), np.ptp(best['pts'][:, 1]))
             self.get_logger().warn(f'[obstacle] REMEMBERED at map ({best["c"][0]:.2f}, {best["c"][1]:.2f}), '
                                    f'{ext * 100:.0f} cm across, seen {best["hits"]} times: kept in the costmaps from now on')
-        o = self.obst
-        if o is None:
-            return
-        # taken away? the lidar looks straight THROUGH the spot (front 200 deg, 0.25-1.5 m away)
-        dx, dy = o['c'][0] - rx, o['c'][1] - ry
-        bx, by = c * dx + s_ * dy, -s_ * dx + c * dy
-        r = math.hypot(bx, by)
-        if 0.25 < r < 1.5 and abs(math.degrees(math.atan2(by, bx))) < 95:
-            ang = np.arctan2(sp[1], sp[0])
-            rng = np.hypot(sp[0], sp[1])
-            beam = np.abs(np.arctan2(np.sin(ang - math.atan2(by, bx)), np.cos(ang - math.atan2(by, bx)))) < math.atan2(0.04, r)
-            if beam.sum() >= 3 and np.all(rng[beam] > r + 0.20):
-                self.obst_empty += 1
-            elif np.any(np.abs(rng[beam] - r) < 0.15):
-                self.obst_empty = 0
-            if self.obst_empty >= 8:
-                self.get_logger().warn(f'[obstacle] the spot at ({o["c"][0]:.2f}, {o["c"][1]:.2f}) is empty now: forgotten')
-                self.obst_cands = [q for q in self.obst_cands if q is not o]
-                self.obst, self.obst_empty = None, 0
 
     def _plan_cb(self, m):
         if m.poses:
