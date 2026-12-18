@@ -2258,8 +2258,15 @@ class Manipulation:
             if any(np.linalg.norm(o[:2] - c[:2]) < r for o, r in others):
                 continue
             p = np.array([c[0], c[1], fz + self.p['place_clearance'] + self.p['grasp_height']])
-            if arm.ik_down(p)[0] is not None and arm.ik_down(p + [0, 0, self.p['approach']])[0] is not None:
-                return np.array([c[0], c[1], fz])
+            if arm.ik_down(p)[0] is None or arm.ik_down(p + [0, 0, self.p['approach']])[0] is None:
+                continue
+            # ... and the move the place will REALLY make (calibration map + grab offset on top) must plan too.
+            # 2026-12-18 11:39: the spot passed the plain check above, the corrected target came out at
+            # (0.180, 0.007) = inside the robot's own body box, place_on zone_3 failed 3 times with the blue cube
+            # in the hand and no other spot was tried.
+            if self._plan_vertical(p + self._level_offset(1), self.p['approach'], q5=0.0)[0] is None:
+                continue
+            return np.array([c[0], c[1], fz])
         return None
 
     def _place_on(self, arg, zone):
