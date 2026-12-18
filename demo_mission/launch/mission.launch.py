@@ -46,6 +46,7 @@ def _saved_obstacle_mode():
 def generate_launch_description():
     args = [
         DeclareLaunchArgument('asr', default_value='false'),
+        DeclareLaunchArgument('tts_persona', default_value='plain'),   # plain | yo | jamaican | pirate | sassy
         DeclareLaunchArgument('local_mic', default_value='false'),
         DeclareLaunchArgument('skill_server', default_value='true'),
         DeclareLaunchArgument('backends', default_value='[ollama,gemini]'),
@@ -95,7 +96,7 @@ def generate_launch_description():
             'warmup': False,          # never preload ollama (2 GB RAM) while Nav2/YOLO run
             'max_retries': 2,
         }]),
-        node('tts_node'),
+        node('tts_node', [{'persona': LC('tts_persona')}]),
         node('asr_node', [{'backend': 'whisper_server', 'model': 'base.en', 'gemini_fallback': True}],
              condition=IfCondition(LC('asr'))),
         node('mission_manager', [{
