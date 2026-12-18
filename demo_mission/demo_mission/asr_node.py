@@ -66,13 +66,18 @@ def build_prompt(pictures):
     # Whisper "initial prompt": a plausible previous sentence biases spelling/vocabulary.
     return ('Robot commands: stack blue on red, place the green cube next to the '
             + ', '.join(pictures[:9]) + '. Put the red cube in the hole. Press the button. '
-            'Go to zone one, zone two, zone three. Pick the blue cube.')
+            'Go to zone one, zone two, zone three. Pick the blue cube. Swap the red cube with the blue cube. '
+            'Swap the cube at the cat with the green cube.')
 
 
 # ----------------------------------------------------------------------------- text utilities
 NUM = {'one': '1', 'won': '1', 'two': '2', 'to': '2', 'too': '2', 'three': '3', 'tree': '3',
        'free': '3', 'first': '1', 'second': '2', 'third': '3', '1': '1', '2': '2', '3': '3'}
 FIXES = [  # common whisper confusions in this domain
+    # 2026-12-18: "Swap the cube at the airplane with the red cube" came out as "Walk the cube ... with the red cube".
+    # A clause that starts with one of these and goes on "... cube ... with/and ..." is a swap.
+    (r'(^|[,.;]\s*|\b(?:then|and then)\s+)(?:walk|swab|swamp|swipe|swat|swop|slap|stop|what|swapped|swaps)\b'
+     r'(?=[^,.;]*\b(?:cube|red|green|blue)\b[^,.;]*\b(?:with|and)\b[^,.;]*\b(?:cube|red|green|blue)\b)', r'\1swap'),
     (r'\b(read|rad|rid)\b(?=\s+(cube|block|one)\b)', 'red'),
     (r'\bblew\b', 'blue'), (r'\bgrey?n\b', 'green'),
     (r'\bq(?:ue)?be?s?\b|\bcubic\b|\bkube\b|\bcoob\b', 'cube'),
