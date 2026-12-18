@@ -22,7 +22,7 @@ controller_server:
       vy_std: 0.3
       wz_std: 0.4
       vx_max: 0.5    # measured: motors saturate at 0.54 m/s (speed_test.py)
-      vx_min: -0.4
+      vx_min: -0.2   # Team5 12-18 (was -0.4): backward is the blind side, keep it slow
       vy_max: 0.5    # measured: 0.54 m/s ceiling
       wz_max: 1.0    # measured: 1.0 tracked 100%, ceiling ~1.1 rad/s
       ax_max: 1.2    # measured ~1.2 m/s^2
@@ -119,8 +119,8 @@ controller_server:
         deadband: 0.05                # rad (~3 deg) of misalignment that costs nothing
         threshold_to_consider: 0.5    # off within 0.5 m of goal; GoalAngleCritic sets final heading
         narrow_half_width: 0.0        # narrow-gap mode OFF (2026-12-04: gap changes made it worse); 0.22 = forward/backward only in gaps < 0.44 m
-        side_penalty: 0.6             # prefer the lidar side leading: extra cost for sideways...
-        back_penalty: 0.6             # ...and backward travel
+        side_penalty: 0.9             # Team5 12-18 (was 0.6): the lidar side must lead; sideways is the edge of its view...
+        back_penalty: 2.0             # Team5 12-18 (was 0.6) ...and backward is BLIND. At 0.6 driving backward (cost 0.6 all the way) beat turning round first (mean ~1.6 over the 2.8 s horizon), so the robot reversed along whole legs; 2.0 makes the turn cheaper
       # VelocityDeadbandCritic:
       #   enabled: true
       #   cost_power: 1
