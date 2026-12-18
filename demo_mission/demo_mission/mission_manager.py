@@ -472,15 +472,31 @@ class MissionManager(Node):
                                            f'put down, scan, re-plan')
                     self.set_state(detail=f'recovering: {str(e)[:80]}')
                     self.say('That did not work. Let me look again and re-plan.')
+                    was_held, put_zone = self.held, None
                     if self.held and self.robot_zone and self.robot_zone.startswith('zone_'):
                         ok, msg = self.call_skill('place_on', self.robot_zone)
                         self.get_logger().info(f'recovery: put the {self.held} cube down -> {ok} {msg[:120]}')
                         if ok:
-                            self.held = None
+                            self.held, put_zone = None, self.robot_zone
                     if self.robot_zone and self.robot_zone.startswith('zone_'):
                         self.call_skill('scan_zone', 'quick')
                     time.sleep(self.world_settle_s)
-                    plan, say = self.make_plan(cmd)
+                    # FIRST recovery: keep the plan and go on from the step that failed (user, 2026-12-18: a re-plan
+                    # must keep its context. "Swap blue and red" planned afresh half-way through means something
+                    # else: the cubes are no longer where the command found them). A plan from scratch only when
+                    # the same plan fails a second time.
+                    rest = list(getattr(self, 'plan_now', None) or [])[getattr(self, 'plan_pos', 0):]
+                    if attempt == 0 and rest:
+                        first = rest[0]
+                        if put_zone and first.get('skill') == 'place_on' and first.get('arg') == put_zone:
+                            rest = rest[1:]                    # the recovery has just done that very step
+                        elif put_zone and was_held:
+                            rest = [{'skill': 'pick', 'arg': was_held}] + rest
+                        plan, say = rest, 'I will go on with my plan.'
+                        self.get_logger().info('recovery: going on with the same plan: '
+                                               + ', '.join(f"{s_.get('skill')} {s_.get('arg', '')}".strip() for s_ in plan))
+                    else:
+                        plan, say = self.make_plan(cmd)
             self.go_home()
             self.set_state('DONE', detail='task complete', current='')
             self.say('Task complete.')
@@ -666,7 +682,17 @@ class MissionManager(Node):
         # re-plans use the command as it was understood the FIRST time ("the cube at the bird" = the green cube):
         # once that cube has been carried away, "the cube at the bird" no longer means anything (12-17)
         cmd = getattr(self, 'cmd_resolved', None) or cmd
-        req = SetString.Request(data=json.dumps({'command': cmd, 'world': self.world or {},
+        # A cube IN THE GRIPPER is in no zone of the world model. 2026-12-18 11:39: the put-down failed, the re-plan
+        # answered "there is no blue cube" and the robot went home holding it. The planner is told the cube stands
+        # where the robot is; the plan's opening "pick <that cube>" is then dropped (it is already in the hand).
+        world, held = self.world or {}, None
+        if self.held and (self.robot_zone or '').startswith('zone_'):
+            held = self.held
+            world = dict(world)
+            world['items'] = [it for it in world.get('items', []) if it.get('label') != f'cube_{held}'] \
+                + [{'label': f'cube_{held}', 'zone': self.robot_zone, 'source': 'held'}]
+            self.get_logger().info(f'planning with the {held} cube in the gripper (counted as standing in {self.robot_zone})')
+        req = SetString.Request(data=json.dumps({'command': cmd, 'world': world,
                                                  'robot_zone': self.robot_zone or 'home'}))
         t = time.time()
         try:
@@ -686,7 +712,21 @@ class MissionManager(Node):
             raise Cancelled()
         if out.get('resolved'):
             self.cmd_resolved = out['resolved']
-        return out['plan'], out.get('say', '')
+        plan = out['plan']
+        if held:
+            k = next((i for i, s_ in enumerate(plan) if s_.get('skill') == 'pick'), None)
+            lead = plan[:k] if k is not None else []
+            if k is not None and plan[k].get('arg') == held and all(
+                    s_.get('skill') in ('say', 'scan_zone') or (s_.get('skill') == 'goto' and s_.get('arg') == self.robot_zone)
+                    for s_ in lead):
+                plan = [s_ for s_ in lead if s_.get('skill') == 'say'] + plan[k + 1:]
+                self.get_logger().info(f'plan continues with the {held} cube already in the gripper: '
+                                       + ', '.join(f"{s_.get('skill')} {s_.get('arg', '')}".strip() for s_ in plan))
+            else:
+                # the plan does not start with the held cube: it has to be put down first, wherever the robot is
+                plan = [{'skill': 'place_on', 'arg': self.robot_zone}] + plan
+                self.get_logger().warn(f'the plan does not start with the held {held} cube: putting it down first')
+        return plan, out.get('say', '')
 
     def go_home(self):
         if self.return_home and self.robot_zone != 'home' and not self.dry_run:
@@ -699,6 +739,7 @@ class MissionManager(Node):
         self.say(say)
         for i, s in enumerate(plan, 1):
             skill, arg = s.get('skill', ''), s.get('arg', '')
+            self.plan_now, self.plan_pos = plan, i - 1          # for the recovery: where the plan stood
             self.set_state(step=i, current=f'{skill}({arg})', detail=f'step {i}/{len(plan)}')
             if skill == 'say':
                 self.say(arg)

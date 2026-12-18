@@ -141,7 +141,7 @@ local_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 20.0   # Team5: steep fall-off. (40 / radius 0.16 tried 2026-12-17 18:10-18:30: Nav2 then drove through the ~38 cm openings beside the doorway obstacle by itself and HIT it twice -> back; skill_server.squeeze does those openings)
-        inflation_radius: 0.18     # Team5: user choice (< circumradius 0.229 -> MPPI checks full footprint every point)
+        inflation_radius: 0.20     # Team5 12-18: +2 cm for the demo (user); was 0.18. user choice (< circumradius 0.229 -> MPPI checks full footprint every point)
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: True
@@ -282,7 +282,7 @@ global_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 15.0
-        inflation_radius: 0.18     # Team5: hug obstacles (>= inscribed 0.125 = half robot width, must stay)
+        inflation_radius: 0.20     # Team5 12-18: +2 cm for the demo (user); was 0.18. hug obstacles (>= inscribed 0.125 = half robot width, must stay)
       always_send_full_costmap: True
   global_costmap_client:
     ros__parameters:
