@@ -614,7 +614,7 @@ class SkillServer(Node):
                                            f'{op["near"] * 100:.0f} cm ahead)')
                     slow.append((now, rx, ry))
                     slow = [h for h in slow if now - h[0] <= self.no_progress_s]
-                    if (self.squeeze_on and d >= self.stall_accept and now - t_start > self.no_progress_s + 2.0
+                    if (d >= self.stall_accept and now - t_start > self.no_progress_s + 2.0
                             and slow[-1][0] - slow[0][0] >= self.no_progress_s * 0.9
                             and max(math.hypot(h[1] - rx, h[2] - ry) for h in slow) < 0.04):
                         handle.cancel_goal_async()
@@ -965,7 +965,7 @@ class SkillServer(Node):
                 return False, 'stopped'
         ok, msg = self.nav_to(x, y, yaw, near_cb=near_cb, near_dist=near_dist)
         for _ in range(3):
-            if ok or self.aborted() or not self.squeeze_on or self.dry_run:
+            if ok or self.aborted() or self.dry_run:
                 break
             if not ('no progress' in msg or 'status' in msg or 'timeout' in msg or 'narrow opening' in msg):
                 break
@@ -977,6 +977,12 @@ class SkillServer(Node):
                 d_goal = math.hypot(x - rx, y - ry)
             except Exception:  # noqa: BLE001
                 d_goal = 9.0
+            if not self.squeeze_on:                    # fast version: no line-up / crawl, but never stay wedged
+                ok_e, m_e = self.escape()
+                self.get_logger().warn(f'[escape] {m_e}')
+                ok, msg = self.nav_to(x, y, yaw, near_cb=near_cb, near_dist=near_dist)   # not wedged: Nav2 again
+                msg = f'{msg} (after: {m_e})'
+                continue
             if d_goal < 0.45 and 'narrow opening' not in msg:
                 ok_c, m_c = self.creep_to(x, y, yaw)
                 self.get_logger().warn(f'[goto] Nav2 stuck {d_goal * 100:.0f} cm from the goal: finished by a straight creep: {m_c}')
@@ -985,10 +991,81 @@ class SkillServer(Node):
             ok_s, m_s = self.squeeze(x, y)
             self.get_logger().info(f'[squeeze] {m_s}')
             if not ok_s:
-                return False, f'{msg}; {m_s}'
+                # not an opening: is the body standing ON something of the map (wall end, remembered obstacle)?
+                # Then Nav2 can do nothing at all ("Optimizer fail to compute path", every recovery "Collision
+                # Ahead"): step clear of it and let Nav2 try again.
+                ok_e, m_e = self.escape()
+                self.get_logger().warn(f'[escape] {m_e}')
+                if not ok_e:
+                    return False, f'{msg}; {m_s}; {m_e}'
+                m_s = m_e
             ok, msg = self.nav_to(x, y, yaw, near_cb=near_cb, near_dist=near_dist)
             msg = f'{msg} (after: {m_s})'
         return ok, msg
+
+    def escape_move(self, obst_b, margin=0.05, step=0.10):
+        """Where to step (dx, dy in the robot frame) to get clear of the obstacle points obst_b (N x 2, robot
+        frame) that lie on or within `margin` of the body; None if nothing is that near or no direction is free."""
+        hl, hw = float(self.hl), float(self.hw)
+        if obst_b is None or len(obst_b) == 0:
+            return None
+
+        def gap(P):                                   # distance of each point to the body rectangle (0 = on it)
+            return np.hypot(np.maximum(np.abs(P[:, 0]) - hl, 0.0), np.maximum(np.abs(P[:, 1]) - hw, 0.0))
+        near = obst_b[gap(obst_b) < margin]
+        if len(near) == 0:
+            return None
+        away = -near.mean(axis=0)
+        a0 = math.atan2(away[1], away[0]) if np.hypot(*away) > 1e-3 else math.pi
+        local = obst_b[np.hypot(obst_b[:, 0], obst_b[:, 1]) < 0.8]
+        best = None
+        for da in (0, 20, -20, 40, -40, 60, -60, 80, -80):         # straight away first, then to either side
+            a = a0 + math.radians(da)
+            v = np.array([math.cos(a), math.sin(a)]) * step
+            # the points the body stands on must end up clear of it, and nothing ELSE may come nearer than it is now
+            other = local[gap(local) >= margin]
+            ok_near = gap(near - v).min() >= margin and gap(near - v / 2).min() >= gap(near).min()
+            ok_other = len(other) == 0 or (gap(other - v).min() >= margin and gap(other - v / 2).min() >= margin)
+            side = local[(gap(local) < margin)]
+            if ok_near and ok_other and gap(side - v).min() >= gap(side).min():
+                best = v
+                break
+        return None if best is None else (float(best[0]), float(best[1]), len(near))
+
+    def escape(self):
+        """Nav2 cannot move because the body overlaps a wall or the remembered obstacle on its map (2026-12-18
+        11:54: front corner on the end of a dividing wall, with the cube tail out; stuck for 90 s, 8 gotos
+        failed). Slide 10 cm straight away from what it stands on, by the saved map + the remembered obstacle +
+        the live lidar. (ok, message)."""
+        if self.map is None or self.dry_run:
+            return False, 'no map: cannot tell what the robot stands on'
+        x, y, th = self.robot_pose()
+        W = np.c_[self.map[0], self.map[1]]
+        W = W[np.hypot(W[:, 0] - x, W[:, 1] - y) < 1.2]
+        if self.obst is not None:
+            W = np.vstack([W, self.obst['pts']])
+        c, s_ = math.cos(th), math.sin(th)
+        B = np.c_[c * (W[:, 0] - x) + s_ * (W[:, 1] - y), -s_ * (W[:, 0] - x) + c * (W[:, 1] - y)]
+        # map cells are 5 cm: fill them in a little so that a wall is a surface, not a row of dots
+        B = np.vstack([B + [dx, dy] for dx in (-0.02, 0.02) for dy in (-0.02, 0.02)])
+        sp = self.scan_points_base()
+        if sp is not None and len(sp[0]):
+            B = np.vstack([B, np.c_[sp[0], sp[1]]])
+        mv = self.escape_move(B)
+        if mv is None:
+            return False, 'the body is not on a wall or on the remembered obstacle (or no free direction): no escape move'
+        dx, dy, n = mv
+        speed, dist = 0.08, math.hypot(dx, dy)
+        tw = Twist()
+        tw.linear.x, tw.linear.y = dx / dist * speed, dy / dist * speed
+        t_end = time.monotonic() + dist / speed
+        while time.monotonic() < t_end and not self.aborted():
+            self.cmd.publish(tw)
+            time.sleep(0.05)
+        self.stop()
+        time.sleep(0.5)
+        return True, (f'the body stood on {n} map / obstacle points: slid {dist * 100:.0f} cm clear '
+                      f'({dx * 100:+.0f} cm forward, {dy * 100:+.0f} cm left)')
 
     # ---------------- straight-line creep with 1 cm lidar buffer ----------------
     def lidar_gap(self):
