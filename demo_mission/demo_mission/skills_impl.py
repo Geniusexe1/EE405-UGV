@@ -691,8 +691,16 @@ class Manipulation:
         log.info(f'[hole] seat: {color} cube at ({pc[0]:.3f}, {pc[1]:.3f})')
         z_g = base_z + 0.004                           # fingertips just above the box top: the cube is widest there
         lift = float(self.p['hole_seat_lift'])
-        q0, tilt = arm.ik_down(cal(pc[0], pc[1], z_g), yaw=0.0)
-        ql0 = arm.ik_down(cal(pc[0], pc[1], z_g + lift), tilts=(tilt,), yaw=0.0)[0] if q0 is not None else None
+        # ONE lean that reaches the grip AND the lift. 2026-12-18 12:03: the grip alone was solved first (30 deg at
+        # 30 cm), the lift is out of reach with that lean, and the pull-out gave up ("out of reach") although 40 deg
+        # does both.
+        q0 = ql0 = tilt = None
+        for tl in (0, 10, 20, 30, 40, 50, 60):
+            a_ = arm.ik_down(cal(pc[0], pc[1], z_g), tilts=(tl,), yaw=0.0)[0]
+            b_ = arm.ik_down(cal(pc[0], pc[1], z_g + lift), tilts=(tl,), yaw=0.0)[0] if a_ is not None else None
+            if a_ is not None and b_ is not None:
+                q0, ql0, tilt = a_, b_, tl
+                break
         qh0 = None
         for up in (0.035, 0.03, 0.025, 0.02):          # the hover above it, SAME lean (no sideways sweep)
             qh0 = arm.ik_down(cal(pc[0], pc[1], z_g + up), tilts=(tilt,), yaw=0.0)[0] if q0 is not None else None
@@ -1921,6 +1929,7 @@ class Manipulation:
         if Tmb is None:
             return False, 'no TF map <- base_footprint (is navigation/AMCL running?)'
         notes, dets, button_xy, hole_seen, box_seen = [], [], [], False, False
+        was_box_scan = self.zone_surface.get(zone or '_here') == 'box'
         hints = self._stack_hints(np.linalg.inv(Tmb))
         for name in (DETAIL_SEQUENCE if detail else QUICK_SEQUENCE if quick else SCAN_SEQUENCE):
             self.check_abort()
@@ -1956,16 +1965,12 @@ class Manipulation:
                     notes.append(f'hole box seen from the rest pose ({bmsg}): scanning from higher up')
                     self.zone_surface[zone or '_here'] = 'box'
                     self._set_support(zone)
-                elif self.zone_surface.get(zone or '_here') == 'box':
-                    # the box was here at the last scan and its opening is not in view now. Hardware 2026-12-11:
-                    # the user took the box away and the scan still used the raised looks. Ask Gemini (same view)
-                    # before going low: an opening hidden by a cube must not send the gripper into the box.
-                    vd0, _ = self._call_vlm(zone)
-                    still = isinstance(vd0, list) and any(isinstance(d_, dict) and d_.get('label') == 'hole' for d_ in vd0)
-                    if not still:
-                        notes.append('no hole box in view any more: plain desk')
-                        self.zone_surface[zone or '_here'] = 'desk'
-                        self._set_support(zone)
+                elif was_box:
+                    # The box was here at the last scan and its opening is not in view now. 2026-12-18 12:04: the
+                    # red cube sat WEDGED ON the opening, Gemini saw no hole, the desk was declared plain and this
+                    # scan went on with the LOW looks over the box. A known box desk is scanned from above; whether
+                    # it still is one is decided at the end of the scan.
+                    notes.append('the opening is not in view (covered?): still scanning from higher up')
             got = []
             if name in CUBE_LOOKS or name in VLM_LOOKS:
                 got = self.collect_cubes(hints=hints)
@@ -2043,7 +2048,19 @@ class Manipulation:
             if not zone:
                 notes.append('robot is NOT at a recorded zone pose (moved by hand, or the map position has wandered): '
                              'items are not assigned to a zone')
-            self.zone_surface[zone or '_here'] = 'box' if (hole_seen or box_seen) else 'desk'
+            # a known box desk stays one when a cube stands where its opening is (wedged on it, or just put there)
+            covered = False
+            if was_box_scan and not (hole_seen or box_seen):
+                hp = next(((float(i_['x']), float(i_['y'])) for i_ in self._items() if i_.get('label') == 'hole'
+                           and i_.get('zone') == zone and i_.get('x') is not None), None)
+                if hp is not None:
+                    hb = self._apply(np.linalg.inv(Tmb), [hp[0], hp[1], 0.0])
+                    covered = any(d_['color'] in COLORS and np.linalg.norm(np.asarray(d_['p'])[:2] - hb[:2]) < 0.07 for d_ in dets)
+                if covered:
+                    notes.append('a cube stands on the opening: still the hole-box desk')
+                else:
+                    notes.append('no hole box in view any more: plain desk')
+            self.zone_surface[zone or '_here'] = 'box' if (hole_seen or box_seen or covered) else 'desk'
             self._set_support(zone)
             if hole_seen:
                 notes.append('Gemini sees a hole: this desk carries the hole box, cubes here stand on the box top')
