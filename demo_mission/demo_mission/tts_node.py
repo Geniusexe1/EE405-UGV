@@ -176,6 +176,7 @@ def main():
             voice = os.path.expanduser(p('voice', os.path.join(PIPER_DIR, 'voices',
                                                                'en_US-lessac-medium.onnx')).value)
             self.speed = float(p('speed', 1.0).value)
+            p('persona', 'plain')    # plain | yo | jamaican | pirate | sassy (live: ros2 param set /tts_node persona yo)
             player = p('player', 'auto').value
             self.device = p('device', '').value
             self.volume = float(p('volume', 1.0).value)
@@ -211,6 +212,12 @@ def main():
             if not text:
                 self.done_pub.publish(Bool(data=True))
                 return
+            try:                       # persona: the sentence is reworded, the voice stays (see tts_persona.py)
+                from demo_mission.tts_persona import style
+                self._said = getattr(self, '_said', 0) + 1
+                text = style(text, str(self.get_parameter('persona').value), self._said) or text
+            except Exception as e:  # noqa: BLE001  a joke must never silence the robot
+                self.get_logger().warn(f'persona: {e}', throttle_duration_sec=30.0)
             try:
                 self.q.put_nowait(text)
             except queue.Full:
