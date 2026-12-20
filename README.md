@@ -139,4 +139,4 @@ poses and their reference scans with `ros2 run demo_mission zone_recorder` (or t
 
 Our code is released under the [MIT License](LICENSE). Files from Hiwonder's JetRover software (the driver node,
 the Nav2 configuration and launch files we edited, the JetRover description, URDF and meshes) remain under the
-vendor's terms.
+vendor's terms; our edits inside those files are marked `# Team5`.

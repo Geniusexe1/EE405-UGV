@@ -19,12 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-This license covers the code written by Team 5. Files that originate from
-Hiwonder's JetRover software are not covered and remain under the vendor's
-terms: driver/ros_robot_controller/ros_robot_controller/ros_robot_controller_node.py,
-navigation/config/, navigation/launch/include/navigation_base.launch.py, and
-manipulation_experiment/resources/jetrover_description/ (URDF and meshes).
-Our edits inside those files are marked "# Team5".
