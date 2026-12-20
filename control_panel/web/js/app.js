@@ -118,8 +118,9 @@ const TAB_DEFS = [
   { id: 'stats', label: 'Stats' },
   { id: 'console', label: 'Console', dev: true },
   { id: 'log', label: 'Log' },
+  { id: 'arena', label: 'Arena', dev: true },
 ];
-const MODULES = ['./mission.js', './drive.js', './calibrate.js', './record.js', './stats.js', './console.js', './connect.js', './speech.js', './log.js', './quit.js'];
+const MODULES = ['./mission.js', './drive.js', './calibrate.js', './record.js', './stats.js', './console.js', './connect.js', './speech.js', './log.js', './arena.js', './quit.js'];
 
 const tabs = new Map();     // id -> {def, btn, panel, mod}
 let current = null;
@@ -236,7 +237,7 @@ function keydown(e) {
   }
   if (e.key === '/') { e.preventDefault(); showTab('mission'); emit('focus-command'); return; }
   if (e.key === 'p' || e.key === 'P') { e.preventDefault(); setPresentation(!state.presentation); return; }
-  if (/^[1-7]$/.test(e.key)) {
+  if (/^[1-8]$/.test(e.key)) {
     const def = TAB_DEFS[Number(e.key) - 1];
     if (def) { e.preventDefault(); showTab(def.id); }
   }

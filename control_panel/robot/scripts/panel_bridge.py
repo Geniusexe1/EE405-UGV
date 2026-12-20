@@ -11,6 +11,7 @@ Every request needs the token from ~/panel_logs/token: header `X-Panel-Token: <t
   GET  /map.png             the arena map (see "map" in /status for metres <-> pixels)
   POST /command  {"text": "stack blue on red"}             start a mission with this command
   POST /stop                                               cancel the mission, stop the skills, zero the wheels
+  POST /mode {"obstacle": true|false}                      line-up + crawl at narrow openings on (careful) / off (fast); obstacle memory stays on in both; live + saved; "obstacle_mode" in /status
   POST /initialpose {"zone": "home"} or {"x":..,"y":..,"yaw":..}    tell the robot where it is on the map
   POST /up   {"what": "all" | "nav" | "yolo" | "ollama" | "mission"}   start that part of the stack
   POST /down {"what": "all" | "nav" | "yolo" | "mission"}              stop it (only what this bridge started): SIGINT, SIGTERM after 5 s, SIGKILL after 10 s
@@ -22,6 +23,10 @@ Every request needs the token from ~/panel_logs/token: header `X-Panel-Token: <t
   GET  /arm/poses | POST /arm/pose {"name","seconds"} | POST /arm/jog {"id","delta"} | GET /servos
   GET  /bag/topics | POST /bag/start {"topics","name"} | GET /bag/status | POST /bag/stop | GET /bag/list | POST /bag/delete {"name"}
   GET  /zones | GET /zone_img?file=<name>|last|last_boxes  newest picture per zone + the last vision answer (boxes)
+  POST /up {"what": "slam"} | /down slam                   remap the arena (409 while navigation runs; navigation 409 while mapping runs)
+  GET  /live_map.png | GET /live_map_meta                  the map being built right now (subscribed only while asked for)
+  POST /map/save {"name": "arena"}                         back up the old map, run map_saver_cli, reload /map.png
+  POST /zones/session {"on": true|false} | GET /zones/session | POST /zones/record {"key": "1|2|3|h|1r|2r|3r|w"}   zone_recorder
 (exact JSON shapes: PANEL_BRIDGE_CHANGES.md)
 
 Full description for whoever builds the panel: demo_mission/PC_PANEL_GUIDE.md
@@ -29,6 +34,7 @@ Full description for whoever builds the panel: demo_mission/PC_PANEL_GUIDE.md
 import json
 import math
 import os
+import shutil
 import signal
 import subprocess
 import threading
@@ -40,6 +46,7 @@ import rclpy
 import yaml
 from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
 from interfaces.srv import SetString
+from nav_msgs.msg import OccupancyGrid
 from rcl_interfaces.msg import Log
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
@@ -60,15 +67,19 @@ except ImportError:                                   # pragma: no cover
 PORT = 8770
 SRC = os.path.expanduser('~/ros2_ws/src')
 LOG_DIR = os.path.expanduser('~/panel_logs')
+MODE_FILE = os.path.join(LOG_DIR, 'obstacle_mode')      # 'on' / 'off'; mission.launch.py reads it
 ZONES = os.path.join(SRC, 'demo_mission/config/arena_zones.yaml')
 ARM_POSES = os.path.join(SRC, 'demo_mission/config/arm_poses.yaml')
 VLM_DEBUG = os.path.expanduser('~/vlm_debug')
 BAGS_DIR = os.path.expanduser('~/bags')
-MAP_YAML = os.path.join(SRC, 'slam/maps/arena.yaml')
+MAPS_DIR = os.path.join(SRC, 'slam/maps')
+MAP_YAML = os.path.join(MAPS_DIR, 'arena.yaml')
 # what "bring up" means. `ready` = a ROS node that exists once that part is usable.
 PARTS = {
     'nav': {'cmd': 'ros2 launch navigation navigation.launch.py map:=arena', 'ready': 'amcl',
             'label': 'navigation (also: motors, lidar, camera, arm start pose)'},
+    'slam': {'cmd': 'ros2 launch slam slam.launch.py', 'ready': 'slam_toolbox',
+             'label': 'mapping (also: motors, lidar) -- never together with navigation'},
     'yolo': {'cmd': 'ros2 launch yolo_detector pose_estimation.launch.py', 'ready': 'yolo_pose_node',
              'label': 'cube detector'},
     'mission': {'cmd': 'ros2 launch demo_mission mission.launch.py asr:=true', 'ready': 'mission_manager',
@@ -77,6 +88,7 @@ PARTS = {
 OLLAMA = os.path.join(SRC, 'demo_mission/scripts/start_ollama.sh') + ' --warm'
 THINK_NODES = ('llm_planner', 'mission_manager', 'skill_server', 'vlm_detector', 'world_model_node', 'asr_node')
 LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+SAVE_MAP = ("ros2 run nav2_map_server map_saver_cli -f {path} --ros-args -p map_subscribe_transient_local:=true -p save_map_timeout:=20.0")
 
 
 class Bridge(Node):
@@ -119,6 +131,11 @@ class Bridge(Node):
         # of messages per second and cost 27 % of a core and 20 MB here
         self._pose = None
         self.create_subscription(PoseWithCovarianceStamped, '/amcl_pose', self._amcl, LATCHED)
+        # live map while mapping: /map is subscribed ONLY while somebody asks for it (dropped after 6 s idle, like the camera)
+        self.map_sub, self.map_used, self.map_msg, self._map_png = None, 0.0, None, (None, None)
+        # zone recorder (a subprocess fed through stdin) and the map saver: one key / one save at a time
+        self.recorder = panel_extras.RecorderSession(log=lambda t: self.add_log('panel', f'zone recorder: {t}'))
+        self.rec_lock, self.save_lock = threading.Lock(), threading.Lock()
         self.cancel = self.create_client(Trigger, '/mission/cancel')
         self.skill_stop = self.create_client(Trigger, '/skill/stop')
         os.makedirs(LOG_DIR, exist_ok=True)
@@ -139,6 +156,104 @@ class Bridge(Node):
         if self.cam_sub is not None and time.time() - self.cam_used > 6.0:
             self.destroy_subscription(self.cam_sub)
             self.cam_sub, self.frame = None, None
+        if self.map_sub is not None and time.time() - self.map_used > 6.0:
+            self.destroy_subscription(self.map_sub)
+            self.map_sub, self.map_msg, self._map_png = None, None, (None, None)
+
+    # ---- the map being built (slam_toolbox publishes /map latched) ----
+    def live_map(self, wait=2.5):
+        """(png bytes, meta dict) of /map right now, or None if nothing is publishing it."""
+        self.map_used = time.time()
+        if self.map_sub is None:
+            self.map_msg = None
+            self.map_sub = self.create_subscription(OccupancyGrid, '/map', lambda m: setattr(self, 'map_msg', m), LATCHED)
+        t0 = time.time()
+        while self.map_msg is None and time.time() - t0 < wait:
+            time.sleep(0.05)
+        m = self.map_msg
+        if m is None:
+            return None
+        if self._map_png[0] is not m:                         # render once per map message
+            i = m.info
+            png = panel_extras.grid_png(m.data, i.width, i.height)
+            meta = {'resolution': i.resolution, 'origin': [i.origin.position.x, i.origin.position.y],
+                    'width': i.width, 'height': i.height, 'pose': None, 't': round(time.time(), 2),
+                    'note': 'pixel (px, py) from the TOP-left  <->  map x = origin[0] + px * resolution, y = origin[1] + (height - py) * resolution'}
+            self._map_png = (m, (png, meta))
+        return self._map_png[1]
+
+    def active_parts(self):
+        """Parts that are ready or still starting (a process we started is alive)."""
+        names = set(self.get_node_names())
+        return {k for k, p in PARTS.items()
+                if p['ready'] in names or (self.procs.get(k) is not None and self.procs[k].poll() is None)}
+
+    # ---- save the map (mapping must be running) ----
+    def save_map(self, name, on_saved=None):
+        """Back up <name>.pgm/.yaml, run map_saver_cli. Returns (http code, body)."""
+        if not panel_extras.valid_map_name(name):
+            return 400, {'error': 'name must be letters, digits, _ and - only'}
+        if PARTS['slam']['ready'] not in set(self.get_node_names()):
+            return 409, {'error': 'mapping is not running: start mapping first'}
+        if not self.save_lock.acquire(blocking=False):
+            return 409, {'error': 'a map is being saved right now'}
+        try:
+            stamp = panel_extras.backup_stamp()
+            pairs = panel_extras.backup_pairs(MAPS_DIR, name, stamp)
+            for src, dst in pairs:
+                shutil.copy2(src, dst)
+            path = os.path.join(MAPS_DIR, name)
+            t0 = time.time() - 1
+            self.add_log('panel', f'saving the map as {name} (old one backed up: {[os.path.basename(d) for _, d in pairs] or "none"})')
+            try:
+                r = subprocess.run(['zsh', '-ic', SAVE_MAP.format(path=path)], capture_output=True, text=True, timeout=45,
+                                   stdin=subprocess.DEVNULL)
+                out, rc = (r.stdout + r.stderr)[-600:], r.returncode
+            except subprocess.TimeoutExpired:
+                out, rc = 'map_saver_cli did not finish within 45 s', -1
+            files = [f'{name}.{e}' for e in ('pgm', 'yaml')
+                     if os.path.exists(f'{path}.{e}') and os.path.getmtime(f'{path}.{e}') >= t0]
+            if rc != 0 or len(files) < 2:
+                for src, dst in pairs:                         # put the old map back
+                    shutil.copy2(dst, src)
+                self.add_log('panel', f'saving the map failed: {out.strip()[-200:]}')
+                return 500, {'error': 'the map was not saved (the old one is untouched): ' + (out.strip()[-200:] or f'exit {rc}')}
+            if on_saved:
+                on_saved(name)
+            self.add_log('panel', f'map saved: {files}')
+            return 200, {'ok': True, 'files': files, 'backup': [os.path.basename(d) for _, d in pairs]}
+        finally:
+            self.save_lock.release()
+
+    # ---- zone recorder ----
+    def zone_session(self, on):
+        """Returns (http code, body)."""
+        if not on:
+            self.recorder.stop()
+            return 200, {'ok': True, 'on': False}
+        why = panel_extras.zone_session_conflict('amcl' in set(self.get_node_names()))
+        if why:
+            return 409, {'error': why}
+        started = self.recorder.start()
+        self.add_log('panel', 'zone recorder ' + ('started' if started else 'already running'))
+        return 200, {'ok': True, 'on': True, 'started': started}
+
+    def zone_record(self, key):
+        if not panel_extras.valid_zone_key(key):
+            return 400, {'error': 'key must be one of ' + ', '.join(panel_extras.ZONE_KEYS)}
+        if not self.recorder.alive():
+            return 409, {'error': 'no recording session: start one first'}
+        if not self.rec_lock.acquire(blocking=False):
+            return 409, {'error': 'the recorder is still busy with the last key'}
+        try:
+            self.add_log('panel', f'zone recorder key {key}')
+            done, lines = self.recorder.send(key)
+        except (RuntimeError, OSError) as e:
+            return 409, {'error': f'the recorder is not running: {e}'}
+        finally:
+            self.rec_lock.release()
+        failed = any(ln.startswith('!!') for ln in lines)
+        return 200, {'ok': done and not failed, 'done': done, 'key': key, 'lines': lines}
 
     # ---- incoming ----
     def add_log(self, source, text):
@@ -201,6 +316,16 @@ class Bridge(Node):
         p = PARTS[what]
         if p['ready'] in set(self.get_node_names()):
             return f'{what} is already running'
+        why = panel_extras.part_conflict(what, self.active_parts() - {what})
+        if why:
+            return why
+        # A part this bridge started and that is still alive is NOT started again, even if its nodes have not
+        # shown up yet. 2026-12-17: "bring up" came twice within 10 s, the cube detector and the WHOLE mission
+        # layer were started twice, and two mission managers / two skill servers fought over the robot
+        # ("busy: goto still running", every Nav2 goal aborted by the other copy's goal).
+        old = self.procs.get(what)
+        if old is not None and old.poll() is None:
+            return f'{what} is already starting'
         log = open(f'{LOG_DIR}/{what}.log', 'a')
         log.write(f'\n===== {time.strftime("%F %T")} {p["cmd"]}\n')
         log.flush()
@@ -216,8 +341,19 @@ class Bridge(Node):
             return busy
         pr = self.procs.get(what)
         if pr is None or pr.poll() is not None:
-            self.inflight.release([what])
-            return f'{what}: not started by the panel (stop it where it was started)'
+            # not started by THIS bridge (started in a terminal, or the bridge restarted since): stop it by name
+            if not panel_extras.find_part_pids(what, set()):
+                self.inflight.release([what])
+                return f'{what} is not running'
+
+            def by_name():
+                try:
+                    self.force_stop_part(what)
+                finally:
+                    self.inflight.release([what])
+            threading.Thread(target=by_name, daemon=True).start()
+            self.add_log('panel', f'stopping {what} (it was started outside the panel)')
+            return f'stopping {what}'
         # SIGINT, SIGTERM after 5 s, SIGKILL after 10 s, in a background thread; only OUR process group
         panel_extras.stop_group(pr.pid, lambda t: self.add_log('panel', f'{what}: {t}'),
                                 on_done=lambda: self.inflight.release([what]))
@@ -227,7 +363,7 @@ class Bridge(Node):
     def force_stop_part(self, what):
         """Kill every process of a part (also ones started by hand in a terminal). Returns the killed pids."""
         killed = []
-        for k in (('mission', 'yolo', 'nav') if what == 'all' else (what,)):
+        for k in (('mission', 'yolo', 'nav', 'slam') if what == 'all' else (what,)):
             killed += panel_extras.force_stop(k, log=lambda t: self.add_log('panel', t))
         self.add_log('panel', f'force stop {what}: killed {killed or "nothing"}')
         return killed
@@ -271,6 +407,10 @@ class Bridge(Node):
         return True, f'restarting {what}'
 
     def up_all(self):
+        t = getattr(self, '_up_thread', None)
+        if t is not None and t.is_alive():
+            return 'already bringing the stack up: wait about a minute'
+
         def run():
             self.start('nav')
             t0 = time.time()
@@ -281,7 +421,8 @@ class Bridge(Node):
             self.start('ollama')
             time.sleep(6.0)
             self.start('mission')
-        threading.Thread(target=run, daemon=True).start()
+        self._up_thread = threading.Thread(target=run, daemon=True)
+        self._up_thread.start()
         return 'starting navigation, then the cube detector, the planner model and the mission layer (about 1 minute)'
 
     # ---- teleop / arm / recording ----
@@ -374,6 +515,33 @@ class Bridge(Node):
         self.add_log('panel', 'STOP: ' + ', '.join(done))
         return ', '.join(done)
 
+    # ---- line-up + crawl switch: careful version / fast version (obstacle memory on in both) ----
+    def obstacle_mode(self):
+        try:
+            return open(MODE_FILE).read().strip() != 'off'
+        except OSError:
+            return True
+
+    def set_obstacle_mode(self, on):
+        """Saved in ~/panel_logs/obstacle_mode (mission.launch.py reads it at every start) and, when the skill
+        server is running, switched live through its parameter."""
+        on = bool(on)
+        with open(MODE_FILE, 'w') as f:
+            f.write('on' if on else 'off')
+        live = False
+        if 'skill_server' in set(self.get_node_names()):
+            from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+            from rcl_interfaces.srv import SetParameters
+            if getattr(self, '_mode_cli', None) is None:
+                self._mode_cli = self.create_client(SetParameters, '/skill_server/set_parameters')
+            if self._mode_cli.wait_for_service(timeout_sec=2.0):
+                self._mode_cli.call_async(SetParameters.Request(parameters=[Parameter(
+                    name='obstacle_mode', value=ParameterValue(type=ParameterType.PARAMETER_BOOL, bool_value=on))]))
+                live = True
+        self.add_log('panel', f'line-up and crawl {"ON (careful)" if on else "OFF (fast)"}'
+                     + (', applied to the running mission layer' if live else ', used at the next mission-layer start'))
+        return {'obstacle_mode': on, 'applied_live': live}
+
     def set_pose(self, body):
         if body.get('zone'):
             z = (yaml.safe_load(open(ZONES)) or {}).get('zones', {}).get(body['zone'])
@@ -410,17 +578,7 @@ class Bridge(Node):
         return {'ok': bool(r.success), 'message': r.message}
 
 
-def png_bytes(rows, width, height, channels):
-    """Minimal PNG writer (zlib only). OpenCV would add ~190 MB to this process on the Jetson, for two pictures."""
-    import struct
-    import zlib
-
-    def chunk(tag, data):
-        return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
-    stride = width * channels
-    raw = b''.join(b'\x00' + rows[y * stride:(y + 1) * stride] for y in range(height))
-    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2 if channels == 3 else 0, 0, 0, 0))
-            + chunk(b'IDAT', zlib.compress(raw, 1)) + chunk(b'IEND', b''))
+png_bytes = panel_extras.png_bytes
 
 
 def map_png():
@@ -459,8 +617,18 @@ def camera_jpeg(m):
         return png_bytes(bytes(m.data), m.width, m.height, 3), 'image/png'
 
 
+class MapCache:
+    """The arena map PNG + meta of /map.png and /status; reload() after a new map was saved."""
+
+    def __init__(self):
+        self.png, self.meta = map_png()
+
+    def reload(self):
+        self.png, self.meta = map_png()
+
+
 def serve(node, host, token):
-    png, map_meta = map_png()
+    maps = MapCache()
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -497,8 +665,9 @@ def serve(node, host, token):
                 return self.send(200, {
                     'time': round(time.time(), 2), 'battery_v': node.battery, 'pose': node.pose(),
                     'mission': node.state, 'running': node.running(), 'robot_said': node.said, 'robot_heard': node.heard,
-                    'world': node.world, 'log_seq': node.seq, 'map': map_meta,
-                    'zones': {k: {'x': v['x'], 'y': v['y'], 'yaw': v['yaw']} for k, v in zones.items()}})
+                    'world': node.world, 'log_seq': node.seq, 'map': maps.meta,
+                    'zones': {k: panel_extras.zone_pose(v) for k, v in zones.items()},
+                    'obstacle_mode': node.obstacle_mode()})
             if u.path == '/logs':
                 after = int(parse_qs(u.query).get('after', ['0'])[0])
                 with node.lock:
@@ -511,7 +680,14 @@ def serve(node, host, token):
                     return self.send(503, {'error': 'no camera frame (navigation running?)'})
                 return self.send(200, *camera_jpeg(m))
             if u.path == '/map.png':
-                return self.send(200, png, 'image/png')
+                return self.send(200, maps.png, 'image/png')
+            if u.path in ('/live_map.png', '/live_map_meta'):
+                lm = node.live_map()
+                if lm is None:
+                    return self.send(503, {'error': 'no /map yet: is mapping running?'})
+                return self.send(200, lm[0], 'image/png') if u.path == '/live_map.png' else self.send(200, lm[1])
+            if u.path == '/zones/session':
+                return self.send(200, {'on': node.recorder.alive(), 'lines': node.recorder.lines(50)})
             if u.path == '/stats':
                 return self.send(200, node.stats.latest())
             if u.path == '/zones':
@@ -560,21 +736,32 @@ def serve(node, host, token):
                     return self.send(200, {'ok': True, 'sent': text})
                 if u.path == '/stop':
                     return self.send(200, {'ok': True, 'did': node.stop_everything_moving()})
+                if u.path == '/mode':
+                    if 'obstacle' not in body:
+                        return self.send(400, {'error': 'body must be {"obstacle": true|false}'})
+                    return self.send(200, dict(node.set_obstacle_mode(body['obstacle']), ok=True))
                 if u.path == '/initialpose':
                     r = node.set_pose(body)
                     return self.send(200 if r else 400, {'ok': bool(r), 'pose': r} if r else {'error': 'unknown zone'})
                 if u.path in ('/up', '/down'):
                     what = body.get('what', 'all')
                     if u.path == '/up':
+                        why = panel_extras.part_conflict(what, node.active_parts())
+                        if why:
+                            return self.send(409, {'error': why})
                         msg = node.up_all() if what == 'all' else node.start(what) if what in list(PARTS) + ['ollama'] else None
                     else:
-                        msg = '; '.join(node.stop_part(k) for k in ('mission', 'yolo', 'nav')) if what == 'all' else \
+                        msg = '; '.join(node.stop_part(k) for k in ('mission', 'yolo', 'nav', 'slam')) if what == 'all' else \
                             node.stop_part(what) if what in PARTS else None
                     return self.send(200, {'ok': True, 'did': msg}) if msg else self.send(400, {'error': f'unknown part {what}'})
                 if u.path in ('/force_stop', '/restart'):
                     what = body.get('what', 'all')
                     if what != 'all' and what not in PARTS:
                         return self.send(400, {'error': f'unknown part {what}'})
+                    if u.path == '/restart':
+                        why = panel_extras.part_conflict(what, node.active_parts() - ({'nav'} if what == 'nav' else set()))
+                        if why:
+                            return self.send(409, {'error': why})
                     if u.path == '/force_stop':
                         return self.send(200, {'ok': True, 'killed': node.force_stop_part(what)})
                     ok, msg = node.restart(what)
@@ -626,6 +813,15 @@ def serve(node, host, token):
                         return self.send(200, {'ok': True})
                     except panel_extras.BagError as e:
                         return self.send(e.code, {'error': str(e)})
+                if u.path == '/map/save':
+                    code, resp = node.save_map(body.get('name', 'arena'), lambda n: maps.reload() if n == 'arena' else None)
+                    return self.send(code, resp)
+                if u.path == '/zones/session':
+                    code, resp = node.zone_session(bool(body.get('on')))
+                    return self.send(code, resp)
+                if u.path == '/zones/record':
+                    code, resp = node.zone_record(body.get('key'))
+                    return self.send(code, resp)
                 if u.path == '/skill':
                     return self.send(200, node.skill(str(body.get('name', '')), body.get('arg', '')))
             except Exception as e:  # noqa: BLE001
@@ -663,6 +859,7 @@ def main():
         srv.shutdown()                                        # free the port first (a new bridge may be starting)
         srv.server_close()
         try:
+            node.recorder.stop()
             panel_extras.graceful_exit(node.teleop, node.bags)    # zero the wheels, close the recording
         finally:
             node.stats.stop()

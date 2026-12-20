@@ -10,6 +10,8 @@ In tests:    fb = FakeBridge(); port = fb.start(); ...; fb.restart_bridge(); fb.
 """
 import copy
 import json
+import struct
+import zlib
 import os
 import re
 import threading
@@ -49,6 +51,13 @@ class FakeBridge:
         self.bag = {'recording': False, 'name': None, 'seconds': 0, 'size_mb': 0, 'topics': [],
                     'stopped_reason': None}
         self.teleop = None
+        self.slam_on = False        # fake mapping part
+        self.nav_on = True
+        self.slam_t0 = 0.0
+        self.recorder_on = False
+        self.rec_lines = []
+        self.rec_zones = {}         # what the fake recorder "saved" (also written into status zones)
+        self.map_saved = []         # names saved through /map/save
         self.srv = None
         self.port = None
 
@@ -121,6 +130,57 @@ class FakeBridge:
                 'last': {'zone': 'zone_1', 't': t, 'model': 'fake-vlm', 'latency_s': 4.2,
                          'detections': [{'label': 'pic_horse', 'conf': 0.99, 'box_2d': [100, 200, 600, 700]}]}}
 
+    # ---- arena remap / zone recorder -------------------------------------
+    def live_map_png(self):
+        """A 120x90 grey map that grows from the middle with the time since mapping started."""
+        w, h = 120, 90
+        r = min(1.0, (time.time() - self.slam_t0) / 20.0)
+        rows = bytearray()
+        for y in range(h):
+            rows.append(0)
+            for x in range(w):
+                dx, dy = (x - w / 2) / (w / 2), (y - h / 2) / (h / 2)
+                d = max(abs(dx), abs(dy))
+                if d > r * 0.9:
+                    rows.append(205)
+                elif d > r * 0.9 - 0.04:
+                    rows.append(0)
+                else:
+                    rows.append(254)
+
+        def chunk(tag, data):
+            return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
+        return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 0, 0, 0, 0))
+                + chunk(b'IDAT', zlib.compress(bytes(rows), 1)) + chunk(b'IEND', b''))
+
+    def sync_running(self):
+        r = self.status.setdefault('running', {})
+        r['slam'] = {'label': 'mapping (also: motors, lidar) -- never together with navigation',
+                     'ready': self.slam_on, 'started_by_panel': self.slam_on}
+        if 'nav' in r:
+            r['nav']['ready'] = self.nav_on
+            r['nav']['started_by_panel'] = self.nav_on
+
+    def record_key(self, key):
+        names = {'1': 'zone_1', '2': 'zone_2', '3': 'zone_3', 'h': 'home'}
+        pose = dict(self.status.get('pose') or {'x': 0.0, 'y': 0.0, 'yaw': 0.0})
+        pose = {k: round(float(pose[k]), 3) for k in ('x', 'y', 'yaw')}
+        zones = self.status['zones']
+        if key in names:
+            z = names[key]
+            zones[z] = dict(pose)
+            return [f'saved {z}: {pose}  (hold still...)', f'   reference scan: 12 scans, 840 points -> zone_scans/{z}.npy']
+        if key == 'w':
+            return ['   arm goes level to read the wall distance (hold still ~5 s)...',
+                    '   wall reading: 21.5 cm (robot centre -> wall, camera level) -> saved; goto will stop at this reading']
+        z = names[key[0]]
+        if z not in zones:
+            return [f'!! record the normal layout of {z} first']
+        zones[z] = dict(zones[z], alt=pose)
+        return [f'saved {z} (box layout): {pose}  (hold still...)', f'   reference scan: 12 scans, 800 points -> zone_scans/{z}_alt.npy',
+                '   arm goes level to read the wall distance (hold still ~5 s)...',
+                '   wall reading: 21.5 cm (robot centre -> wall, camera level) -> saved; goto will stop at this reading']
+
     # ---- HTTP ------------------------------------------------------------
     def _handler(self):
         fb = self
@@ -158,6 +218,7 @@ class FakeBridge:
                 time.sleep(fb.delay.get(u.path, 0))
                 st = fb.status
                 if u.path == '/status':
+                    fb.sync_running()
                     st['log_seq'] = fb.seq
                     st['time'] = time.time()
                     return self.send(200, st)
@@ -187,6 +248,14 @@ class FakeBridge:
                     return self.send(200, [{'name': '20261211_120000', 'size_mb': 12.5, 't': time.time() - 3600}])
                 if u.path == '/arm/poses':
                     return self.send(200, ['default', 'nav', 'carry'])
+                if u.path in ('/live_map.png', '/live_map_meta'):
+                    if not fb.slam_on:
+                        return self.send(503, {'error': 'no /map yet: is mapping running?'})
+                    if u.path == '/live_map.png':
+                        return self.send(200, fb.live_map_png(), 'image/png')
+                    return self.send(200, {'resolution': 0.05, 'origin': [-3.0, -2.25], 'width': 120, 'height': 90, 'pose': None})
+                if u.path == '/zones/session':
+                    return self.send(200, {'on': fb.recorder_on, 'lines': fb.rec_lines[-50:]})
                 if u.path == '/servos':
                     return self.send(200, [{'id': i, 'commanded': 500, 'actual': 498, 'voltage_v': 7.4, 'temp_c': 35}
                                            for i in (1, 2, 3, 4, 5, 10)])
@@ -216,6 +285,51 @@ class FakeBridge:
                     z = st['zones'].get(body.get('zone')) if body.get('zone') else body
                     st['pose'] = {'x': z['x'], 'y': z['y'], 'yaw': z.get('yaw', 0)}
                     return self.send(200, {'ok': True, 'pose': st['pose']})
+                if u.path in ('/up', '/down') and body.get('what') in ('slam', 'nav', 'all'):
+                    w, on = body.get('what'), u.path == '/up'
+                    if on and w == 'slam' and fb.nav_on:
+                        return self.send(409, {'error': 'navigation is running: stop navigation first'})
+                    if on and w in ('nav', 'all') and fb.slam_on:
+                        return self.send(409, {'error': 'mapping is running: stop mapping first'})
+                    if w == 'slam':
+                        fb.slam_on = on
+                        fb.slam_t0 = time.time()
+                    if w == 'nav':
+                        fb.nav_on = on
+                        if not on:
+                            fb.recorder_on = False
+                    fb.sync_running()
+                    return self.send(200, {'ok': True, 'did': f'{u.path[1:]} {w}'})
+                if u.path == '/map/save':
+                    name = str(body.get('name', 'arena'))
+                    if not re.match(r'^[\w-]+$', name):
+                        return self.send(400, {'error': 'bad name'})
+                    if not fb.slam_on:
+                        return self.send(409, {'error': 'mapping is not running: start mapping first'})
+                    time.sleep(fb.delay.get('/map/save', 0.8))
+                    fb.map_saved.append(name)
+                    return self.send(200, {'ok': True, 'files': [f'{name}.pgm', f'{name}.yaml'],
+                                           'backup': [f'{name}.20261217_120000.bak.pgm', f'{name}.20261217_120000.bak.yaml']})
+                if u.path == '/zones/session':
+                    if body.get('on'):
+                        if not fb.nav_on:
+                            return self.send(409, {'error': 'navigation is not running (or not localised): start navigation before recording zones'})
+                        if not fb.recorder_on:
+                            fb.rec_lines = ['fake recorder up']
+                        fb.recorder_on = True
+                    else:
+                        fb.recorder_on = False
+                    return self.send(200, {'ok': True, 'on': fb.recorder_on})
+                if u.path == '/zones/record':
+                    key = body.get('key')
+                    if key not in ('1', '2', '3', 'h', '1r', '2r', '3r', 'w'):
+                        return self.send(400, {'error': 'bad key'})
+                    if not fb.recorder_on:
+                        return self.send(409, {'error': 'no recording session: start one first'})
+                    time.sleep(fb.delay.get('/zones/record', 0.3))
+                    lines = fb.record_key(key)
+                    fb.rec_lines += lines
+                    return self.send(200, {'ok': not any(ln.startswith('!!') for ln in lines), 'done': True, 'key': key, 'lines': lines})
                 if u.path in ('/up', '/down'):
                     return self.send(200, {'ok': True, 'did': f'{u.path[1:]} {body.get("what")}'})
                 if u.path == '/force_stop':
@@ -232,6 +346,9 @@ class FakeBridge:
                         return self.send(409, {'error': 'mission is running'})
                     clamp = lambda v, lim: max(-lim, min(lim, float(body.get(v, 0))))
                     fb.teleop = {'vx': clamp('vx', 0.3), 'vy': clamp('vy', 0.3), 'wz': clamp('wz', 1.0)}
+                    p = st.get('pose')
+                    if p and fb.teleop['vx']:                       # driving moves the fake robot a little
+                        p['x'] = round(p['x'] + fb.teleop['vx'] * 0.1, 3)
                     return self.send(200, dict(ok=True, **fb.teleop))
                 if u.path == '/arm/pose':
                     if st['mission']['state'] in ACTIVE:

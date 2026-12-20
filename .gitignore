@@ -1,10 +1,11 @@
 # Whitelist: ignore everything (vendor Hiwonder packages) except our own work.
 /*
 !/.gitignore
-!/CLAUDE.md
+!/README.md
+!/LICENSE
+!/docs/
 !/NODE_MAP.md
 !/VENDOR_CHANGES.md
-!/PRESENTATION_NOTES.md
 !/demo_mission/
 !/team5_nav_plugins/
 !/team5_sim/

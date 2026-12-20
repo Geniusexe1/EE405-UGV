@@ -59,7 +59,8 @@ def gone(pid):
 def test_default_patterns_cover_brief():
     import importlib
     real = importlib.reload(panel_extras).PART_PATTERNS
-    assert set(real) == {'nav', 'yolo', 'mission'}
+    assert set(real) == {'nav', 'yolo', 'mission', 'slam'}
+    assert 'slam.launch.py' in real['slam'] and 'slam_toolbox' in real['slam']
     assert 'navigation.launch.py' in real['nav'] and 'depth_cam' in real['nav']
     assert real['yolo'] == ['pose_estimation.launch.py', 'yolo_pose_node']
     assert 'mission_manager' in real['mission'] and 'whisper' in real['mission']

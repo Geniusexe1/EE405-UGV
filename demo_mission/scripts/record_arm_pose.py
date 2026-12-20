@@ -25,7 +25,7 @@ from ros_robot_controller_msgs.msg import GetBusServoCmd
 
 POSES_FILE = os.path.expanduser('~/ros2_ws/src/demo_mission/config/arm_poses.yaml')
 RAD_PER_TICK = 240 / 360 * 2 * math.pi / 1000   # servo_controller: all arm joints flipped, init 500
-TORQUE_OFF, TORQUE_ON = 1, 0                     # inverted on this board (CLAUDE.md)
+TORQUE_OFF, TORQUE_ON = 1, 0                     # inverted on this board (see VENDOR_CHANGES.md)
 READ_IDS = [1, 2, 3, 4, 5, 10]
 
 

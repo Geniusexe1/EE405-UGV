@@ -6,7 +6,7 @@ updating, re-flashing or copying vendor packages, and before blaming the vendor 
 - **Vendor code edits** are marked `# Team5` in the source.
 - **New behaviour** lives in our own packages (`demo_mission/`, `team5_nav_plugins/`).
 - When you add a change: add a row here, mark vendor edits `# Team5`, and list any newly allowed vendor
-  file in CLAUDE.md "Rules / decisions".
+  file in docs/DEVELOPMENT_LOG.md "Rules / decisions".
 
 ## 1. Vendor code edits
 

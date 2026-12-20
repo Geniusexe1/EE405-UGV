@@ -20,7 +20,8 @@ class BridgeUnreachable(Exception):
 
 
 FAST_PATHS = ('/stop', '/teleop')       # safety paths: own session, short timeout, never queued behind others
-LONG_TIMEOUTS = {'/skill': 300.0}       # POST /skill blocks until the skill is done (the bridge waits up to 240 s)
+# POST /skill blocks until the skill is done (the bridge waits up to 240 s); /map/save runs map_saver_cli (up to 45 s)
+LONG_TIMEOUTS = {'/skill': 300.0, '/map/save': 60.0}
 
 
 class BridgeClient:

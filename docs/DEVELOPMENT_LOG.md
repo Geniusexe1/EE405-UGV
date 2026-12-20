@@ -1,10 +1,9 @@
-# EE405 Team 5 — Final Demo (shared project memory)
+# Development log
 
-> **Every Claude/human session MUST, before finishing:**
-> 1. update the **Team board** row(s) it touched (status + date),
-> 2. add one line to the **Changelog** (newest first): `YYYY-MM-DD who: what changed / what's next`,
-> 3. update `NODE_MAP.md` if any topic/service/node changed, and `VENDOR_CHANGES.md` if you changed vendor code/config or robot behaviour.
-> Then `git pull --rebase && git commit && git push` (remote: github.com/Geniusexe1/EE405-UGV). Keep this file short; details go in package READMEs.
+The working log the team kept on the robot throughout the project (originally `CLAUDE.md` at the repository root,
+shared between the team and the AI coding assistants used during development). It holds the rules and decisions,
+hardware notes, run instructions, the team board, and a dated changelog, newest first. Measurements and before/after
+numbers are summarised in [PRESENTATION_NOTES.md](PRESENTATION_NOTES.md).
 
 ## Demo
 The robot is placed in an arena with 3 zones. Each zone has one picture (1 of 9 possible) and some items: R/G/B cubes, a hole and a button. Placement is random.

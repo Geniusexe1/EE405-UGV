@@ -1079,7 +1079,7 @@ class OllamaBackend:
         return self._post('/api/chat', {
             'model': self.model, 'messages': messages, 'stream': False, 'format': 'json',
             'keep_alive': self.keep_alive,
-            # CLAUDE.md rule: num_gpu 99 or ollama spills half the layers to the CPU under RAM pressure
+            # project rule (docs/DEVELOPMENT_LOG.md): num_gpu 99 or ollama spills half the layers to the CPU under RAM pressure
             'options': {'num_gpu': 99, 'num_ctx': 4096, 'temperature': 0,
                         'num_predict': 512}})['message']['content']
 
@@ -1097,7 +1097,7 @@ class GeminiBackend:
         self.models = [model] + [m for m in fallback_models if m and m != model]
         for m in self.models:
             if 'flash' not in m:
-                raise ValueError(f'{m}: only Gemini Flash models are allowed (CLAUDE.md rule)')
+                raise ValueError(f'{m}: only Gemini Flash models are allowed (project rule)')
         self.model, self.timeout, self._client = model, timeout, None
 
     def available(self):

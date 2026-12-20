@@ -40,7 +40,7 @@ from demo_mission.planner_examples import world_json  # noqa: E402
 from plan_eval import CASES, W  # noqa: E402
 
 PIPER_DIR = os.path.expanduser('~/third_party_ros2/piper_tts')
-EXTRA = [('today', 'Stack blue on red, then place green cube next to the horse')]   # the CLAUDE.md example
+EXTRA = [('today', 'Stack blue on red, then place green cube next to the horse')]   # the example command from the task description
 
 # name -> (voice file stem, speed, degradation)
 VARIANTS = [

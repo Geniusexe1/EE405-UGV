@@ -1,7 +1,7 @@
 # Presentation notes: EE405 Team 5 final demo
 
 Raw material for the slides: for each part of the robot, the problem we hit, how we measured it, what we
-changed, and the numbers before and after. Everything here comes from the project log (`CLAUDE.md` changelog),
+changed, and the numbers before and after. Everything here comes from the project log ([development log](DEVELOPMENT_LOG.md)),
 `VENDOR_CHANGES.md`, the test scripts and the recordings on the robot. Dates are December 2026.
 
 **How to read the numbers.** "Measured" means a script or a recording produced it. "Observed" means someone

@@ -1,6 +1,6 @@
 # Node map / interface contract
 
-These interfaces are **frozen**. If you change one, update this file and tell the team in CLAUDE.md's changelog.
+These interfaces are **frozen**. If you change one, update this file and note it in docs/DEVELOPMENT_LOG.md.
 - Custom data is **JSON in `std_msgs/String`**, so nobody has to build new msg types.
 - Every skill is an **`interfaces/srv/SetString`** service (request `data`, response `success`, `message`).
 

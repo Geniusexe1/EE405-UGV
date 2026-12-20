@@ -2,7 +2,7 @@
 
 Does NOT start Nav2, the robot controller or the depth camera: those come from
   ros2 launch navigation navigation.launch.py map:=arena
-(and YOLO from `ros2 launch yolo_detector pose_estimation.launch.py`). See CLAUDE.md "How to run".
+(and YOLO from `ros2 launch yolo_detector pose_estimation.launch.py`). See the top-level README.
 
   ros2 launch demo_mission mission.launch.py                       # typed commands: /mission/command
   ros2 launch demo_mission mission.launch.py asr:=true             # + asr_node: PC mic via pc_mic_client.py -> /mission/command
