@@ -4,7 +4,16 @@ A Hiwonder JetRover (mecanum base, 5-DOF arm, wrist depth camera, 2D lidar, Jets
 spoken command, explores an arena, plans with a fine-tuned language model running on the robot, and carries the
 plan out with navigation and manipulation skills that verify their own results.
 
-KAIST EE405 Capstone Design, Fall 2026, Team 5. **Final demo: full score.**
+KAIST EE405 Electronics Design Lab: *AI for Robot Intelligence: Perception, Planning and Control*, Fall 2026.
+Team project (EE405 Team 5). I led the project and designed, built and tested the full system; all code in this
+repository was written by me ([Geniusexe1](https://github.com/Geniusexe1)). **Final demo: full score.**
+
+[![Final demo video: click to watch on YouTube](docs/media/demo_thumbnail.jpg)](https://youtu.be/aENl6vv12Lw)
+
+**▶ [Watch the full final demo on YouTube](https://youtu.be/aENl6vv12Lw)** (10 min, two synchronised camera angles,
+both tasks, including a failed grasp that the robot detects and recovers from) ·
+**[Presentation slides (PDF)](docs/EE405_Team5_Presentation.pdf)**
+
 The demonstrated state is tagged [`milestone-final-demo`](../../releases/tag/milestone-final-demo).
 
 ![Full mission on the real arena map](docs/media/mission_overview.gif)
@@ -134,6 +143,7 @@ poses and their reference scans with `ros2 run demo_mission zone_recorder` (or t
 
 ## Documentation
 
+- [Final demo video](https://youtu.be/aENl6vv12Lw) and the [presentation slides (PDF)](docs/EE405_Team5_Presentation.pdf).
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): system, state machine, planning, docking and panel diagrams.
 - [`docs/RESULTS.md`](docs/RESULTS.md): measured results with charts and before/after animations.
 - [`docs/urdf_viewer/`](docs/urdf_viewer/): interactive 3D viewer of the robot with twelve before/after scenes.

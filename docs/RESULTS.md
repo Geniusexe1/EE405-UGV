@@ -1,5 +1,7 @@
 # Results
 
+Full final demo on video: **[youtu.be/aENl6vv12Lw](https://youtu.be/aENl6vv12Lw)**.
+
 Measured results for each subsystem, with the figures and animations used in the final presentation. Every number
 comes from a script, a recording or the robot's logs; the method behind each is described in
 [PRESENTATION_NOTES.md](PRESENTATION_NOTES.md). Animations are rendered from the robot's URDF in the
