@@ -149,5 +149,5 @@ sequenceDiagram
   Arm->>Arm: choose one tool lean that reaches every pose of the move
   Arm->>Arm: grip near the top, move over the opening
   Arm->>Arm: lower 10–18 mm into the opening, release
-  Cam->>Cam: verify; if wedged, push the raised edge down, grip, lift, retry
+  Cam->>Cam: verify, and if wedged push the raised edge down, grip, lift and retry
 ```

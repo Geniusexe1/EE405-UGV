@@ -23,8 +23,8 @@ Skill API given to the LLM:
 - `say(text)`
 - `done()`
 
-Interfaces are defined in **[NODE_MAP.md](NODE_MAP.md)**; build against them so we can work in parallel.
-Everything we changed vs stock Hiwonder behaviour (speed cap, driver fix, Nav2 values, scan-match docking, system installs) is in **[VENDOR_CHANGES.md](VENDOR_CHANGES.md)**. Add a row there for every new vendor edit or behaviour change.
+Interfaces are defined in **[NODE_MAP.md](../NODE_MAP.md)**; build against them so we can work in parallel.
+Everything we changed vs stock Hiwonder behaviour (speed cap, driver fix, Nav2 values, scan-match docking, system installs) is in **[VENDOR_CHANGES.md](../VENDOR_CHANGES.md)**. Add a row there for every new vendor edit or behaviour change.
 
 ## Rules / decisions
 - **Online models: only Gemini Flash** (flash / flash-lite) is allowed.
