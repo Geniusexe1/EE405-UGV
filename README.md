@@ -41,31 +41,34 @@ and must:
 | Every skill verifies itself; failed steps trigger rescan and re-plan | graceful abort with a spoken reason |
 | Browser control panel on the laptop, 64 MB bridge on the robot | full visibility of a headless robot |
 
-![Rear obstacle sensing](docs/media/rear_sensing.gif)
+| Lidar only | Lidar + rear depth camera |
+|---|---|
+| <img src="docs/media/clips/scene1_before.gif" alt="Lidar only: obstacle behind not seen" width="100%"> | <img src="docs/media/clips/scene1_after.gif" alt="Rear depth camera marks the obstacle" width="100%"> |
+
+More figures and before/after animations for every subsystem: **[docs/RESULTS.md](docs/RESULTS.md)**.
 
 ## Architecture
 
+```mermaid
+flowchart LR
+  MIC[Laptop mic] -->|HTTP| ASR[asr_node<br/>whisper.cpp]
+  ASR --> MM[mission_manager]
+  MM -->|plan request| PL[llm_planner<br/>Qwen3-4B + validator]
+  WM[world_model] --> PL
+  MM -->|skill calls| SS[skill_server]
+  YOLO[YOLOv8-pose + colour] --> SS
+  VLM[Gemini VLM] --> WM
+  SS --> WM
+  SS --> NAV[Nav2: AMCL, MPPI,<br/>AxisAlignCritic]
+  SS --> ARM[arm IK + calibration]
+  DO[rear depth cloud] --> NAV
+  NAV --> WL[wheel_limiter] --> BASE[mecanum base]
+  MM --> TTS[tts_node<br/>piper] -->|HTTP| SPK[Laptop speaker]
+  PANEL[Laptop control panel] <-->|HTTP| BR[panel_bridge] --- MM
 ```
- Laptop (no ROS)                         Robot: Jetson Orin Nano, ROS 2 Humble
- ───────────────                         ────────────────────────────────────────────────────────────
- microphone ──HTTP──▶ asr_node (whisper.cpp) ──▶ mission_manager (state machine) ──▶ tts_node (piper) ──HTTP──▶ speaker
-                                                   │            ▲
-                                       plan request│            │ world model
-                                                   ▼            │
-                                        llm_planner        world_model_node ◀── vlm_detector (Gemini: pictures, button, hole)
-                              (rules → Qwen3-4B → validator)        ▲
-                                                   │ skill calls    └── yolo_pose_node (YOLOv8-pose cubes + colour vote)
-                                                   ▼
-                                        skill_server: goto · scan_zone · pick · place_on · press_button · stop · arm_calib
-                                           │                         │
-                                           ▼                         ▼
-                        Nav2 (AMCL, MPPI + AxisAlignCritic,     arm IK + calibration map ─▶ servos
-                        costmaps: map + lidar + rear depth)
-                                           │
-                                           ▼
-                                      wheel_limiter ─▶ mecanum base
- control panel ◀──HTTP :8770──▶ panel_bridge (status, logs, camera, map, bring-up, stop, teleop)
-```
+
+Detailed diagrams (state machine, planning pipeline, docking, control panel, diagnosis and insertion sequences):
+**[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
 Design principles:
 
@@ -88,7 +91,7 @@ Design principles:
 | [`LLM_Planning/`](LLM_Planning/) | Earlier lab: Gemini planner with plan parsing and validation |
 | [`NODE_MAP.md`](NODE_MAP.md) | Every node, topic and service, with message formats |
 | [`VENDOR_CHANGES.md`](VENDOR_CHANGES.md) | Every deviation from stock JetRover behaviour, with rationale and rollback |
-| [`docs/`](docs/) | Presentation notes with measurements, the full development log, media |
+| [`docs/`](docs/) | Architecture diagrams, results with figures and animations, presentation notes, development log, 3D viewer |
 
 ## Running it
 
@@ -131,6 +134,9 @@ poses and their reference scans with `ros2 run demo_mission zone_recorder` (or t
 
 ## Documentation
 
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): system, state machine, planning, docking and panel diagrams.
+- [`docs/RESULTS.md`](docs/RESULTS.md): measured results with charts and before/after animations.
+- [`docs/urdf_viewer/`](docs/urdf_viewer/): interactive 3D viewer of the robot with twelve before/after scenes.
 - [`docs/PRESENTATION_NOTES.md`](docs/PRESENTATION_NOTES.md): each subsystem's problem, measurement, fix and numbers.
 - [`docs/DEVELOPMENT_LOG.md`](docs/DEVELOPMENT_LOG.md): the dated engineering log kept throughout the project.
 - [`VENDOR_CHANGES.md`](VENDOR_CHANGES.md) and [`NODE_MAP.md`](NODE_MAP.md): platform changes and interfaces.

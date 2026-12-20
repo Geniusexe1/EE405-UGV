@@ -1,0 +1,1001 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JetRover Before / After</title>
+<style>
+:root{
+  --bg:#12161b; --panel:rgba(22,27,33,.86); --panel2:#1a2027; --text:#e9eef3; --muted:#92a0ae; --line:rgba(255,255,255,.09);
+  --bad:#ff6b6b; --good:#2fd9ae; --amber:#ffb84d; --accent:#6ea8ff; --shadow:0 10px 30px rgba(0,0,0,.35);
+}
+:root[data-theme="light"]{
+  --bg:#eef1f5; --panel:rgba(255,255,255,.9); --panel2:#ffffff; --text:#1b2430; --muted:#5d6a78; --line:rgba(20,30,45,.12);
+  --bad:#d6403f; --good:#0f9b78; --amber:#c97a00; --accent:#2563eb; --shadow:0 10px 30px rgba(30,45,70,.16);
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:14px/1.45 Inter,"Segoe UI",system-ui,sans-serif;overflow:hidden}
+#app{display:flex;height:100%}
+#side{width:290px;flex:none;background:var(--panel2);border-right:1px solid var(--line);padding:18px 14px;display:flex;flex-direction:column;gap:6px;overflow:auto;z-index:5}
+#side h1{font-size:15px;margin:0 6px 2px;letter-spacing:.02em}
+#side .sub{margin:0 6px 12px;color:var(--muted);font-size:12px}
+.sc{display:flex;gap:11px;align-items:flex-start;text-align:left;padding:10px 10px;border-radius:12px;border:1px solid transparent;background:transparent;color:var(--text);cursor:pointer;font:inherit}
+.sc:hover{background:var(--line)}
+.sc.on{background:color-mix(in srgb,var(--accent) 14%,transparent);border-color:color-mix(in srgb,var(--accent) 45%,transparent)}
+.sc .n{flex:none;width:26px;height:26px;border-radius:8px;background:var(--line);display:grid;place-items:center;font-weight:700;font-size:13px}
+.sc.on .n{background:var(--accent);color:#fff}
+.sc b{display:block;font-size:13.5px;font-weight:650}
+.sc span{display:block;color:var(--muted);font-size:12px;margin-top:1px}
+#side .keys{margin-top:auto;color:var(--muted);font-size:11.5px;line-height:1.7;padding:10px 6px 0;border-top:1px solid var(--line)}
+kbd{background:var(--line);border-radius:5px;padding:0 5px;font:600 11px ui-monospace,Consolas,monospace}
+#main{position:relative;flex:1;min-width:0}
+#view{position:absolute;inset:0}
+#view canvas{display:block}
+#labels{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+#top{position:absolute;top:16px;left:0;right:0;display:flex;justify-content:center;align-items:center;gap:14px;pointer-events:none;z-index:4}
+#top>*{pointer-events:auto}
+.seg{display:flex;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:4px;box-shadow:var(--shadow);backdrop-filter:blur(8px)}
+.seg button{border:0;background:transparent;color:var(--muted);font:700 15px/1 inherit;letter-spacing:.12em;padding:13px 30px;border-radius:10px;cursor:pointer;font-family:inherit}
+.seg button.on[data-m="before"]{background:var(--bad);color:#fff}
+.seg button.on[data-m="after"]{background:var(--good);color:#fff}
+.tools{position:absolute;right:16px;top:16px;display:flex;gap:8px;z-index:4}
+.btn{background:var(--panel);border:1px solid var(--line);color:var(--text);border-radius:11px;padding:9px 13px;cursor:pointer;font:600 13px inherit;font-family:inherit;box-shadow:var(--shadow);backdrop-filter:blur(8px)}
+.btn:hover{border-color:var(--accent)}
+#cap{position:absolute;left:22px;bottom:22px;width:min(660px,calc(100% - 44px));background:var(--panel);border:1px solid var(--line);border-left:5px solid var(--bad);border-radius:14px;padding:16px 20px 12px;box-shadow:var(--shadow);backdrop-filter:blur(10px);z-index:3;display:flex;gap:22px;align-items:stretch}
+#cap.after{border-left-color:var(--good)}
+#cap .txt{flex:1;min-width:0}
+#cap .chip{display:inline-block;font:800 11px/1 inherit;letter-spacing:.14em;padding:5px 8px;border-radius:6px;color:#fff;background:var(--bad);margin-bottom:8px}
+#cap.after .chip{background:var(--good)}
+#cap h2{margin:0 0 5px;font-size:17px;font-weight:700}
+#cap p{margin:0 0 3px;font-size:13.5px;color:var(--text);opacity:.92}
+#cap .foot{margin-top:7px;font-size:11px;color:var(--muted);font-style:italic}
+#cap .key{flex:none;min-width:230px;text-align:right;display:flex;flex-direction:column;justify-content:center;border-left:1px solid var(--line);padding-left:20px}
+#cap .key .v{font-size:36px;font-weight:800;line-height:1.05;color:var(--bad);letter-spacing:-.01em;white-space:nowrap}
+#cap.after .key .v{color:var(--good)}
+#cap .key .l{font-size:11.5px;color:var(--muted);margin-top:4px;max-width:190px;align-self:flex-end}
+.tag{font:600 12px/1.2 Inter,"Segoe UI",system-ui,sans-serif;padding:4px 9px;border-radius:999px;background:var(--panel);color:var(--text);border:1px solid var(--line);white-space:nowrap;box-shadow:0 3px 10px rgba(0,0,0,.18);margin-top:-6px}
+.tag.bad{border-color:var(--bad);color:var(--bad)}
+.tag.good{border-color:var(--good);color:var(--good)}
+.tag.amber{border-color:var(--amber);color:var(--amber)}
+.tag.solid.bad{background:var(--bad);color:#fff}
+.tag.solid.good{background:var(--good);color:#fff}
+.tag.big{font-size:15px;padding:5px 12px}
+.tag.dim{opacity:.85;font-weight:500}
+body.still #side,body.still #top,body.still .tools{display:none}
+body.clean #side,body.clean #top,body.clean .tools,body.clean #cap,body.clean #load{display:none}
+body.clean .tag{font-size:max(13px,.85vw);padding:5px 11px}
+:root:not([data-theme="light"]) .tag.solid{color:#0a1014}
+:root:not([data-theme="light"]) .tag.solid.bad{color:#1c0707}
+body.clean .tag.big{font-size:max(15px,1.15vw)}
+body.single .seg{opacity:.35;pointer-events:none}
+body.still #cap{left:48px;bottom:42px;width:860px}
+body.still #cap .key .v{font-size:44px}
+body.still #cap h2{font-size:20px}
+body.still #cap p{font-size:15px}
+#load{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);z-index:20;background:var(--bg);transition:opacity .4s}
+#load.hide{opacity:0;pointer-events:none}
+@media (max-width:1100px){#side{width:210px}.sc span{display:none}#cap{flex-direction:column;gap:8px}#cap .key{border:0;padding:0;text-align:left}}
+</style>
+</head>
+<body>
+<div id="app">
+  <aside id="side">
+    <h1>EE405 &middot; JetRover</h1>
+    <div class="sub">Problems we fixed &mdash; before / after</div>
+    <div id="list"></div>
+    <div class="keys"><kbd>1</kbd>&ndash;<kbd>9</kbd>, <kbd>0</kbd> <kbd>-</kbd> <kbd>=</kbd> scene 1&ndash;12 &nbsp; <kbd>B</kbd>/<kbd>A</kbd> before/after<br><kbd>Space</kbd> play/pause &nbsp; <kbd>R</kbd> reset camera<br><kbd>T</kbd> theme &nbsp; drag = orbit, wheel = zoom</div>
+  </aside>
+  <main id="main">
+    <div id="view"></div>
+    <div id="labels"></div>
+    <div id="top"><div class="seg"><button data-m="before">BEFORE</button><button data-m="after">AFTER</button></div></div>
+    <div class="tools"><button class="btn" id="bPlay">Pause</button><button class="btn" id="bCam">Reset view</button><button class="btn" id="bTheme">Light</button></div>
+    <div id="cap"><div class="txt"><span class="chip">BEFORE</span><h2></h2><div class="lines"></div><div class="foot"></div></div><div class="key"><div class="v"></div><div class="l"></div></div></div>
+    <div id="load">Loading robot model&hellip;</div>
+  </main>
+</div>
+
+<script type="importmap">
+{"imports":{
+ "three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+ "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+ "three/examples/jsm/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+ "urdf-loader":"https://cdn.jsdelivr.net/npm/urdf-loader@0.12.1/src/URDFLoader.js"
+}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {CSS2DRenderer, CSS2DObject} from 'three/addons/renderers/CSS2DRenderer.js';
+import {Line2} from 'three/addons/lines/Line2.js';
+import {LineMaterial} from 'three/addons/lines/LineMaterial.js';
+import {LineGeometry} from 'three/addons/lines/LineGeometry.js';
+import URDFLoader from 'urdf-loader';
+
+THREE.Object3D.DEFAULT_UP.set(0,0,1);
+const D2R=Math.PI/180;
+const clamp01=x=>Math.max(0,Math.min(1,x));
+const ease=x=>{x=clamp01(x);return x*x*(3-2*x);};
+const lerp=(a,b,k)=>a+(b-a)*k;
+const prog=(t,a,b)=>clamp01((t-a)/(b-a));
+const lerpQ=(a,b,k)=>a.map((v,i)=>lerp(v,b[i]??0,k));
+
+// ---------- URL params ----------
+const P=new URLSearchParams(location.search);
+const CLIP=P.get('clip')==='1', CLEAN=P.get('clean')==='1';
+const STILL=P.get('still')==='1'||CLIP;
+let theme=(P.get('theme')==='light'&&!CLEAN)?'light':'dark';
+let mode=P.get('mode')==='after'?'after':'before';
+let sceneIdx=Math.min(11,Math.max(0,(parseInt(P.get('scene')||'1')||1)-1));
+if(STILL) document.body.classList.add('still');
+if(CLEAN) document.body.classList.add('clean');
+
+// ---------- renderer ----------
+const view=document.getElementById('view');
+const renderer=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});
+renderer.setPixelRatio(STILL?1:Math.min(window.devicePixelRatio||1,2));
+renderer.shadowMap.enabled=true; renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.toneMapping=THREE.ACESFilmicToneMapping; renderer.toneMappingExposure=1.05;
+renderer.outputColorSpace=THREE.SRGBColorSpace;
+view.appendChild(renderer.domElement);
+renderer.domElement.addEventListener('webglcontextlost',()=>{window.__lost=true;});
+const labelR=new CSS2DRenderer({element:document.getElementById('labels')});
+const scene=new THREE.Scene();
+const camera=new THREE.PerspectiveCamera(38,1,0.02,60); camera.up.set(0,0,1);
+const controls=new OrbitControls(camera,renderer.domElement);
+controls.enableDamping=true; controls.dampingFactor=.08; controls.maxPolarAngle=Math.PI*0.495; controls.minDistance=.35; controls.maxDistance=12;
+
+// lights
+const hemi=new THREE.HemisphereLight(0xffffff,0x556070,.95); hemi.position.set(0,0,1); scene.add(hemi);
+const sun=new THREE.DirectionalLight(0xffffff,2.1); sun.position.set(2.2,-2.8,4.5);
+sun.castShadow=true; sun.shadow.mapSize.set(STILL?2048:4096,STILL?2048:4096); sun.shadow.bias=-0.0004; sun.shadow.normalBias=0.01;
+Object.assign(sun.shadow.camera,{left:-3.2,right:3.2,top:3.2,bottom:-3.2,near:.5,far:14}); sun.shadow.radius=5;
+scene.add(sun); scene.add(sun.target); sun.target.position.set(.8,0,0);
+const fill=new THREE.DirectionalLight(0xbfd4ff,.5); fill.position.set(-3,3,2); scene.add(fill);
+
+// floor + grid
+const floor=new THREE.Mesh(new THREE.CircleGeometry(30,64),new THREE.MeshStandardMaterial({roughness:.95,metalness:0}));
+floor.receiveShadow=true; scene.add(floor);
+let grid=null;
+const THEMES={
+ dark:{bg:0x12161b,floor:0x1d242c,grid:[0x3b4652,0x2a333d],bad:0xff6b6b,good:0x2fd9ae,amber:0xffb84d,neu:0xa9b8c8,obst:0x8794a3,wall:0x56626f,fanOp:.2,sunI:2.1},
+ light:{bg:0xeef1f5,floor:0xe2e7ec,grid:[0xb4bec9,0xcdd5dd],bad:0xd6403f,good:0x0f9b78,amber:0xd98200,neu:0x586675,obst:0x7a8795,wall:0x9aa5b1,fanOp:.28,sunI:2.3}
+};
+let PAL=THEMES[theme];
+function applyTheme(){
+  PAL=THEMES[theme];
+  document.documentElement.dataset.theme=theme;
+  scene.background=new THREE.Color(PAL.bg); scene.fog=new THREE.Fog(PAL.bg,4,13);
+  floor.material.color.set(PAL.floor); sun.intensity=PAL.sunI;
+  if(grid){scene.remove(grid);grid.geometry.dispose();}
+  grid=new THREE.GridHelper(10,100,PAL.grid[0],PAL.grid[1]); grid.rotation.x=Math.PI/2; grid.position.set(.8,0,.001);
+  grid.material.transparent=true; grid.material.opacity=.55; grid.material.depthWrite=false; scene.add(grid);
+  document.getElementById('bTheme').textContent=theme==='dark'?'Light':'Dark';
+}
+
+// ---------- overlay helpers ----------
+let stage=new THREE.Group(); scene.add(stage);
+let rigOv=null; let labels=[]; let lineMats=[]; let animCbs=[];
+const rig=new THREE.Group(); scene.add(rig);
+const ghostRig=new THREE.Group(); scene.add(ghostRig);
+const col=c=>new THREE.Color(c);
+function lbl(text,cls,pos,parent){
+  const d=document.createElement('div'); d.className='tag '+(cls||''); d.innerHTML=text;
+  const o=new CSS2DObject(d); Object.defineProperty(d.style,'display',{set(v){o.visible=(v!=='none');},get(){return o.visible?'':'none';},configurable:true}); o.position.set(...pos); (parent||stage).add(o); labels.push(o); return o;
+}
+function fat(pts,color,w=3,o={}){
+  const g=new LineGeometry(); g.setPositions(pts.flat());
+  const m=new LineMaterial({color:col(color),linewidth:w,transparent:true,opacity:o.opacity??1,dashed:!!o.dashed,dashSize:o.dash??.05,gapSize:o.gap??.035,depthWrite:false});
+  m.resolution.set(view.clientWidth,view.clientHeight); lineMats.push(m);
+  const l=new Line2(g,m); if(o.dashed) l.computeLineDistances(); l.renderOrder=5; (o.parent||stage).add(l); return l;
+}
+function setLine(l,pts){ l.geometry.setPositions(pts.flat()); if(l.material.dashed) l.computeLineDistances(); }
+function ovMat(color,op,extra){return new THREE.MeshBasicMaterial(Object.assign({color:col(color),transparent:true,opacity:op,depthWrite:false,side:THREE.DoubleSide},extra||{}));}
+function sector(r,a0,a1,color,op,z,parent,pos){
+  const m=new THREE.Mesh(new THREE.CircleGeometry(r,128,a0,a1-a0),ovMat(color,op)); m.position.set(pos?.[0]||0,pos?.[1]||0,z); m.renderOrder=2; (parent||stage).add(m); return m;
+}
+function arcPts(r,a0,a1,z,n=64){const p=[];for(let i=0;i<=n;i++){const a=lerp(a0,a1,i/n);p.push([r*Math.cos(a),r*Math.sin(a),z]);}return p;}
+function lit(color,o={}){return new THREE.MeshStandardMaterial(Object.assign({color:col(color),roughness:.6,metalness:.05},o));}
+function box(sx,sy,sz,mat,pos,parent){
+  const m=new THREE.Mesh(new THREE.BoxGeometry(sx,sy,sz),mat); m.position.set(...pos); m.castShadow=true; m.receiveShadow=true; (parent||stage).add(m); return m;
+}
+function dot(r,color,pos,parent,op=1){const m=new THREE.Mesh(new THREE.SphereGeometry(r,16,12),ovMat(color,op)); m.position.set(...pos); (parent||stage).add(m); return m;}
+function disc(){const c=document.createElement('canvas');c.width=c.height=64;const x=c.getContext('2d');x.fillStyle='#fff';x.beginPath();x.arc(32,32,30,0,7);x.fill();return new THREE.CanvasTexture(c);}
+const DISC=disc();
+function points(n,color,size){
+  const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(n*3),3));
+  const m=new THREE.Points(g,new THREE.PointsMaterial({color:col(color),size,sizeAttenuation:true,map:DISC,alphaTest:.4,transparent:true,depthWrite:false}));
+  m.frustumCulled=false; m.renderOrder=6; m.material.depthTest=false; stage.add(m); return m;
+}
+// thin 3D wedge/pyramid slice: apex at origin, +x forward
+function slice(rng,hHalfDeg,elLoDeg,elHiDeg,color,op){
+  const c=[];for(const az of [-hHalfDeg,hHalfDeg])for(const el of (az<0?[elLoDeg,elHiDeg]:[elHiDeg,elLoDeg])){
+    const a=az*D2R,e=el*D2R;c.push([rng*Math.cos(e)*Math.cos(a),rng*Math.cos(e)*Math.sin(a),rng*Math.sin(e)]);}
+  const v=[],A=[0,0,0];
+  for(let i=0;i<4;i++){v.push(...A,...c[i],...c[(i+1)%4]);}
+  v.push(...c[0],...c[1],...c[2],...c[0],...c[2],...c[3]);
+  const g=new THREE.BufferGeometry(); g.setAttribute('position',new THREE.Float32BufferAttribute(v,3));
+  const m=new THREE.Mesh(g,ovMat(color,op)); m.renderOrder=3;
+  const g2=new THREE.Group(); g2.add(m);
+  const edges=[[A,c[0]],[A,c[1]],[A,c[2]],[A,c[3]],[c[0],c[1]],[c[1],c[2]],[c[2],c[3]],[c[3],c[0]]];
+  edges.forEach(e=>fat(e,color,1.6,{parent:g2,opacity:.9}));
+  return g2;
+}
+function clearStage(){
+  labels.forEach(l=>{l.element.remove();}); labels=[]; animCbs=[];
+  stage.traverse(o=>{if(o.geometry)o.geometry.dispose(); if(o.material){(Array.isArray(o.material)?o.material:[o.material]).forEach(m=>{if(m.map&&m.map!==DISC)m.map.dispose();m.dispose();});}});
+  scene.remove(stage); stage=new THREE.Group(); scene.add(stage);
+  if(rigOv){rig.remove(rigOv);rigOv.traverse(o=>{if(o.geometry)o.geometry.dispose();if(o.material)o.material.dispose?.();}); rigOv.traverse(o=>{if(o.isCSS2DObject)o.element.remove();});}
+  rigOv=new THREE.Group(); rig.add(rigOv); lineMats=[]; attached.splice(0).forEach(g=>{g.parent&&g.parent.remove(g);});
+}
+
+// ---------- robot ----------
+let robot=null, ghost=null;
+const NAV=[0,105,-120,15,0,0];      // travel pose: wrist camera faces backward (alpha = j2+j3+j4 = 0)
+const READY=[0,40,70,0,0,10];       // working pose, arm out front, camera not looking back
+const GRIP_OPEN=36, GRIP_HOLD=11, GRIP_SHUT=1;
+const NON_ARM=new Set(['base_link','lidar_link','imu_link','back_shell_black_link','back_shell_green_link','wheel_left_front_link','wheel_left_back_link','wheel_right_front_link','wheel_right_back_link']);
+function setArm(rb,q){['joint1','joint2','joint3','joint4','joint5'].forEach((j,i)=>rb.setJointValue(j,q[i]*D2R)); rb.setJointValue('r_joint',(q[5]??0)*D2R);}
+function place(x,y,yaw){rig.position.set(x,y,0);rig.rotation.z=yaw;ghostRig.position.copy(rig.position);ghostRig.rotation.z=yaw;rig.updateMatrixWorld(true);ghostRig.updateMatrixWorld(true);}
+function frame(rb,name){return rb.links[name]||rb.frames[name];}
+function wpos(rb,name,out){const o=out||new THREE.Vector3();frame(rb,name).getWorldPosition(o);return o;}
+function wquat(rb,name,out){const o=out||new THREE.Quaternion();frame(rb,name).getWorldQuaternion(o);return o;}
+const J2={x:0.02513,z:0.22735},L2=0.12942,L3=0.12944,LT=0.1675;
+function ik(x,z,alphaDeg){ // planar elbow-up IK in the arm plane (joint1 = 0). alpha = tool angle from vertical-up (180 = pointing down)
+  const a=alphaDeg*D2R,wx=x-LT*Math.sin(a)-J2.x,wz=z-LT*Math.cos(a)-J2.z;
+  let c=(wx*wx+wz*wz-L2*L2-L3*L3)/(2*L2*L3); c=Math.max(-1,Math.min(1,c));
+  const j3=Math.acos(c),j2=Math.atan2(wx,wz)-Math.atan2(L3*Math.sin(j3),L2+L3*c);
+  return [0,j2/D2R,j3/D2R,(a-j2-j3)/D2R,0];
+}
+function makeGhostMaterial(){return new THREE.MeshBasicMaterial({color:col(PAL.amber),transparent:true,opacity:.16,depthWrite:false});}
+function prepRobotMaterials(rb,ghostMode){
+  rb.traverse(o=>{
+    if(!o.isMesh)return; o.frustumCulled=false;
+    if(ghostMode){
+      let p=o.parent; while(p&&!p.isURDFLink)p=p.parent;
+      if(p&&NON_ARM.has(p.name)){o.visible=false;return;}
+      o.material=makeGhostMaterial(); o.renderOrder=4; o.castShadow=false; const eg=new THREE.LineSegments(new THREE.EdgesGeometry(o.geometry,28),new THREE.LineBasicMaterial({color:col(PAL.amber),transparent:true,opacity:.85,depthWrite:false})); eg.renderOrder=4; o.add(eg); return;
+    }
+    const m=o.material; o.material=new THREE.MeshStandardMaterial({color:m.color?m.color.clone():0xaaaaaa,roughness:.5,metalness:.12});
+    o.castShadow=true; o.receiveShadow=true;
+  });
+}
+function loadRobot(manager){
+  return new Promise(res=>{
+    const mk=(cb)=>{const L=new URDFLoader(manager); L.packages={'jetrover_discription':'../../manipulation_experiment/resources/jetrover_description'}; L.load('../../manipulation_experiment/resources/jetrover_description/urdf/jetrover.urdf',cb);};
+    mk(r=>{robot=r;rig.add(r);mk(g=>{ghost=g;ghostRig.add(g);res();});});
+  });
+}
+
+// ---------- scene definitions ----------
+const SC=[];
+const camPos={}; // per-scene default camera
+
+// ===== Scene 1: rear blind spot =====
+SC.push({name:'Rear blind spot',sub:'Wrist camera looks back',cam:{p:[-2.2,-2.0,1.25],t:[-.4,0,.12]},
+ cap:{
+  before:{h:'Rear blind spot',l:['Lidar sees only the front 210°. The arm column blocks the rear 150°, so an obstacle behind the robot is invisible to the costmap.'],k:'210°',kl:'lidar coverage, front only (rear 150° dark)'},
+  after:{h:'Travel pose: wrist camera faces backward',l:['Lidar: 210° front only (arm column blocks the rear).','Travel pose turns the wrist camera backward: +83° rear coverage, fused with lidar + saved map in the costmap.'],k:'+83°',kl:'rear coverage from the wrist depth camera'}},
+ foot:'Ranges drawn at ~1.5 m. Obstacle position and cell sizes are illustrative.',
+ dur:{before:9,after:9}, still:{before:4,after:6.5},
+ build(){
+  place(0,0,0);
+  const lz=.157, LP=[.09,0,lz];
+  // lidar fan (front 210°)
+  const fan=sector(1.5,-105*D2R,105*D2R,PAL.amber,PAL.fanOp,lz,stage,[LP[0],0]);
+  fat([[LP[0],0,lz],...arcPts(1.5,-105*D2R,105*D2R,lz).map(p=>[p[0]+LP[0],p[1],lz]),[LP[0],0,lz]],PAL.amber,2.4);
+  // blind wedge
+  const dark=sector(1.5,105*D2R,255*D2R,theme==='dark'?0x000000:0x40485a,theme==='dark'?.5:.22,lz,stage,[LP[0],0]);
+  fat([[LP[0],0,lz],...arcPts(1.5,105*D2R,255*D2R,lz).map(p=>[p[0]+LP[0],p[1],lz]),[LP[0],0,lz]],PAL.bad,1.8,{dashed:true,opacity:.9});
+  lbl('lidar FOV 210°','amber',[1.15,.95,lz+.05]);
+  const blindL=lbl('rear blind sector 150°','bad solid',[-.75,-.85,lz+.05]);
+  // sweeping beam
+  const beam=fat([[LP[0],0,lz],[LP[0]+1.5,0,lz]],PAL.amber,3,{opacity:.95});
+  // obstacle
+  const obMat=lit(PAL.bad,{transparent:true,opacity:.9});
+  const ob=box(.28,.28,.30,obMat,[-1.05,.1,.15]);
+  const obL=lbl('obstacle: not seen','bad solid',[-1.05,.1,.45]);
+  const obLA=lbl('obstacle: in costmap','good solid',[-1.05,.1,.45]);
+  // rear camera slice (after)
+  const sl=slice(1.5,41.5,-3,6,PAL.good,.2); stage.add(sl);
+  const slL=lbl('rear depth camera 83°','good',[-1.45,-.75,.3]);
+  // costmap patch
+  const cv=document.createElement('canvas'); cv.width=34*12; cv.height=56*12; const cx=cv.getContext('2d');
+  const tex=new THREE.CanvasTexture(cv); tex.minFilter=THREE.LinearFilter;
+  const patch=new THREE.Mesh(new THREE.PlaneGeometry(1.7,2.8),new THREE.MeshBasicMaterial({map:tex,transparent:true,depthWrite:false}));
+  patch.position.set(-.75,0,.004); patch.renderOrder=1; stage.add(patch);
+  const apex=[.067,0]; // camera x in nav pose
+  function paint(known){
+    cx.clearRect(0,0,cv.width,cv.height); const C=12;
+    const toCell=(x,y)=>[(x-(-1.6))/.05,(1.4-y)/.05];
+    for(let i=0;i<34;i++)for(let j=0;j<56;j++){
+      const x=-1.6+(i+.5)*.05,y=1.4-(j+.5)*.05; const dx=x-apex[0],dy=y-apex[1];
+      const r=Math.hypot(dx,dy),ang=Math.atan2(dy,dx),dA=Math.abs(Math.abs(ang)-Math.PI);
+      let f=null;
+      if(known){
+        if(dx<-.12&&r<1.5&&dA<41.5*D2R)f=theme==='dark'?'rgba(47,217,174,.20)':'rgba(15,155,120,.22)';
+        const ox=Math.abs(x+1.05),oy=Math.abs(y-.1);
+        if(ox<.15&&oy<.15)f='rgba(255,90,90,.95)'; else if(ox<.30&&oy<.30)f='rgba(255,170,60,.45)';
+      } else f=theme==='dark'?'rgba(150,160,175,.10)':'rgba(70,85,105,.12)';
+      if(f){cx.fillStyle=f;cx.fillRect(i*C,j*C,C-1,C-1);}
+    }
+    tex.needsUpdate=true;
+  }
+  let painted=null;
+  const costL=lbl('costmap: rear unknown','dim',[-1.0,1.45,.02]);
+  const costLA=lbl('costmap: rear observed','good dim',[-1.0,1.45,.02]);
+  return {update(t,m){
+    const after=m==='after';
+    if(painted!==m){paint(after);painted=m;}
+    // arm
+    const k=after?ease(prog(t,.8,3.6)):0;
+    setArm(robot,lerpQ(READY,NAV,k)); rig.updateMatrixWorld(true);
+    // beam sweep within front 210
+    const a=Math.sin(t*1.6)*105*D2R; setLine(beam,[[LP[0],0,lz],[LP[0]+1.5*Math.cos(a),1.5*Math.sin(a),lz]]);
+    // visibility
+    obMat.color.set(after?PAL.amber:PAL.bad);
+    obL.element.style.display=after?'none':''; obLA.element.style.display=after?'':'none';
+    costL.element.style.display=after?'none':''; costLA.element.style.display=after?'':'none';
+    sl.visible=after&&k>.99; slL.element.style.display=sl.visible?'':'none'; patch.visible=true;
+    blindL.element.style.display=after&&k>.99?'none':'';
+    const cp=wpos(robot,'depth_cam_frame'); sl.position.set(cp.x,0,cp.z); sl.rotation.z=Math.PI;
+  }};
+ }});
+
+// ===== Scene 2: holonomic motion =====
+const arenaState={img:null};
+SC.push({name:'Holonomic motion',sub:'Axis-aligned strafing, 2.5× faster',cam:{p:[2.7,-2.8,2.3],t:[1.0,-.35,0]},
+ cap:{
+  before:{h:'Diagonal driving, vendor speed cap',l:['Mecanum base moves diagonally with a fixed heading. Diagonal motion reaches only 0.38 m/s vs 0.54 m/s along an axis, and the vendor config caps speed at 0.2 m/s.'],k:'0.2 m/s',kl:'vendor speed cap'},
+  after:{h:'Align an axis with the path, then strafe',l:['AxisAlignCritic turns the robot (≤45°) so one of its four axes lines up with the path; it then drives or strafes along that axis.','wheel_limiter caps each wheel at 0.52 m/s.'],k:'0.5 m/s',kl:'2.5× faster than the 0.2 m/s cap'}},
+ foot:'Path and arena illustrative (floor/walls from arena.pgm). Playback in real time at the stated speeds.',
+ dur:{before:12.5,after:7.5}, still:{before:7,after:4.4},
+ build(token){
+  const P0=[.9,-1.4],P1=[1.75,-.78],P2=[1.16,.03];
+  const a1=Math.atan2(P1[1]-P0[1],P1[0]-P0[0]); const L1=Math.hypot(P1[0]-P0[0],P1[1]-P0[1]); const L2_=Math.hypot(P2[0]-P1[0],P2[1]-P1[1]);
+  // arena floor + walls from map
+  const MX=-0.424,MY=-1.92,RES=.05,W=52,H=76;
+  const plane=new THREE.Mesh(new THREE.PlaneGeometry(W*RES,H*RES),new THREE.MeshBasicMaterial({transparent:true,depthWrite:false}));
+  plane.position.set(MX+W*RES/2,MY+H*RES/2,.003); plane.renderOrder=0; stage.add(plane);
+  const ic=document.createElement('canvas'); ic.width=W; ic.height=H;
+  function paintArena(){
+    const im=arenaState.img; const c=ic.getContext('2d'); c.drawImage(im,0,0); const d=c.getImageData(0,0,W,H); const px=d.data;
+    const fr=theme==='dark'?[38,48,60,255]:[246,248,250,255];
+    const walls=[];
+    for(let y=0;y<H;y++)for(let x=0;x<W;x++){const i=(y*W+x)*4,v=px[i];let o;
+      if(v>=250){o=fr;} else if(v<=5){o=[0,0,0,0];walls.push([x,y]);} else o=[0,0,0,0];
+      px[i]=o[0];px[i+1]=o[1];px[i+2]=o[2];px[i+3]=o[3];}
+    c.putImageData(d,0,0); const tx=new THREE.CanvasTexture(ic); tx.magFilter=THREE.NearestFilter; tx.minFilter=THREE.NearestFilter; tx.colorSpace=THREE.SRGBColorSpace;
+    plane.material.map=tx; plane.material.needsUpdate=true;
+    const inst=new THREE.InstancedMesh(new THREE.BoxGeometry(RES,RES,.12),lit(PAL.wall),walls.length); inst.castShadow=true; inst.receiveShadow=true;
+    const m4=new THREE.Matrix4(); walls.forEach(([x,y],i)=>{m4.setPosition(MX+(x+.5)*RES,MY+(H-y-.5)*RES,.06);inst.setMatrixAt(i,m4);});
+    if(token===sceneToken)stage.add(inst);
+  }
+  if(arenaState.img) paintArena(); else {const im=new Image(); im.onload=()=>{arenaState.img=im; if(token===sceneToken)paintArena();}; im.src='assets/arena.png';}
+  // markers
+  dot(.035,PAL.neu,[P0[0],P0[1],.01]); dot(.035,PAL.neu,[P2[0],P2[1],.01]); dot(.03,PAL.neu,[P1[0],P1[1],.01]);
+  lbl('start','dim',[P0[0],P0[1]-.15,.02]); lbl('goal','dim',[P2[0],P2[1]+.15,.02]);
+  const pathB=fat([[P0[0],P0[1],.02],[P1[0],P1[1],.02],[P2[0],P2[1],.02]],PAL.bad,3,{dashed:true,opacity:.95});
+  const pathA=fat([[P0[0],P0[1],.02],[P1[0],P1[1],.02],[P2[0],P2[1],.02]],PAL.good,3.5,{opacity:.95});
+  // robot axes cross (on robot)
+  const axA=fat([[-.34,0,.02],[.34,0,.02]],PAL.amber,2,{parent:rigOv,opacity:.9}); const axB=fat([[0,-.34,.02],[0,.34,.02]],PAL.amber,2,{parent:rigOv,opacity:.9});
+  const tB=lbl('diagonal: 0.38 m/s<br>axis: 0.54 m/s','amber',[1.62,-1.12,.03]);
+  const tA=lbl('wheel_limiter · 0.52 m/s / wheel','good',[1.62,-1.12,.03]);
+  const speed=lbl('0.00 m/s','solid big',[0,0,.55]);
+  const turnL=lbl('turn ≤45°, axis aligned','good',[P0[0]-.3,P0[1]+.05,.45]);
+  const strafeL=lbl('strafe','good',[(P1[0]+P2[0])/2+.35,(P1[1]+P2[1])/2,.3]);
+  const capL=lbl('vendor cap 0.2 m/s','bad',[(P0[0]+P1[0])/2-.3,(P0[1]+P1[1])/2+.25,.3]);
+  return {update(t,m){
+    const after=m==='after';
+    setArm(robot,NAV);
+    pathB.visible=!after; pathA.visible=after; tB.element.style.display=after?'none':''; tA.element.style.display=after?'':'none';
+    capL.element.style.display=after?'none':''; turnL.element.style.display=strafeL.element.style.display='none';
+    let x,y,yaw,v=0;
+    if(!after){
+      const vs=.2,tt=Math.max(0,t-.5)*vs; yaw=0;
+      const s=Math.min(tt,L1+L2_);
+      if(s<L1){x=lerp(P0[0],P1[0],s/L1);y=lerp(P0[1],P1[1],s/L1);} else{const u=(s-L1)/L2_;x=lerp(P1[0],P2[0],u);y=lerp(P1[1],P2[1],u);}
+      v=(t>.5&&s<L1+L2_)?vs:0;
+    } else {
+      const vs=.5; const tr=prog(t,.4,1.2); yaw=a1*ease(tr);
+      const tt=Math.max(0,t-1.2)*vs; const s=Math.min(tt,L1+L2_);
+      if(s<L1){x=lerp(P0[0],P1[0],s/L1);y=lerp(P0[1],P1[1],s/L1);} else{const u=(s-L1)/L2_;x=lerp(P1[0],P2[0],u);y=lerp(P1[1],P2[1],u);}
+      v=(t>1.2&&s<L1+L2_)?vs:0;
+      turnL.element.style.display=(t>.3&&t<2.2)?'':'none'; strafeL.element.style.display=(s>=L1&&s<L1+L2_)?'':'none';
+    }
+    place(x,y,yaw);
+    speed.position.set(x,y,.5); speed.element.className='tag solid big '+(after?'good':'bad');
+    speed.element.textContent=v.toFixed(2)+' m/s';
+  }};
+ }});
+
+// ===== Scene 3: tight gap =====
+SC.push({name:'Tight gap',sub:'Align, then crawl straight through',cam:{p:[-.2,0,2.1],t:[.52,0,0]},
+ cap:{
+  before:{h:'Nav2 approaches the gap at an angle',l:['The 32 × 25 cm robot arrives diagonally at a 36 cm opening, its swept width exceeds the gap, and the planner gives up: “Optimizer failed to compute path”.'],k:'FAIL',kl:'clips the rim at ~30° approach'},
+  after:{h:'Stop, line up, creep straight through',l:['The robot stops ~50 cm before the gap, lines its narrow 25 cm axis up with the gap centre using lidar, then creeps straight through slowly.'],k:'~50 cm',kl:'stop distance before the gap'}},
+ foot:'Gap width, obstacles and approach path illustrative. Footprint 32 × 25 cm as measured.',
+ dur:{before:9,after:12}, still:{before:7,after:5.8},
+ build(){
+  const GAP=.36,FACE=.85,DEPTH=.3,CY=GAP/2+.4;
+  const om=lit(PAL.obst);
+  const oA=box(DEPTH,.8,.22,om,[FACE+DEPTH/2,CY,.11]),oB=box(DEPTH,.8,.22,om,[FACE+DEPTH/2,-CY,.11]);
+  // gap dimension
+  fat([[FACE-.02,-GAP/2,.005],[FACE-.02,GAP/2,.005]],PAL.neu,2);
+  lbl('gap ≈ 36 cm','dim',[FACE+DEPTH+.22,0,.05]);
+  const S0=[-.6,-.9],GC=[1.0,0];
+  const dirA=Math.atan2(GC[1]-S0[1],GC[0]-S0[0]);
+  const hit=(x,y,yaw)=>{ // robot rect 0.32x0.25 vs two obstacle boxes
+    const c=Math.cos(yaw),s=Math.sin(yaw);
+    for(let i=-8;i<=8;i++)for(let j=-6;j<=6;j++){const lx=i/8*.16,ly=j/6*.125;const wx=x+lx*c-ly*s,wy=y+lx*s+ly*c;
+      if(wx>FACE&&wx<FACE+DEPTH&&Math.abs(wy)>GAP/2)return true;}return false;};
+  const dirv=[Math.cos(dirA),Math.sin(dirA)]; let sHit=0; for(let s=0;s<3;s+=.004){if(hit(S0[0]+dirv[0]*s,S0[1]+dirv[1]*s,dirA)){sHit=s;break;}}
+  const HP=[S0[0]+dirv[0]*sHit,S0[1]+dirv[1]*sHit];
+  const pathB=fat([[S0[0],S0[1],.02],[HP[0],HP[1],.02]],PAL.bad,3.5,{dashed:true});
+  // after path: bezier to stop point then straight
+  const STOP=[FACE-.5-.16,0]; const bz=u=>{const p0=S0,p1=[S0[0]+Math.cos(dirA)*.5,S0[1]+Math.sin(dirA)*.5],p3=STOP,p2=[STOP[0]-.45,STOP[1]];
+    const a=(1-u)**3,b=3*(1-u)**2*u,c=3*(1-u)*u*u,d=u**3;return [a*p0[0]+b*p1[0]+c*p2[0]+d*p3[0],a*p0[1]+b*p1[1]+c*p2[1]+d*p3[1]];};
+  const bzPts=[];for(let i=0;i<=30;i++){const q=bz(i/30);bzPts.push([q[0],q[1],.02]);}
+  const pathA=fat([...bzPts,[1.75,0,.02]],PAL.good,3.5);
+  // stop marker
+  const stopLine=fat([[FACE-.5,-.3,.01],[FACE-.5,.3,.01]],PAL.amber,2.5,{dashed:true});
+  fat([[FACE-.5,-.28,.01],[FACE,-.28,.01]],PAL.neu,1.6);
+  const stopL=lbl('stop ≈ 50 cm before gap','amber',[FACE-.25,-.36,.03]);
+  const centreLine=fat([[STOP[0],0,.012],[1.8,0,.012]],PAL.good,1.6,{dashed:true,opacity:.7});
+  // footprint outline on robot
+  const fp=fat([[-.16,-.125,.015],[.16,-.125,.015],[.16,.125,.015],[-.16,.125,.015],[-.16,-.125,.015]],PAL.neu,2,{parent:rigOv});
+  const wl=lbl('25 cm','dim',[0,-.2,.02],rigOv);
+  // lidar rays
+  const rays=[[FACE,GAP/2],[FACE,-GAP/2],[FACE+DEPTH,GAP/2],[FACE+DEPTH,-GAP/2]].map(p=>fat([[0,0,.157],[0,0,.157]],PAL.amber,1.6,{opacity:.85}));
+  const lidL=lbl('lidar: align to gap centre','amber',[0,0,.4]);
+  const failL=lbl('Optimizer failed to compute path','bad solid big',[0,0,.5]);
+  const okL=lbl('aligned, creeping','good solid',[0,0,.5]);
+  const flash=dot(.06,PAL.bad,[0,0,.02],stage,.0);
+  return {update(t,m){
+    const after=m==='after'; setArm(robot,NAV);
+    pathB.visible=!after; pathA.visible=after; stopLine.visible=stopL.element.style.display!=='none';
+    [stopLine,centreLine].forEach(l=>l.visible=after); stopL.element.style.display=after?'':'none';
+    let x,y,yaw; failL.element.style.display='none'; okL.element.style.display='none'; lidL.element.style.display='none'; rays.forEach(r=>r.visible=false);
+    if(!after){
+      const s=Math.min(ease(prog(t,.5,5.5))*sHit,sHit); x=S0[0]+dirv[0]*s;y=S0[1]+dirv[1]*s;yaw=dirA;
+      if(t>5.6){failL.element.style.display='';failL.position.set(x,y,.55);flash.material.opacity=.5+.4*Math.sin(t*9);flash.position.set(x+dirv[0]*.15,y+dirv[1]*.15,.02);} else flash.material.opacity=0;
+      fp.material.color.set(t>5.6?PAL.bad:PAL.neu);
+    } else {
+      flash.material.opacity=0; fp.material.color.set(PAL.neu);
+      if(t<4){const u=ease(prog(t,.4,4)); [x,y]=bz(u); const du=.01,q=bz(Math.min(1,u+du)),q0=bz(Math.max(0,u-du)); yaw=lerp(dirA,0,ease(prog(t,.4,4))); }
+      else {x=STOP[0];y=0;yaw=0;}
+      if(t>=4&&t<7){lidL.element.style.display='';lidL.position.set(x,y,.45);
+        const lp=[x+.09,y,.157]; rays.forEach((r,i)=>{const c=[[FACE,GAP/2],[FACE,-GAP/2],[FACE+DEPTH,GAP/2],[FACE+DEPTH,-GAP/2]][i];setLine(r,[lp,[c[0],c[1],.157]]);r.visible=true;});}
+      if(t>=7){const u=ease(prog(t,7,11.2)); x=lerp(STOP[0],1.7,u); okL.element.style.display='';okL.position.set(x,0,.55);}
+    }
+    place(x,y,yaw);
+  }};
+ }});
+
+// ===== Scene 4: docking / scan matching =====
+SC.push({name:'Docking at a desk',sub:'Scan matching to <5 mm',cam:{p:[-.2,-.35,1.85],t:[.72,0,0]},
+ cap:{
+  before:{h:'AMCL-only arrival',l:['Localization alone leaves the robot up to 4 cm and up to 17° off the target pose at the 20 × 31 cm desk. Red scan points no longer match the reference scan.'],k:'4 cm / 17°',kl:'maximum arrival error (AMCL only)'},
+  after:{h:'Lidar scan matched to the reference (ICP)',l:['Move-stop-measure steps: each lidar scan is matched (ICP) to the reference scan taken at the target pose, until the two scans overlap.'],k:'<5 mm / <0.6°',kl:'final error after scan matching'}},
+ foot:'Scan points are ray-cast on illustrative geometry; intermediate ICP step sizes are illustrative. Errors 4 cm / 17° / <5 mm / <0.6° are measured.',
+ dur:{before:7,after:9}, still:{before:4,after:8.2},
+ build(){
+  const wm=lit(PAL.wall), BW=1.12;
+  box(.03,.9,.22,wm,[BW+.015,0,.11]); box(.87,.03,.22,wm,[.25+.435,.45+.015,.11]); box(.87,.03,.22,wm,[.25+.435,-.45-.015,.11]);
+  const desk=box(.20,.31,.165,lit(PAL.obst),[1.0,0,.0825]);
+  lbl('desk 20 × 31 cm · 16.5 cm high','dim',[1.0,0,.28]);
+  const segs=[[[BW,-.45],[BW,.45]],[[.25,.45],[BW,.45]],[[.25,-.45],[BW,-.45]],
+    [[.9,-.155],[.9,.155]],[[.9,.155],[1.1,.155]],[[.9,-.155],[1.1,-.155]]];
+  const T={x:.45,y:0,yaw:0};
+  const err={dx:-.030,dy:.026,dyaw:17*D2R};
+  function scan(px,py,yaw){
+    const out=[]; const lx=px+.09*Math.cos(yaw),ly=py+.09*Math.sin(yaw);
+    for(let a=-105;a<=105;a+=.7){const ang=yaw+a*D2R,dx=Math.cos(ang),dy=Math.sin(ang);let best=1e9;
+      for(const [A,B] of segs){const ex=B[0]-A[0],ey=B[1]-A[1];const den=dx*ey-dy*ex;if(Math.abs(den)<1e-9)continue;
+        const u=((A[0]-lx)*ey-(A[1]-ly)*ex)/den,v=((A[0]-lx)*dy-(A[1]-ly)*dx)/den;if(u>0&&v>=0&&v<=1&&u<best)best=u;}
+      if(best<3)out.push([lx+dx*best,ly+dy*best]);}
+    return out;}
+  const ref=scan(T.x,T.y,T.yaw);
+  const pRef=points(ref.length,PAL.neu,.03); const pMeas=points(ref.length+40,PAL.bad,.03);
+  { const a=pRef.geometry.attributes.position; ref.forEach((p,i)=>a.setXYZ(i,p[0],p[1],.157)); a.needsUpdate=true; pRef.geometry.setDrawRange(0,ref.length); }
+  // target ghost footprint
+  fat([[T.x-.16,-.125,.02],[T.x+.16,-.125,.02],[T.x+.16,.125,.02],[T.x-.16,.125,.02],[T.x-.16,-.125,.02]],PAL.good,2.4,{dashed:true});
+  fat([[T.x,0,.02],[T.x+.28,0,.02]],PAL.good,2.4,{dashed:true});
+  lbl('target pose','good',[T.x-.1,.2,.03]);
+  const refL=lbl('reference scan','dim',[.72,.43,.2]);
+  const readout=lbl('','solid big',[T.x,-.2,.5]);
+  const measL=lbl('current scan','bad',[.72,-.43,.2]);
+  let lastS=-1;
+  return {update(t,m){
+    const after=m==='after'; setArm(robot,NAV);
+    let s=1; // error scale
+    if(after){ s=t<1.2?1:t<1.9?lerp(1,.3,ease(prog(t,1.2,1.9))):t<3.4?.3:t<4.1?lerp(.3,.08,ease(prog(t,3.4,4.1))):t<5.6?.08:t<6.3?lerp(.08,.004,ease(prog(t,5.6,6.3))):.004; }
+    const ax=T.x+err.dx*s, ay=T.y+err.dy*s, ayaw=T.yaw+err.dyaw*s;
+    place(ax,ay,ayaw);
+    // measured scan in believed (target) frame
+    const meas=scan(ax,ay,ayaw); const c=Math.cos(ayaw),sn=Math.sin(ayaw),ct=Math.cos(T.yaw),st=Math.sin(T.yaw);
+    const a=pMeas.geometry.attributes.position; let n=0;
+    for(const p of meas){const rx=(p[0]-ax)*c+(p[1]-ay)*sn,ry=-(p[0]-ax)*sn+(p[1]-ay)*c; a.setXYZ(n++,T.x+rx*ct-ry*st,T.y+rx*st+ry*ct,.159);}
+    pMeas.geometry.setDrawRange(0,n); a.needsUpdate=true;
+    const good=1-Math.min(1,s*1.2); pMeas.material.color.set(PAL.bad).lerp(col(PAL.good),good);
+    pMeas.material.size=lerp(.03,.02,good);
+    const dpos=Math.hypot(err.dx,err.dy)*s*1000, dyaw=err.dyaw/D2R*s;
+    readout.position.set(ax,ay-.22,.45);
+    readout.element.className='tag solid big '+(after&&s<.1?'good':'bad');
+    readout.element.textContent=(after&&s<.01)?'Δ < 5 mm · < 0.6°':`Δ ${(dpos/10).toFixed(1)} cm · ${dyaw.toFixed(1)}°`;
+    measL.element.className='tag '+(after&&s<.1?'good':'bad'); measL.element.textContent=after&&s<.1?'scans aligned':'current scan (offset)';
+  }};
+ }});
+
+// ===== Scene 5: arm sag =====
+SC.push({name:'Arm sag (joint 3)',sub:'Loose elbow, compensated',cam:{p:[.36,-.82,.33],t:[.25,0,.19]},
+ cap:{
+  before:{h:'Loose elbow droops under load',l:['Joint 3 sags by the measured offset (7.6° at first, 4.6° after re-measuring). The fingertip lands a few centimetres below the commanded point and the gripper closes on air.'],k:'7.6°',kl:'joint 3 droop (loose elbow; re-measured 4.6°)'},
+  after:{h:'Offset compensated + 3D calibration map',l:['The joint-3 offset is compensated in every command, plus a 14-point 3D calibration map: residual 2.4 mm mean, 4.0 mm max. The arm lands on the 3 cm cube.'],k:'2.4 mm',kl:'mean residual (4.0 mm max), 14 points'}},
+ foot:'Fingertip error is computed from the URDF forward kinematics (illustrative pose); calibration point layout illustrative.',
+ dur:{before:9,after:9}, still:{before:6.6,after:6.4},
+ build(){
+  const T={x:.30,z:.13}; const ALPHA=150, OFF=7.6, CUBE=.03;
+  const qCmd=ik(T.x,T.z,ALPHA);
+  const pedH=T.z-CUBE/2;
+  box(.07,.07,pedH,lit(PAL.obst),[T.x,0,pedH/2]);
+  const cube=box(CUBE,CUBE,CUBE,lit(0xe0443e,{roughness:.45}),[T.x,0,T.z]);
+  const arrowL=fat([[0,0,0],[0,0,-.03]],PAL.bad,5); const arrowD=dot(.009,PAL.bad,[0,0,0]); arrowL.material.depthTest=false; arrowD.material.depthTest=false; arrowD.renderOrder=9; const arrow={set visible(v){arrowL.visible=v;arrowD.visible=v;},get visible(){return arrowL.visible;}};
+  const errL=lbl('','bad solid',[0,0,0]); const missL=lbl('grasp misses cube','bad solid big',[T.x,0,.38]);
+  const hitL=lbl('cube grasped','good solid big',[T.x,0,.38]);
+  const actL=lbl('actual (drooped)','bad solid',[0,0,0]); const ghostL=lbl('commanded','amber solid',[.0,0,.0]); const sagL=lbl('joint 3 droop −7.6°','bad',[0,0,0]);
+  const compL=lbl('offset compensated','good',[0,0,0]);
+  // calibration points
+  const cal=new THREE.Group(); stage.add(cal); let n=0;
+  for(const y of [-.08,0,.08])for(const x of [.18,.25,.32])for(const z of [.10,.16]){ if(n++<14){const d=dot(.005,PAL.good,[x,y,z],cal,.85);} }
+  const calL=lbl('14-point 3D calibration map','good',[.25,.16,.2],cal);
+  const tipL=new THREE.Vector3(),tipG=new THREE.Vector3(),elb=new THREE.Vector3(),tq=new THREE.Quaternion();
+  const above=ik(T.x,T.z+.06,ALPHA);
+  return {update(t,m){
+    const after=m==='after'; place(0,0,0);
+    const k=ease(prog(t,.5,3)); let q=lerpQ(READY,qCmd,k);
+    let grip=GRIP_OPEN*ease(prog(t,1.5,2.7));
+    if(!after){
+      grip=lerp(grip,GRIP_SHUT,ease(prog(t,5,5.8)));
+      const real=q.slice(); real[2]+=OFF*k; setArm(robot,real); setArm(ghost,q); ghost.setJointValue('r_joint',grip*D2R); robot.setJointValue('r_joint',grip*D2R);
+    } else {
+      grip=lerp(grip,GRIP_HOLD,ease(prog(t,4,4.8)));
+      const lift=ease(prog(t,5.2,6.6)); const qL=lift>0?lerpQ(qCmd,above,lift):q; if(lift>0)q=qL;
+      // commanded = real - offset; real arm = q (compensated)
+      setArm(robot,q); robot.setJointValue('r_joint',grip*D2R);
+    }
+    ghost.visible=!after; ghostRig.visible=!after; cal.visible=after; calL.visible=after; arrow.visible=!after;
+    rig.updateMatrixWorld(true); ghostRig.updateMatrixWorld(true);
+    wpos(robot,'end_effector_link',tipL); wpos(robot,'link3',elb);
+    actL.visible=!after&&actL.visible; ghostL.element.style.display=after?'none':''; sagL.element.style.display=after?'none':''; compL.element.style.display=after?'':'none';
+    errL.element.style.display=missL.element.style.display=hitL.element.style.display='none';
+    if(!after){
+      wpos(ghost,'end_effector_link',tipG); const d=new THREE.Vector3().subVectors(tipL,tipG); const len=d.length();
+      setLine(arrowL,[tipG.toArray(),tipL.toArray()]); arrowD.position.copy(tipL);
+      arrow.visible=k>.9;
+      errL.element.style.display=k>.9?'':'none'; errL.position.copy(tipG).add(d.multiplyScalar(.5)).add(new THREE.Vector3(.1,-.12,-.02));
+      errL.element.textContent='fingertip error ≈ '+(len*100).toFixed(1)+' cm';
+      ghostL.position.set(tipG.x+.07,tipG.y,tipG.z+.09); actL.position.set(tipL.x-.07,tipL.y,tipL.z-.07); actL.visible=k>.9; sagL.position.set(elb.x-.05,elb.y,elb.z+.1);
+      if(t>5.8)missL.element.style.display='';
+      cube.position.set(T.x,0,T.z);
+    } else {
+      compL.position.set(elb.x-.06,elb.y,elb.z+.12);
+      const held=t>4.4; if(held){wquat(robot,'end_effector_link',tq);cube.position.copy(tipL).addScaledVector(new THREE.Vector3(0,0,1).applyQuaternion(tq),-.012);} else cube.position.set(T.x,0,T.z);
+      if(t>5.8)hitL.element.style.display='';
+    }
+    missL.position.set(T.x,0,.36); hitL.position.set(T.x,0,.36);
+  }};
+ }});
+
+// ===== Scene 6: hole insertion =====
+SC.push({name:'Hole insertion',sub:'No wedge: cube goes in level',cam:{p:[.74,-.66,.58],t:[.25,0,.11]},
+ cap:{
+  before:{h:'Leaning tool wedges the cube on the rim',l:['At this reach the tool leans 30–40°, so the cube enters tilted. Its ~41 mm diagonal is wider than the 36 mm opening and it jams on the rim.'],k:'41 > 36 mm',kl:'tilted cube diagonal vs. opening'},
+  after:{h:'One lean for the whole move, lower into the hole, release',l:['One tool lean is chosen for the whole move; the cube is aligned over the opening, lowered ~1–1.8 cm into the hole while still gripped, then released and drops in level.'],k:'1–1.8 cm',kl:'lowered into the hole before release'}},
+ foot:'Box 30 × 20 × 6.35 cm, opening 36 × 38 mm, cube 29 × 29 × 30 mm. Arm poses solved by IK (illustrative); a ~10° lean is shown for “after”.',
+ dur:{before:8,after:9}, still:{before:6.4,after:4.3},
+ build(){
+  const HX=.27, RIM=.0635, HOLE=[.036,.038], CS=[.029,.029,.030];
+  const bm=lit(PAL.obst);
+  const bx=.20,by=.30;
+  box(bx,by,.0135,bm,[HX,0,.00675]);
+  const wx=(bx-HOLE[0])/2, wy=(by-HOLE[1])/2;
+  box(wx,by,RIM,bm,[HX-HOLE[0]/2-wx/2,0,RIM/2]); box(wx,by,RIM,bm,[HX+HOLE[0]/2+wx/2,0,RIM/2]);
+  box(HOLE[0],wy,RIM,bm,[HX,HOLE[1]/2+wy/2,RIM/2]); box(HOLE[0],wy,RIM,bm,[HX,-HOLE[1]/2-wy/2,RIM/2]);
+  // hole rim outline
+  fat([[HX-.018,-.019,RIM+.001],[HX+.018,-.019,RIM+.001],[HX+.018,.019,RIM+.001],[HX-.018,.019,RIM+.001],[HX-.018,-.019,RIM+.001]],PAL.amber,2.5);
+  const cube=box(CS[0],CS[1],CS[2],lit(0x3b82f6,{roughness:.45}),[HX,0,.3]);
+  lbl('opening 36 mm','amber',[HX+.02,-.17,RIM+.01]);
+  const diagL=lbl('tilted diagonal 41 mm > 36 mm','bad solid',[HX+.1,.17,.09]);
+  const okL=lbl('cube 29 mm, opening 36 mm','good solid',[HX+.1,.17,.09]);
+  const wedgeL=lbl('cube wedged on rim','bad solid big',[HX,0,.3]);
+  const dropL=lbl('drops in level','good solid big',[HX,0,.3]);
+  const leanL=lbl('tool lean 35°','bad',[.1,0,.38]); const leanLA=lbl('tool lean ~10°','good',[.1,0,.38]);
+  const c1=dot(.007,PAL.bad,[HX-.018,0,RIM+.002]),c2=dot(.007,PAL.bad,[HX+.018,0,RIM+.002]);
+  const q=new THREE.Quaternion(),pp=new THREE.Vector3();
+  return {update(t,m){
+    const after=m==='after'; place(0,0,0);
+    const alpha=after?170:145;
+    const zTop=.17;
+    let zc, grip=GRIP_HOLD;
+    let k=ease(prog(t,.2,1.8));
+    if(!after){ zc=lerp(zTop,RIM+.0215,ease(prog(t,1.8,4.6))); }
+    else { zc=lerp(zTop,RIM-.015+CS[2]/2,ease(prog(t,1.8,4.2))); if(t>4.4)grip=lerp(GRIP_HOLD,GRIP_OPEN,ease(prog(t,4.4,5.2))); }
+    const sa=Math.sin(alpha*D2R),ca=Math.cos(alpha*D2R); const qT=ik(HX+.012*sa,zc+.012*ca,alpha); 
+    const qq=lerpQ(READY.slice(0,5),qT,k); qq[5]=0;
+    setArm(robot,qq); robot.setJointValue('r_joint',grip*D2R); rig.updateMatrixWorld(true);
+    wpos(robot,'end_effector_link',pp); wquat(robot,'end_effector_link',q); pp.addScaledVector(new THREE.Vector3(0,0,1).applyQuaternion(q),-.012);
+    if(!after){ cube.position.copy(pp); cube.quaternion.copy(q); }
+    else {
+      if(t<4.8){cube.position.copy(pp);cube.quaternion.copy(q);}
+      else{const f=ease(prog(t,4.8,5.5)); const base=pp.clone(); cube.position.set(lerp(base.x,HX,f),lerp(base.y,0,f),lerp(base.z,.0135+CS[2]/2,f*f)); cube.quaternion.slerp(new THREE.Quaternion(),f);}
+    }
+    diagL.element.style.display=after?'none':''; okL.element.style.display=after?'':'none';
+    wedgeL.element.style.display=(!after&&t>4.7)?'':'none'; dropL.element.style.display=(after&&t>5.5)?'':'none';
+    leanL.element.style.display=after?'none':''; leanLA.element.style.display=after?'':'none';
+    c1.visible=c2.visible=!after&&t>4.4;
+    wedgeL.position.set(HX,0,.27); dropL.position.set(HX,0,.27);
+    const wp=wpos(robot,'link4'); leanL.position.set(wp.x-.12,0,wp.z+.12); leanLA.position.set(wp.x-.12,0,wp.z+.12);
+  }};
+ }});
+
+// ====================== ROUND 2: scenes 7-12 (real data) ======================
+const DATA={};
+const attached=[];
+const vend=q=>q.map(v=>-v*180/Math.PI);                       // vendor rad -> URDF deg (all joint signs inverted; verified visually)
+function ik3(x,y,z,alpha,j5=0){const r=Math.hypot(x-J2.x,y);const q=ik(r+J2.x,z,alpha);q[0]=-Math.atan2(y,x-J2.x)/D2R;q[4]=j5;return q;}
+function pyramidFrom(c,color,op){
+  const v=[],A=[0,0,0];for(let i=0;i<4;i++)v.push(...A,...c[i],...c[(i+1)%4]);
+  v.push(...c[0],...c[1],...c[2],...c[0],...c[2],...c[3]);
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(v,3));
+  const m=new THREE.Mesh(g,ovMat(color,op));m.renderOrder=3;const grp=new THREE.Group();grp.add(m);
+  [[A,c[0]],[A,c[1]],[A,c[2]],[A,c[3]],[c[0],c[1]],[c[1],c[2]],[c[2],c[3]],[c[3],c[0]]].forEach(e=>fat(e,color,1.4,{parent:grp,opacity:.8}));
+  return grp;}
+function camFrustum(h,v,rng,color,op){ // attached to depth_cam_link: +z is the lens axis
+  const th=Math.tan(h/2*D2R)*rng,tv=Math.tan(v/2*D2R)*rng;
+  const g=pyramidFrom([[tv,th,rng],[tv,-th,rng],[-tv,-th,rng],[-tv,th,rng]],color,op);
+  frame(robot,'depth_cam_link').add(g);attached.push(g);return g;}
+const _o=new THREE.Vector3(),_d=new THREE.Vector3(),_q=new THREE.Quaternion();
+function camRay(zPlane){rig.updateMatrixWorld(true);const l=frame(robot,'depth_cam_link');l.getWorldPosition(_o);l.getWorldQuaternion(_q);_d.set(0,0,1).applyQuaternion(_q);
+  const o=_o.clone(),d=_d.clone();if(Math.abs(d.z)<1e-3)return {o,d,h:null};const s=(zPlane-o.z)/d.z;return {o,d,h:s>0?o.clone().addScaledVector(d,s):null};}
+function easeAng(a,b,k){let d=((b-a+Math.PI)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)-Math.PI;return a+d*k;}
+function arena(token,opts={}){
+  const MX=-0.424,MY=-1.92,RES=.05,W=52,H=76;const out={inst:null,n:0};
+  const plane=new THREE.Mesh(new THREE.PlaneGeometry(W*RES,H*RES),new THREE.MeshBasicMaterial({transparent:true,depthWrite:false}));
+  plane.position.set(MX+W*RES/2,MY+H*RES/2,.003);stage.add(plane);
+  const go=()=>{const ic=document.createElement('canvas');ic.width=W;ic.height=H;const c=ic.getContext('2d');c.drawImage(arenaState.img,0,0);const d=c.getImageData(0,0,W,H),px=d.data;
+    const fr=theme==='dark'?[38,48,60,255]:[246,248,250,255];const walls=[];
+    for(let y=0;y<H;y++)for(let x=0;x<W;x++){const i=(y*W+x)*4,v=px[i];let o=[0,0,0,0];if(v>=250)o=fr;else if(v<=5)walls.push([x,y]);px[i]=o[0];px[i+1]=o[1];px[i+2]=o[2];px[i+3]=o[3];}
+    c.putImageData(d,0,0);const tx=new THREE.CanvasTexture(ic);tx.magFilter=tx.minFilter=THREE.NearestFilter;tx.colorSpace=THREE.SRGBColorSpace;plane.material.map=tx;plane.material.needsUpdate=true;
+    if(opts.walls===false||token!==sceneToken)return;
+    const cx=.88,cy=-.02;const wp=w=>[MX+(w[0]+.5)*RES,MY+(H-w[1]-.5)*RES];
+    walls.sort((a,b)=>{const A=wp(a),B=wp(b);return Math.atan2(A[1]-cy,A[0]-cx)-Math.atan2(B[1]-cy,B[0]-cx);});
+    const inst=new THREE.InstancedMesh(new THREE.BoxGeometry(RES,RES,.12),lit(PAL.wall),walls.length);inst.castShadow=true;inst.receiveShadow=true;
+    const m4=new THREE.Matrix4();walls.forEach((w,i)=>{const p=wp(w);m4.setPosition(p[0],p[1],.06);inst.setMatrixAt(i,m4);});
+    inst.count=opts.revealStart??walls.length;stage.add(inst);out.inst=inst;out.n=walls.length;};
+  if(arenaState.img)go();else{const im=new Image();im.onload=()=>{arenaState.img=im;go();};im.src='assets/arena.png';}
+  return out;}
+function desk(x,y,yaw){const g=new THREE.Group();g.position.set(x,y,0);g.rotation.z=yaw;stage.add(g);box(.20,.31,.165,lit(PAL.obst),[0,0,.0825],g);return g;}
+function spline(pts){return new THREE.CatmullRomCurve3(pts.map(p=>new THREE.Vector3(p[0],p[1],0)),false,'centripetal');}
+const CUBE_COL=[0xe0443e,0x3fbf6a,0x3b82f6];
+
+// ===== Scene 7: arm calibration with real data =====
+SC.push({name:'Arm calibration',sub:'Real data: 14 grasp points',cam:{p:[.72,-.78,.62],t:[.27,0,.2]},
+ cap:{
+  before:{h:'Raw arm error, commanded vs measured',l:['The arm visits 14 commanded grasp points over stacks of 1–3 cubes (30 mm each). The measured cube positions (arm_calib.yaml) differ from the commands by about 1.6 cm on average.'],k:'15.6 mm',kl:'mean raw error (measured, 14 points)'},
+  after:{h:'Residual after the calibration map',l:['An affine map fitted to the same points leaves a small residual (drawn 4× magnified). The deployed map reports 2.4 mm mean and 4.0 mm max.'],k:'2.4 mm',kl:'mean residual, deployed map (4.0 mm max)'}},
+ foot:'Points: arm_calib.yaml (real). Arm drawn at the commanded joint solution (IK, 30° tool lean). The residual drawn is a re-fit of that data (4.4 mm mean), not the deployed map.',
+ dur:{before:15,after:15}, still:{before:13.5,after:13.5},
+ build(){
+  const C=DATA.calib,pts=C.points.map(p=>({c:p.slice(0,3),r:p.slice(3,6)}));
+  box(.26,.36,.165,lit(PAL.obst),[.32,0,.0825]);
+  const stacks=pts.map((p,i)=>{const n=Math.max(1,Math.round((p.r[2]-.1945)/.03)+1);const g=new THREE.Group();g.position.set(p.r[0],p.r[1],0);stage.add(g);
+    for(let k=0;k<n;k++)box(.03,.03,.03,lit(CUBE_COL[(i+k)%3],{roughness:.45}),[0,0,.165+.015+k*.03],g);g.visible=false;return g;});
+  const MAG=4;
+  const marks=pts.map((p,i)=>{
+    const rv=C.resid_vec[i],tgt=p.r;
+    const A=dot(.0065,PAL.amber,p.c);const T=dot(.0065,PAL.good,p.r);const E1=fat([p.c,p.r],PAL.bad,3);
+    const land=[tgt[0]+MAG*rv[0],tgt[1]+MAG*rv[1],tgt[2]+MAG*rv[2]];
+    const T2=dot(.0065,PAL.good,land);const E2=fat([tgt,land],PAL.good,3);const A2=dot(.0065,PAL.amber,tgt);
+    return {A,T,E1,A2,T2,E2};});
+  const N=pts.length,stepT=.85,t0=1.2;
+  const IKs=pts.map(p=>ik3(p.c[0],p.c[1],p.c[2],150));
+  const head=lbl('','solid big',[.3,0,.45]);const leg1=lbl('commanded','amber',[0,0,0]);const leg2=lbl('measured','good',[0,0,0]);
+  const dp=C.dropped[0];const dropL=lbl('dropped: bad camera measure','dim',[dp[3],dp[4],dp[5]+.05]);const dropD=dot(.006,0x888888,[dp[3],dp[4],dp[5]]);
+  return {update(t,m){
+    const after=m==='after';place(0,0,0);
+    const f=Math.min(N-1,Math.max(0,(t-t0)/stepT));const i=Math.floor(f),k=ease(prog(f-i,0,.6));
+    let q;if(t<t0)q=lerpQ(NAV,IKs[0],ease(prog(t,.1,t0)));else q=lerpQ(IKs[i],IKs[Math.min(N-1,i+1)],i<N-1?k:0);
+    q[5]=GRIP_OPEN*.5;setArm(robot,q);rig.updateMatrixWorld(true);
+    const cur=t<t0?-1:Math.min(N-1,Math.floor((t-t0)/stepT));
+    stacks.forEach((g,j)=>g.visible=(j===cur));
+    marks.forEach((mk,j)=>{const seen=j<=cur;mk.A.visible=mk.T.visible=mk.E1.visible=seen&&!after;mk.A2.visible=mk.T2.visible=mk.E2.visible=seen&&after;});
+    dropL.visible=dropD.visible=cur>=N-1&&t>t0+N*stepT-.2;
+    const n=Math.max(0,cur+1);let s=0;for(let j=0;j<n;j++){const e=after?C.resid_vec[j]:[pts[j].r[0]-pts[j].c[0],pts[j].r[1]-pts[j].c[1],pts[j].r[2]-pts[j].c[2]];s+=Math.hypot(e[0],e[1],e[2])*1000;}
+    head.element.className='tag solid big '+(after?'good':'bad');
+    head.element.textContent=n?`point ${n}/${N} · mean ${after?'residual (re-fit)':'raw error'} ${(s/n).toFixed(1)} mm`:'arm calibration';
+    leg1.visible=leg2.visible=n>0;if(n>0){const p=pts[cur];leg1.position.set(p.c[0]+.02,p.c[1]-.07,p.c[2]+.03);leg2.position.set(p.r[0]+.02,p.r[1]+.07,p.r[2]-.04);
+      leg1.element.textContent=after?'target':'commanded';leg2.element.textContent=after?'landing (4×)':'measured';}
+    head.position.set(.3,0,.45);
+  }};
+ }});
+
+// ===== Scene 8: ruler check / look poses =====
+SC.push({name:'Look poses (ruler check)',sub:'Real poses: rays converge on the opening',cam:{p:[.82,-.75,.55],t:[.28,0,.2]},
+ cap:{
+  before:{h:'Loose elbow: rays scatter over the box',l:['Six recorded look poses (cam_fit data) with the measured 7.6° joint-3 droop added. The camera axis lands at different spots on the box.'],k:'7.6°',kl:'joint 3 droop applied'},
+  after:{h:'Offset compensated: rays converge on the opening',l:['The same six look poses with the offset compensated. The camera axes converge on the 36 × 38 mm opening.'],k:'6 poses',kl:'camera axes on the opening'}},
+ foot:'Joint values: cam_fit meta.json (real; vendor radians mapped to URDF by sign inversion). Hit pattern is real relative to the compensated mean but drawn centred on the opening; desk and box placement illustrative.',
+ dur:{before:13,after:13}, still:{before:11.5,after:11.5},
+ build(){
+  const cf=DATA.cf2.map(e=>vend(e.q)),cf1=DATA.cf1.map(e=>vend(e.q));
+  const ZT=.165+.0635;
+  let hx=0,hy=0,hn=0;cf.forEach(q=>{setArm(robot,q);const r=camRay(ZT);if(r.h){hx+=r.h.x;hy+=r.h.y;hn++;}});
+  const CA=hn?[hx/hn,hy/hn]:[0,0];const HC=[.30,0];   // hit pattern of the compensated poses is drawn centred on the opening (placement illustrative)
+  setArm(robot,cf[2]);rig.updateMatrixWorld(true);const sgn=Math.sign(wpos(robot,'end_effector_link').x-wpos(robot,'link3').x)||1;
+  const OFFD=7.6*sgn;
+  box(.45,.50,.165,lit(PAL.obst),[.40,0,.0825]);
+  const RIM=.0635,HOLE=[.036,.038];const bm=lit(0x6e7f92);
+  box(.20,.30,.0135,bm,[HC[0],HC[1],.165+.00675]);
+  const sx=(.20-HOLE[0])/2,sy=(.30-HOLE[1])/2;
+  box(sx,.30,RIM,bm,[HC[0]-HOLE[0]/2-sx/2,HC[1],.165+RIM/2]);box(sx,.30,RIM,bm,[HC[0]+HOLE[0]/2+sx/2,HC[1],.165+RIM/2]);
+  box(HOLE[0],sy,RIM,bm,[HC[0],HC[1]+HOLE[1]/2+sy/2,.165+RIM/2]);box(HOLE[0],sy,RIM,bm,[HC[0],HC[1]-HOLE[1]/2-sy/2,.165+RIM/2]);
+  fat([[HC[0]-.018,HC[1]-.019,ZT+.001],[HC[0]+.018,HC[1]-.019,ZT+.001],[HC[0]+.018,HC[1]+.019,ZT+.001],[HC[0]-.018,HC[1]+.019,ZT+.001],[HC[0]-.018,HC[1]-.019,ZT+.001]],PAL.amber,2.5);
+  lbl('opening 36 × 38 mm','amber',[HC[0]+.08,HC[1]-.17,ZT+.02]);
+  const mk=[],rays=[];for(let i=0;i<6;i++){mk.push(dot(.006,PAL.amber,[0,0,0]));rays.push(fat([[0,0,0],[0,0,.1]],PAL.amber,2,{opacity:.8}));}
+  const head=lbl('','solid big',[.3,0,.55]);const sp=lbl('','amber',[HC[0],HC[1]+.15,ZT+.1]);
+  const st=1.9,t0=.6;
+  return {update(t,m){
+    const after=m==='after';place(0,0,0);
+    const P=after?cf:cf1;const f=Math.min(5,Math.max(0,(t-t0)/st));const i=Math.floor(f);const local=(t-t0)-i*st;
+    const get=j=>{const q=P[j].slice();if(!after)q[2]+=OFFD;return q;};
+    const mv=ease(prog(local,0,1.0));
+    const q=t<t0?lerpQ(NAV,get(0),ease(prog(t,0,t0))):(i===0?get(0):lerpQ(get(i-1),get(i),mv));
+    const hits=[];
+    for(let j=0;j<6;j++){setArm(robot,get(j));const r=camRay(ZT);const vis=t>=t0&&(j<i||(j===i&&local>1.0))&&!!r.h;
+      mk[j].visible=rays[j].visible=vis;if(r.h){const hp=new THREE.Vector3(HC[0]+r.h.x-CA[0],HC[1]+r.h.y-CA[1],ZT);mk[j].position.copy(hp);setLine(rays[j],[hp.clone().addScaledVector(r.d,-.16).toArray(),hp.toArray()]);if(vis)hits.push(hp);}}
+    setArm(robot,q);rig.updateMatrixWorld(true);
+    let spread=0;if(hits.length>1){let cx=0,cy=0;hits.forEach(h=>{cx+=h.x;cy+=h.y;});cx/=hits.length;cy/=hits.length;hits.forEach(h=>{spread=Math.max(spread,Math.hypot(h.x-cx,h.y-cy));});}
+    head.element.className='tag solid big '+(after?'good':'bad');head.element.textContent=`look pose ${Math.min(6,i+1)}/6 · ${after?'offset compensated':'joint 3 droop 7.6°'}`;
+    sp.visible=hits.length>1;sp.element.textContent=`axis spread ${(spread*1000).toFixed(0)} mm`;sp.element.className='tag '+(after?'good':'bad');
+  }};
+ }});
+
+// ===== shared mission helpers =====
+function zonePose(n){const z=DATA.zones.zones[n];return {x:z.x,y:z.y,yaw:z.yaw,wall:(z.alt&&z.alt.wall)||.4633};}
+function lookArm(){return vend(DATA.cf2[3].q);}
+function zoneDesk(n){const z=zonePose(n),d=z.wall-.1;const g=desk(z.x+Math.cos(z.yaw)*d,z.y+Math.sin(z.yaw)*d,z.yaw);
+  const ci=n==='zone_1'?0:n==='zone_2'?1:2;box(.03,.03,.03,lit(CUBE_COL[ci],{roughness:.45}),[0,0,.165+.015],g);return g;}
+function timeline(segs){let T=0;segs.forEach(s=>{s.t0=T;T+=s.d;});const total=T;
+  const ev=t=>{let s=segs[segs.length-1];for(const g of segs){if(t<g.t0+g.d){s=g;break;}}const u=clamp01((t-s.t0)/s.d);return Object.assign({seg:s},s.f(u));};return {ev,total,segs};}
+
+// ===== Scene 9: glance on the move =====
+SC.push({name:'Glance on the move',sub:'Real arena + zone poses',cam:{p:[2.9,-2.9,2.7],t:[.9,-.05,0]},
+ cap:{
+  before:{h:'Stop-and-look at every zone',l:['The robot drives to each zone pose, stops, takes the image and waits before moving on. The stops add dead time to the mission.'],k:'3 stops',kl:'one stop per zone'},
+  after:{h:'Glance on the move',l:['The robot passes each zone about 30 cm further back at constant speed, facing the zone, and captures the image without stopping.'],k:'no stops',kl:'image taken while driving'}},
+ foot:'Arena map and zone poses: real. Speeds, stop times and the elapsed-time comparison are illustrative.',
+ dur:{before:40,after:28}, still:{before:20,after:16},
+ build(token){
+  arena(token);['zone_1','zone_2','zone_3'].forEach(zoneDesk);
+  const H=zonePose('home'),Z=['zone_1','zone_2','zone_3'].map(zonePose);
+  const back=Z.map(z=>[z.x-Math.cos(z.yaw)*.3,z.y-Math.sin(z.yaw)*.3]);
+  const mid=[1.5,-.95];
+  const stopPts=[[H.x,H.y],[.45,.6],[Z[0].x,Z[0].y],[.8,1.05],[Z[1].x,Z[1].y],[1.5,.4],mid,[.95,-1.2],[Z[2].x,Z[2].y],[.6,-.9],[H.x,H.y]];
+  const passPts=[[H.x,H.y],[.45,.6],back[0],[.8,1.05],back[1],[1.5,.4],mid,[1.0,-1.3],back[2],[.6,-.9],[H.x,H.y]];
+  const SPD=.4,STOP=2.0;
+  const cB=spline(stopPts),cA=spline(passPts);const LB=cB.getLength(),LA=cA.getLength();
+  const near=(c,tg)=>tg.map(p=>{let b=0,bd=1e9;for(let i=0;i<=800;i++){const q=c.getPointAt(i/800);const d=Math.hypot(q.x-p[0],q.y-p[1]);if(d<bd){bd=d;b=i/800;}}return b;});
+  const uB=near(cB,Z.map(z=>[z.x,z.y])),uA=near(cA,back);
+  const bt=[];{let tt=0,pu=0;uB.forEach(u=>{const dm=(u-pu)*LB/SPD;bt.push({u,t0:tt+dm,t1:tt+dm+STOP});tt+=dm+STOP;pu=u;});}
+  const lastB=bt[bt.length-1];const totB=lastB.t1+(1-lastB.u)*LB/SPD,totA=LA/SPD;
+  const uOfB=t=>{let pu=0,pt=0;for(const s of bt){if(t<s.t0)return {u:pu+(s.u-pu)*(t-pt)/(s.t0-pt),stop:null};if(t<s.t1)return {u:s.u,stop:s};pu=s.u;pt=s.t1;}return {u:Math.min(1,pu+(t-pt)*SPD/LB),stop:null};};
+  const yawBlend=(u,cs,width)=>{let bi=0,bw=0;cs.forEach((c,i)=>{const w=clamp01(1-Math.abs(u-c)/width);if(w>bw){bw=w;bi=i;}});return {i:bi,w:ease(clamp01(bw*1.6))};};
+  const fr=camFrustum(58,44,.5,PAL.amber,.14);
+  ['zone 1','zone 2','zone 3'].forEach((n,i)=>lbl(n,'dim',[Z[i].x,Z[i].y,.3]));
+  const pthB=fat(cB.getPoints(140).map(p=>[p.x,p.y,.02]),PAL.bad,2.5,{dashed:true,opacity:.8}),pthA=fat(cA.getPoints(140).map(p=>[p.x,p.y,.02]),PAL.good,2.5,{opacity:.85});
+  const clock=lbl('','solid big',[0,0,.8]);const photo=lbl('','good solid',[0,0,.55]);
+  const flash=dot(.05,0xffffff,[0,0,.28],stage,0);
+  return {update(t,m){
+    const after=m==='after';setArm(robot,lookArm());pthB.visible=!after;pthA.visible=after;
+    let u,stop=null;const c=after?cA:cB;
+    if(!after){const r=uOfB(t);u=r.u;stop=r.stop;}else u=clamp01(t/totA);
+    const p=c.getPointAt(u),tg=c.getTangentAt(Math.min(.999,u));const zb=yawBlend(u,after?uA:uB,after?.07:.05);
+    const yaw=easeAng(Math.atan2(tg.y,tg.x),Z[zb.i].yaw,zb.w);place(p.x,p.y,yaw);
+    let snap=-1,sa=0;
+    if(!after){bt.forEach((s,i)=>{if(t>=s.t0+.6&&t<s.t1+1.0){snap=i;sa=t-(s.t0+.6);}});}
+    else uA.forEach((cu,i)=>{const tc=cu*totA;if(t>=tc&&t<tc+1.4){snap=i;sa=t-tc;}});
+    flash.material.opacity=snap>=0?Math.max(0,.7*(1-sa/.4)):0;flash.position.set(p.x+Math.cos(yaw)*.15,p.y+Math.sin(yaw)*.15,.28);
+    photo.visible=snap>=0&&sa>.1;photo.position.set(p.x,p.y,.55);photo.element.textContent=snap>=0?`image captured, zone ${snap+1}`:'';
+    const tot=after?totA:totB;
+    clock.position.set(p.x,p.y,.8);clock.element.className='tag solid big '+(after?'good':(stop?'bad':'amber'));
+    clock.element.textContent=t>tot?`${tot.toFixed(0)} s total (illustrative)`:`${t.toFixed(1)} s${stop?' · stopped':''}`;
+  }};
+ }});
+
+// ===== Scene 10: full mission digital twin =====
+SC.push({name:'Full mission',sub:'Explore, plan, execute, return',single:true,cam:{p:[2.9,-2.9,2.8],t:[.9,-.05,0]},
+ cap:{
+  after:{h:'Mission overview on the real arena',l:['EXPLORE maps the arena, PLAN sets the zone route, EXECUTE visits zones 1–3 (travel pose while driving, zone pose near each desk, pick and place at zone 2), RETURN goes home.'],k:'4 stages',kl:'explore · plan · execute · return'}},
+ foot:'Arena map and zone poses: real. Route, timing and the pick-and-place motion are illustrative.',
+ dur:{before:62,after:62}, still:{before:36,after:36},
+ build(token){
+  const ar=arena(token,{revealStart:0});
+  const H=zonePose('home'),Zs=['zone_1','zone_2','zone_3'].map(zonePose);['zone_1','zone_2','zone_3'].forEach(zoneDesk);
+  const ZP=lookArm();
+  const A=Zs.map(z=>({x:z.x-Math.cos(z.yaw)*.6,y:z.y-Math.sin(z.yaw)*.6,yaw:z.yaw}));
+  const dirp=(a,k)=>[a.x+Math.cos(a.yaw)*k,a.y+Math.sin(a.yaw)*k];
+  const explore=spline([[H.x,H.y],[.5,.5],[1.2,.6],[1.5,-.2],[1.1,-1.0],[.7,-.5],[H.x,H.y]]);
+  const route=[[H.x,H.y],[.3,.55],[A[0].x,A[0].y],[.8,1.0],[A[1].x,A[1].y],[1.5,.3],[1.5,-.95],[1.0,-1.25],[A[2].x,A[2].y]];
+  const toZ=[spline([[H.x,H.y],[.3,.55],[A[0].x,A[0].y]]),spline([[A[0].x,A[0].y],[.8,1.0],[A[1].x,A[1].y]]),spline([[A[1].x,A[1].y],[1.5,.3],[1.5,-.95],[1.0,-1.25],[A[2].x,A[2].y]])];
+  const home=spline([[A[2].x,A[2].y],[.7,-.9],[H.x,H.y]]);
+  const PA=[.29,.07],PB=[.29,-.07],ZC=.165+.015+.012;
+  const aboveA=ik3(PA[0],PA[1],ZC+.07,150),atA=ik3(PA[0],PA[1],ZC,150),aboveB=ik3(PB[0],PB[1],ZC+.07,150),atB=ik3(PB[0],PB[1],ZC+.012,150);
+  const pickSeq=u=>{const s=[[0,.15,ZP,aboveA,0],[.15,.3,aboveA,atA,0],[.3,.4,atA,atA,1],[.4,.55,atA,aboveA,1],[.55,.7,aboveA,aboveB,1],[.7,.8,aboveB,atB,1],[.8,.9,atB,atB,2],[.9,1.0001,atB,ZP,2]];
+    for(const [a,b,qa,qb,st] of s)if(u<=b)return {q:lerpQ(qa,qb,ease(prog(u,a,b))),st};return {q:ZP,st:2};};
+  const cubeP=box(.03,.03,.03,lit(CUBE_COL[1],{roughness:.45}),[0,0,0]);
+  const zp=Zs[1];const padW=l=>{const c=Math.cos(zp.yaw),s=Math.sin(zp.yaw);return [zp.x+c*l[0]-s*l[1],zp.y+s*l[0]+c*l[1]];};
+  const padA=padW(PA),padB=padW(PB);dot(.012,PAL.good,[padB[0],padB[1],.168]);
+  // zone-2 desk already has a cube at its centre; hide that by moving the carried cube onto pad A start
+  const segs=[];
+  segs.push({d:12,stage:'EXPLORE',f:u=>{const p=explore.getPointAt(u),tg=explore.getTangentAt(Math.min(.999,u));return {x:p.x,y:p.y,yaw:Math.atan2(tg.y,tg.x),arm:0};}});
+  segs.push({d:4,stage:'PLAN',f:u=>({x:H.x,y:H.y,yaw:H.yaw,arm:0})});
+  for(let i=0;i<3;i++){
+    const c=toZ[i];segs.push({d:[5,6,9][i],stage:'EXECUTE',f:u=>{const p=c.getPointAt(u),tg=c.getTangentAt(Math.min(.999,u));return {x:p.x,y:p.y,yaw:easeAng(Math.atan2(tg.y,tg.x),Zs[i].yaw,ease(prog(u,.75,1))),arm:ease(prog(u,.7,1))};}});
+    segs.push({d:1.6,stage:'EXECUTE',f:u=>{const p=dirp(A[i],.6*ease(u));return {x:p[0],y:p[1],yaw:Zs[i].yaw,arm:1};}});
+    if(i===1)segs.push({d:7,pickSeg:true,stage:'EXECUTE',f:u=>({x:Zs[i].x,y:Zs[i].y,yaw:Zs[i].yaw,arm:1,pick:pickSeq(u)})});
+    else segs.push({d:1.4,stage:'EXECUTE',f:u=>({x:Zs[i].x,y:Zs[i].y,yaw:Zs[i].yaw,arm:1,flash:u})});
+    segs.push({d:1.4,stage:'EXECUTE',f:u=>{const p=dirp(A[i],.6*(1-ease(u)));return {x:p[0],y:p[1],yaw:Zs[i].yaw,arm:1-ease(prog(u,.4,1))};}});
+  }
+  segs.push({d:9,stage:'RETURN',f:u=>{const p=home.getPointAt(u),tg=home.getTangentAt(Math.min(.999,u));return {x:p.x,y:p.y,yaw:easeAng(Math.atan2(tg.y,tg.x),H.yaw,ease(prog(u,.8,1))),arm:0};}});
+  const TL=timeline(segs);const pickSeg=segs.find(s=>s.pickSeg);
+  const planLine=fat(route.map(p=>[p[0],p[1],.02]),PAL.good,2.5,{dashed:true,opacity:.9});
+  ['home','zone 1','zone 2','zone 3'].forEach((n,i)=>{const p=i?Zs[i-1]:H;lbl(n,'dim',[p.x,p.y,.3]);});
+  const stageL=lbl('','solid big',[0,0,.85]);const fr=camFrustum(58,44,.5,PAL.amber,.14);
+  const fan=sector(1.5,-105*D2R,105*D2R,PAL.amber,.12,.157,rigOv,[.09,0]);
+  const photo=lbl('image captured','good solid',[0,0,.6]);
+  return {update(t,m){
+    const e=TL.ev(Math.min(t,TL.total-.001));
+    const q=lerpQ(NAV,ZP,ease(e.arm||0));
+    place(e.x,e.y,e.yaw);
+    if(e.pick){setArm(robot,e.pick.q);robot.setJointValue('r_joint',(e.pick.st===1?GRIP_HOLD:GRIP_OPEN)*D2R);}else{q[5]=GRIP_OPEN*.4;setArm(robot,q);}
+    rig.updateMatrixWorld(true);
+    if(e.pick&&e.pick.st===1){const p=wpos(robot,'end_effector_link');wquat(robot,'end_effector_link',_q);cubeP.position.copy(p).add(new THREE.Vector3(0,0,1).applyQuaternion(_q).multiplyScalar(-.012));}
+    else if(t>=pickSeg.t0+pickSeg.d||(e.pick&&e.pick.st===2))cubeP.position.set(padB[0],padB[1],.18);
+    else cubeP.position.set(padA[0],padA[1],.18);
+    const stg=e.seg.stage;stageL.element.textContent=stg;stageL.element.className='tag solid big '+(stg==='EXECUTE'?'good':stg==='RETURN'?'amber':stg==='PLAN'?'amber':'neu');
+    stageL.position.set(e.x,e.y,.85);
+    if(ar.inst)ar.inst.count=Math.round(ar.n*(stg==='EXPLORE'?clamp01(t/11):1));
+    planLine.visible=stg!=='EXPLORE';fan.visible=stg==='EXPLORE';fr.visible=(e.arm||0)>.5&&!e.pick;
+    photo.visible=!!e.flash&&e.flash>.2&&e.flash<.9;photo.position.set(e.x,e.y,.6);
+  }};
+ }});
+
+// ===== Scene 11: wrist IK bug =====
+SC.push({name:'Wrist yaw bug',sub:'Jaws square to the cube faces',cam:{p:[.62,-.5,.42],t:[.29,0,.2]},
+ cap:{
+  before:{h:'Wrist yaw 26° off',l:['With the tool leaning 35° at about 28 cm reach, the wrist yaw command is 26° wrong. The jaws meet the 30°-rotated cube at its corners.'],k:'26°',kl:'wrist yaw error'},
+  after:{h:'Wrist yaw corrected',l:['The yaw is computed in the leaning tool frame, so the jaws close square onto the cube faces.'],k:'0°',kl:'wrist yaw error'}},
+ foot:'Geometry illustrative: cube yaw 30°, reach about 28 cm, lean 35°. The 26° is the reported error magnitude.',
+ dur:{before:8,after:8}, still:{before:6.2,after:6.2},
+ build(){
+  const CX=.28,CZ=.165+.015,CYAW=30*D2R,ALPHA=145;
+  box(.34,.50,.165,lit(PAL.obst),[.36,0,.0825]);
+  const cube=box(.03,.03,.03,lit(CUBE_COL[0],{roughness:.45}),[CX,0,CZ]);cube.rotation.z=CYAW;
+  const base=ik3(CX,0,CZ,ALPHA);
+  const jawYaw=j=>{const q=base.slice();q[4]=j;setArm(robot,q);rig.updateMatrixWorld(true);wquat(robot,'link5',_q);const v=new THREE.Vector3(0,1,0).applyQuaternion(_q);return Math.atan2(v.y,v.x);};
+  let best=0,bd=1e9;for(let j=-90;j<=90;j++){const a=jawYaw(j);const d=Math.abs(((a-CYAW)%(Math.PI/2)+Math.PI)%(Math.PI/2)-0);const dd=Math.min(d,Math.PI/2-d);if(dd<bd){bd=dd;best=j;}}
+  const J5OK=best,J5BAD=best-26*(best>=0?1:-1);
+  const jawL=fat([[0,0,0],[0,0,.01]],PAL.amber,3.5);
+  const JAOK=jawYaw(J5OK);const faceL=fat([[CX-.07*Math.cos(JAOK),-.07*Math.sin(JAOK),CZ+.0165],[CX+.07*Math.cos(JAOK),.07*Math.sin(JAOK),CZ+.0165]],PAL.good,3,{dashed:true});
+  const c1=[0,1,2,3].map(()=>dot(.006,PAL.bad,[0,0,0]));
+  const head=lbl('','solid big',[CX,0,.42]);const cl=lbl('cube face normal','good',[CX+.1*Math.cos(JAOK),.1*Math.sin(JAOK),CZ+.04]);const jl=lbl('jaw axis','amber',[0,0,0]);
+  return {update(t,m){
+    const after=m==='after';place(0,0,0);
+    const k=ease(prog(t,.4,2.6));const j5=after?J5OK:J5BAD;
+    const q=lerpQ(READY,base,k);q[4]=lerp(0,j5,k);
+    const grip=GRIP_OPEN*ease(prog(t,1.6,2.8));q[5]=lerp(grip,after?GRIP_HOLD:GRIP_SHUT+4,ease(prog(t,4.2,5.4)));
+    setArm(robot,q);rig.updateMatrixWorld(true);
+    wquat(robot,'link5',_q);const v=new THREE.Vector3(0,1,0).applyQuaternion(_q);const ja=Math.atan2(v.y,v.x);
+    const L=.06;jawL.visible=k>.9;setLine(jawL,[[CX-L*Math.cos(ja),-L*Math.sin(ja),CZ+.0185],[CX+L*Math.cos(ja),L*Math.sin(ja),CZ+.0185]]);
+    jl.position.set(CX-.08*Math.cos(ja),-.08*Math.sin(ja)-.03,CZ+.06);jl.visible=k>.9;cl.visible=k>.9;
+    c1.forEach((d,i)=>{d.visible=!after&&t>4.8;const a=CYAW+Math.PI/4+i*Math.PI/2,r=.0212;d.position.set(CX+r*Math.cos(a),r*Math.sin(a),CZ+.012);});
+    head.element.className='tag solid big '+(after?'good':'bad');head.element.textContent=after?(t>4.8?'jaws square to faces':'wrist yaw error 0°'):(t>4.8?'jaws hit cube corners':'wrist yaw error 26°');
+  }};
+ }});
+
+// ===== Scene 12: holonomic vs differential =====
+SC.push({name:'Holonomic vs differential',sub:'Corridor with side alcove',cam:{p:[3.0,-2.0,3.0],t:[1.1,-.35,0]},
+ cap:{
+  before:{h:'Differential style: turn, drive, turn',l:['A differential base must rotate to move sideways: drive up the corridor, turn, drive into the alcove, turn back.'],k:'3 turns',kl:'in-place rotations (incl. start heading)'},
+  after:{h:'Mecanum: drive, then strafe',l:['The mecanum base keeps its heading: it drives along the corridor and strafes into the alcove with no rotation. Axis-aligned motion reaches 0.54 m/s; a diagonal only 0.38 m/s.'],k:'0.54 m/s',kl:'along an axis (diagonal: 0.38 m/s)'}},
+ foot:'Corridor and path illustrative on the real arena map. 0.54 / 0.38 m/s are the measured axis / diagonal speeds; the differential case is drawn at 0.40 m/s.',
+ dur:{before:12.5,after:8}, still:{before:4.6,after:3.2},
+ build(token){
+  arena(token,{walls:true});
+  const wm=lit(PAL.obst);const rows=(x0,y0,x1,y1)=>{const n=Math.max(2,Math.round(Math.hypot(x1-x0,y1-y0)/.14));for(let i=0;i<=n;i++)box(.07,.07,.12,wm,[lerp(x0,x1,i/n),lerp(y0,y1,i/n),.06]);};
+  rows(1.2,-1.35,1.2,.1);rows(1.2,.7,1.2,.8);rows(1.6,-1.35,1.6,.8);rows(1.2,.8,1.6,.8);rows(.6,.1,1.2,.1);rows(.6,.7,1.2,.7);rows(.6,.1,.6,.7);
+  const S=[1.4,-1.1],M=[1.4,.4],G=[.9,.4];const YAW0=Math.PI/2;
+  fat([[S[0],S[1],.02],[M[0],M[1],.02],[G[0],G[1],.02]],PAL.neu,2,{dashed:true,opacity:.8});
+  lbl('start','dim',[S[0]+.2,S[1],.1]);lbl('goal','dim',[G[0]-.25,G[1]+.2,.1]);
+  const sp=lbl('','solid big',[0,0,.6]);const tl=lbl('','amber',[0,0,.45]);
+  fat([[-.3,0,.02],[.3,0,.02]],PAL.amber,2,{parent:rigOv});fat([[0,-.3,.02],[0,.3,.02]],PAL.amber,2,{parent:rigOv});
+  const V=.4,VA=.54,L1=M[1]-S[1],L2=M[0]-G[0];
+  const dif=timeline([{d:L1/V,f:u=>({x:S[0],y:lerp(S[1],M[1],u),yaw:YAW0,v:V,turns:0})},{d:1.5,f:u=>({x:M[0],y:M[1],yaw:YAW0+ease(u)*Math.PI/2,v:0,turns:1})},{d:L2/V,f:u=>({x:lerp(M[0],G[0],u),y:M[1],yaw:YAW0+Math.PI/2,v:V,turns:1})},{d:1.5,f:u=>({x:G[0],y:G[1],yaw:YAW0+Math.PI/2-ease(u)*Math.PI/2,v:0,turns:2})},{d:3,f:u=>({x:G[0],y:G[1],yaw:YAW0,v:0,turns:2})}]);
+  const mec=timeline([{d:L1/VA,f:u=>({x:S[0],y:lerp(S[1],M[1],u),yaw:YAW0,v:VA,turns:0})},{d:L2/VA,f:u=>({x:lerp(M[0],G[0],u),y:M[1],yaw:YAW0,v:VA,turns:0})},{d:3,f:u=>({x:G[0],y:G[1],yaw:YAW0,v:0,turns:0})}]);
+  return {update(t,m){
+    const after=m==='after';setArm(robot,NAV);const T=after?mec:dif;const e=T.ev(Math.min(t,T.total-.001));
+    place(e.x,e.y,e.yaw);
+    sp.position.set(e.x,e.y,.62);sp.element.className='tag solid big '+(after?'good':'bad');sp.element.textContent=`${e.v.toFixed(2)} m/s`;
+    tl.position.set(e.x,e.y,.45);tl.element.textContent=after?'heading fixed, strafe':`in-place turns: ${e.turns}`;
+  }};
+ }});
+
+// ---------- app state & UI ----------
+let cur=null, sceneToken=0, t=0, playing=true;
+const $=s=>document.querySelector(s);
+const list=$('#list');
+SC.forEach((s,i)=>{const b=document.createElement('button');b.className='sc';b.innerHTML=`<div class="n">${i+1}</div><div><b>${s.name}</b><span>${s.sub}</span></div>`;b.onclick=()=>selectScene(i);list.appendChild(b);});
+document.querySelectorAll('.seg button').forEach(b=>b.onclick=()=>setMode(b.dataset.m));
+$('#bPlay').onclick=()=>setPlaying(!playing); $('#bCam').onclick=()=>resetCam(); $('#bTheme').onclick=()=>toggleTheme();
+function setPlaying(p){playing=p;$('#bPlay').textContent=p?'Pause':'Play';}
+function durOf(){const d=SC[sceneIdx].dur;return typeof d==='number'?d:d[mode];}
+function resetCam(){const c=SC[sceneIdx].cam;camera.position.set(...c.p);controls.target.set(...c.t);camera.lookAt(...c.t);controls.update();}
+function updateCaption(){
+  const s=SC[sceneIdx],c=s.cap[mode]||s.cap.after;const el=$('#cap');el.className=mode;
+  el.querySelector('.chip').textContent=s.single?'SEQUENCE':mode.toUpperCase();el.querySelector('h2').textContent=c.h;
+  el.querySelector('.lines').innerHTML=c.l.map(x=>`<p>${x}</p>`).join('');el.querySelector('.foot').textContent=s.foot;
+  el.querySelector('.key .v').textContent=c.k;el.querySelector('.key .l').textContent=c.kl;
+  document.querySelectorAll('.seg button').forEach(b=>b.classList.toggle('on',b.dataset.m===mode));
+  document.querySelectorAll('.sc').forEach((b,i)=>b.classList.toggle('on',i===sceneIdx));
+}
+function setMode(m){if(SC[sceneIdx].single)m='after';mode=m;t=0;updateCaption();}
+function selectScene(i,keepCam){
+  sceneIdx=i; if(SC[i].single)mode='after'; document.body.classList.toggle('single',!!SC[i].single); clearStage(); ghost&&(ghost.visible=false,ghostRig.visible=false);
+  setArm(robot,NAV); place(0,0,0); robot.visible=true;
+  sceneToken++; cur=SC[i].build(sceneToken); t=0; updateCaption(); if(!keepCam)resetCam();
+}
+function toggleTheme(){theme=theme==='dark'?'light':'dark';applyTheme();const tt=t;selectScene(sceneIdx,true);t=tt;rebuildGhostMat();}
+function rebuildGhostMat(){ if(!ghost)return; ghost.traverse(o=>{if(o.material&&o.material.color&&(o.material.isMeshBasicMaterial||o.material.isLineBasicMaterial))o.material.color.set(PAL.amber);}); }
+window.addEventListener('keydown',e=>{
+  if(e.target.tagName==='INPUT')return; const k=e.key.toLowerCase();
+  if(k>='1'&&k<='9')selectScene(+k-1); else if(k==='0')selectScene(9); else if(k==='-')selectScene(10); else if(k==='=')selectScene(11); else if(e.key==='ArrowDown')selectScene(Math.min(SC.length-1,sceneIdx+1)); else if(e.key==='ArrowUp')selectScene(Math.max(0,sceneIdx-1)); else if(k==='b')setMode('before'); else if(k==='a')setMode('after');
+  else if(k===' '){e.preventDefault();setPlaying(!playing);} else if(k==='r')resetCam(); else if(k==='t')toggleTheme();
+});
+function resize(){
+  const w=view.clientWidth,h=view.clientHeight; renderer.setSize(w,h); labelR.setSize(w,h); camera.aspect=w/h;
+  camera.setViewOffset(w,h,0,CLEAN?0:h*(STILL?.075:.04),w,h); camera.updateProjectionMatrix(); lineMats.forEach(m=>m.resolution.set(w,h));
+}
+window.addEventListener('resize',resize);
+
+// ---------- main ----------
+applyTheme(); resize();
+const mgr=new THREE.LoadingManager();
+let loaded=false;
+mgr.onLoad=()=>{loaded=true;};
+await loadRobot(mgr);
+for(const [k,u] of [['calib','assets/arm_calib.json'],['zones','assets/zones.json'],['cf1','assets/camfit_1211.json'],['cf2','assets/camfit_1217.json']]) DATA[k]=await (await fetch(u)).json();
+await new Promise(r=>{const w=()=>loaded?r():setTimeout(w,100);setTimeout(w,200);});
+prepRobotMaterials(robot,false); prepRobotMaterials(ghost,true);
+ghost.visible=false;
+selectScene(sceneIdx);
+if(STILL){t=CLIP?0:(P.get('t')?+P.get('t'):SC[sceneIdx].still[mode]); setPlaying(false);}
+const clock=new THREE.Clock(); let frames=0;
+function tick(){
+  const dt=Math.min(clock.getDelta(),.05);
+  if(playing){t+=dt;const d=durOf();if(t>d+1.2)t=0;}
+  const tt=Math.min(t,durOf());
+  if(STILL&&frames>=6){ if(frames===6){frames++;setTimeout(()=>{window.__ready=true;},400);} requestAnimationFrame(tick); return; }
+  cur.update(tt,mode);
+  controls.update(); renderer.render(scene,camera); labelR.render(scene,camera);
+  frames++; if(frames===3)document.getElementById('load').classList.add('hide');
+  if(!STILL&&frames===8)window.__ready=true;
+  requestAnimationFrame(tick);
+}
+tick();
+window.__seek=(tt)=>{t=tt;cur.update(Math.min(tt,durOf()),mode);controls.update();renderer.render(scene,camera);labelR.render(scene,camera);};
+window.__dur=()=>durOf();
+window.__v={set t(v){t=v;},get t(){return t;},setMode,selectScene,SC,setPlaying,robot,ghost,THREE,camera,controls};
+</script>
+</body>
+</html>
